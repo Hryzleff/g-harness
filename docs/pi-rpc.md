@@ -186,7 +186,7 @@ value as a literal. The reference is `"$PI_LLM_API_KEY"`; the secret itself neve
           "id": "gpt-4.1-mini",
           "name": "OpenAI",
           "api": "openai-responses",
-          "input": ["text"]
+          "input": ["text", "image"]
         }
       ]
     }
@@ -200,6 +200,9 @@ The key is also exposed through the protocol environment variable (`OPENAI_API_K
 
 The `api` value at provider and model level matches the connection protocol:
 `openai-completions`, `openai-responses`, `anthropic-messages`, or `google-generative-ai`.
+
+The model entry always advertises `"input": ["text", "image"]`. A provider that cannot accept
+images surfaces its own explicit error — the harness never silently strips the attachment.
 
 ## mcp.json
 

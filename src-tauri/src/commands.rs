@@ -1141,32 +1141,87 @@ fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
     crate::pi_bridge::emit_now(app, session_id, event);
 }
 
-/// Resolves a path a click in chat is allowed to open. Only an existing *file*
-/// qualifies: a directory or a stale path must fail loudly instead of silently
-/// launching something else (an OS would happily show a folder or do nothing).
-fn file_to_open(path: &str) -> Result<PathBuf, AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::Other("A file path is required".into()));
-    }
-    let path = PathBuf::from(trimmed);
-    if !path.is_file() {
+/// Extensions a click in chat must never launch, wherever the file sits: a
+/// model-authored answer is untrusted input, and an executable inside a project
+/// folder is still an executable. Kept explicit instead of trusting the OS
+/// association, because a `.bat` or `.lnk` opens with a single click.
+const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr", "com",
+    "msi", "msp", "lnk", "jar", "sh", "bash", "zsh", "py", "pl",
+];
+
+/// Canonicalizes a click target and proves it is a plain file inside one of the
+/// registered project folders.
+///
+/// Every rejection is loud and specific: the read-only doctrine means a stray
+/// `gh-file:` link must not reach the OS default opener at all, not even as a
+/// fallback for a path the guard does not recognise.
+///
+/// This is the policy façade the tests pin down; production goes through
+/// [`resolve_openable`] because it also needs the canonical path to launch.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn check_openable(path: &Path, project_folders: &[PathBuf]) -> Result<(), AppError> {
+    resolve_openable(path, project_folders).map(|_| ())
+}
+
+/// Same check as [`check_openable`], but returns the canonical path the caller
+/// is allowed to launch. Kept private so the guard has a single implementation.
+fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf, AppError> {
+    let resolved = std::fs::canonicalize(path)
+        .map_err(|_| AppError::Other(format!("файл не найден: {}", path.display())))?;
+    if !resolved.is_file() {
         return Err(AppError::Other(format!(
-            "File not found: {}",
+            "файл не найден: {}",
             path.display()
         )));
     }
-    Ok(path)
+
+    // Checked before the folder rule: the extension ban is about what the file
+    // is, so a script inside a project folder is refused as well.
+    if let Some(extension) = resolved.extension().and_then(|ext| ext.to_str()) {
+        if BLOCKED_OPEN_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()) {
+            return Err(AppError::Other(format!(
+                "исполняемые файлы не открываются: {}",
+                resolved.display()
+            )));
+        }
+    }
+
+    let inside = project_folders
+        .iter()
+        .any(|folder| match std::fs::canonicalize(folder) {
+            Ok(folder) => resolved.starts_with(&folder),
+            // A project folder that vanished from disk still names a prefix the
+            // stored path was written against; the check below stays strict.
+            Err(_) => resolved.starts_with(folder),
+        });
+    if !inside {
+        return Err(AppError::Other(format!(
+            "путь вне папок проекта: {}",
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn project_folder_paths(state: &AppState) -> Result<Vec<PathBuf>, AppError> {
+    let mut folders = Vec::new();
+    for project in state.db.projects()? {
+        folders.extend(project.folders.iter().map(PathBuf::from));
+    }
+    Ok(folders)
 }
 
 /// Opens a project file in the OS default application, never in the webview.
 ///
 /// The command is a dedicated Tauri command instead of an opener plugin so the
-/// app keeps a single allow-list point: the target must exist and be a file.
+/// app keeps a single allow-list point: the target must be a file inside a
+/// registered project folder and must not be executable.
 #[tauri::command]
-pub fn open_project_path(path: String) -> Result<(), AppError> {
-    let path = file_to_open(&path)?;
-    open_with_os(&path)
+pub fn open_project_path(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let folders = project_folder_paths(&state)?;
+    let resolved = resolve_openable(Path::new(path.trim()), &folders)?;
+    open_with_os(&resolved)
 }
 
 #[cfg(target_os = "windows")]
@@ -1647,19 +1702,111 @@ mod tests {
         .expect("session")
     }
 
-    #[test]
-    fn open_project_path_requires_an_existing_file() {
-        assert!(file_to_open("   ").is_err());
-        let missing = std::env::temp_dir().join(format!("gh-open-{}", uuid::Uuid::new_v4()));
-        assert!(file_to_open(&missing.display().to_string()).is_err());
-        // A directory is a valid path but not a file to open.
-        assert!(file_to_open(&std::env::temp_dir().display().to_string()).is_err());
+    fn scratch_project() -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("gh-open-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+        (root, project)
+    }
 
-        let file = std::env::temp_dir().join(format!("gh-open-{}.txt", uuid::Uuid::new_v4()));
-        std::fs::write(&file, "x").expect("write");
-        let resolved = file_to_open(&format!("  {}  ", file.display())).expect("existing file");
-        assert_eq!(resolved, file);
-        let _ = std::fs::remove_file(file);
+    #[test]
+    fn open_guard_rejects_paths_outside_project_folders() {
+        let (root, project) = scratch_project();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        let note = project.join("note.md");
+        std::fs::write(&note, "x").expect("note");
+        let stray = outside.join("note.md");
+        std::fs::write(&stray, "x").expect("stray");
+        let folders = std::slice::from_ref(&project);
+
+        assert!(check_openable(&note, folders).is_ok());
+
+        let error = check_openable(&stray, folders).expect_err("outside folder");
+        assert!(
+            error.to_string().contains("путь вне папок проекта"),
+            "{error}"
+        );
+
+        // `starts_with` compares path components: a sibling whose name merely
+        // shares the prefix must not inherit the project's trust.
+        let sibling = root.join("project2");
+        std::fs::create_dir_all(&sibling).expect("sibling dir");
+        let sibling_note = sibling.join("note.md");
+        std::fs::write(&sibling_note, "x").expect("sibling note");
+        assert!(check_openable(&sibling_note, folders).is_err());
+
+        // No registered folders is not a licence to open anything.
+        let error = check_openable(&note, &[]).expect_err("no project folders");
+        assert!(
+            error.to_string().contains("путь вне папок проекта"),
+            "{error}"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_guard_rejects_executable_extensions() {
+        let (root, project) = scratch_project();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        let folders = std::slice::from_ref(&project);
+
+        for name in [
+            "evil.EXE",
+            "run.cmd",
+            "trap.Ps1",
+            "boot.js",
+            "tool.py",
+            "click.lnk",
+            "setup.msi",
+            "shell.sh",
+        ] {
+            let file = project.join(name);
+            std::fs::write(&file, "x").expect("write");
+            let error = check_openable(&file, folders).expect_err(name);
+            assert!(
+                error
+                    .to_string()
+                    .contains("исполняемые файлы не открываются"),
+                "{name}: {error}"
+            );
+            // The ban is about the file, not its location.
+            let stray = outside.join(name);
+            std::fs::write(&stray, "x").expect("write stray");
+            let error = check_openable(&stray, folders).expect_err(name);
+            assert!(
+                error
+                    .to_string()
+                    .contains("исполняемые файлы не открываются"),
+                "{name}: {error}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_guard_accepts_a_markdown_file_inside_a_project_folder() {
+        let (root, project) = scratch_project();
+        let note = project.join("note.md");
+        std::fs::write(&note, "# note").expect("note");
+        let folders = std::slice::from_ref(&project);
+        assert!(check_openable(&note, folders).is_ok());
+
+        // A nested document is still inside the project folder.
+        let nested = project.join("docs").join("deep.md");
+        std::fs::create_dir_all(nested.parent().expect("parent")).expect("docs dir");
+        std::fs::write(&nested, "# deep").expect("deep");
+        assert!(check_openable(&nested, folders).is_ok());
+
+        // A missing path fails with the not-found reason.
+        let missing = project.join("gone.md");
+        let error = check_openable(&missing, folders).expect_err("missing");
+        assert!(error.to_string().contains("файл не найден"), "{error}");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

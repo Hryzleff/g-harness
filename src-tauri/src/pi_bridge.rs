@@ -1211,7 +1211,9 @@ fn models_json(
                 "id": pi_model_id,
                 "name": model_name,
                 "api": api,
-                "input": ["text"]
+                // Without `image` here pi refuses the attachment before the
+                // request leaves, so the S5 image path would be inert.
+                "input": ["text", "image"]
             }]
         }),
     );
@@ -3908,6 +3910,18 @@ mod tests {
         let text = serde_json::to_string(&value).expect("json");
         assert!(!text.contains("sk-live-secret"));
         assert!(!text.contains("\"apiKey\":\"PI_LLM_API_KEY\""));
+        // Both entries are required: pi drops an attachment when the model does
+        // not advertise `image` input, so `text` alone would silence the S5 path.
+        let inputs = provider["models"][0]["input"]
+            .as_array()
+            .expect("input is an array")
+            .iter()
+            .filter_map(|entry| entry.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(inputs, ["text", "image"], "{text}");
+        for required in ["text", "image"] {
+            assert!(inputs.contains(&required), "missing {required}: {text}");
+        }
     }
 
     #[test]
