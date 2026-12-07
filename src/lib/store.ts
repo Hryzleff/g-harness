@@ -1,0 +1,1350 @@
+import { create } from "zustand";
+import { toast } from "sonner";
+import * as api from "./api";
+import type {
+  Attachment,
+  BuiltinTool,
+  ChatMessage,
+  ContextStats,
+  McpServer,
+  McpServerInput,
+  ModelConnection,
+  ModelConnectionInput,
+  PiEventEnvelope,
+  PiStatus,
+  Project,
+  ProjectContextBreakdown,
+  PromptTemplate,
+  Session,
+  SideQuestion,
+  Skill,
+  SlashCommand,
+  ThinkingLevel,
+  ToolCall,
+  UpdateProjectInput,
+} from "./types";
+
+type Panel = "mcp" | "templates" | "settings" | null;
+type Theme = "dark" | "light";
+
+const THEME_KEY = "g-harness-theme";
+
+function initialTheme(): Theme {
+  if (typeof window === "undefined") return "dark";
+  return window.localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+}
+
+function applyTheme(theme: Theme) {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  document.documentElement.style.colorScheme = theme;
+  window.localStorage.setItem(THEME_KEY, theme);
+}
+
+function patchStreaming(messages: ChatMessage[], patch: (message: ChatMessage) => ChatMessage) {
+  let index = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === "assistant" && messages[i].status === "streaming") {
+      index = i;
+      break;
+    }
+  }
+  if (index === -1) return messages;
+  const next = [...messages];
+  next[index] = patch(next[index]);
+  return next;
+}
+
+function upsertToolCall(toolCalls: ToolCall[], call: ToolCall): ToolCall[] {
+  const exists = toolCalls.some((item) => item.id === call.id);
+  return exists
+    ? toolCalls.map((item) => (item.id === call.id ? { ...item, ...call } : item))
+    : [...toolCalls, call];
+}
+
+type AppStore = {
+  ready: boolean;
+  bootError: string | null;
+  sessions: Session[];
+  templates: PromptTemplate[];
+  servers: McpServer[];
+  builtinTools: BuiltinTool[];
+  modelConnections: ModelConnection[];
+  pi: PiStatus | null;
+  userName: string;
+  userRole: string;
+  projects: Project[];
+  skills: Skill[];
+  projectContexts: Record<string, ProjectContextBreakdown>;
+  projectsExpanded: boolean;
+  slashCommands: SlashCommand[];
+  sideQuestions: Record<string, SideQuestion[]>;
+  pendingSideQuestion: { sessionId: string; question: string } | null;
+  contextStats: Record<string, ContextStats>;
+
+  activeSessionId: string | null;
+  activeProjectId: string | null;
+  projectSettingsId: string | null;
+  messages: ChatMessage[];
+  loadingMessages: boolean;
+  activeConnectionId: string;
+  activeModelId: string;
+  defaultConnectionId: string;
+  defaultModelId: string;
+  thinkingLevel: ThinkingLevel;
+  executionMode: "manual" | "smart" | "auto";
+  btwModelId: string;
+  truncateHeadLines: number;
+  truncateTailLines: number;
+  dbPath: string;
+  sessionMcp: string[];
+
+  streamingSessionId: string | null;
+  pendingApproval: { approvalId: string; title: string; message: string } | null;
+  draft: string;
+  attachments: Attachment[];
+  search: string;
+  filterMcp: string | null;
+  panel: Panel;
+  theme: Theme;
+
+  init: () => Promise<void>;
+  selectSession: (id: string) => Promise<void>;
+  selectProject: (id: string | null) => Promise<void>;
+  openProjectSettings: (id: string) => Promise<void>;
+  closeProjectSettings: () => void;
+  toggleProjectsExpanded: () => void;
+  newChat: () => void;
+  setDraft: (draft: string) => void;
+  setSearch: (value: string) => void;
+  setFilterMcp: (id: string | null) => void;
+  openPanel: (panel: Exclude<Panel, null>) => void;
+  closePanel: () => void;
+  toggleTheme: () => void;
+
+  createProject: (name: string, description?: string) => Promise<void>;
+  updateProject: (id: string, input: UpdateProjectInput) => Promise<void>;
+  deleteProject: (id: string) => Promise<void>;
+  addProjectFolder: (id: string, path: string) => Promise<void>;
+  removeProjectFolder: (id: string, path: string) => Promise<void>;
+  toggleProjectSkill: (projectId: string, skillId: string, enabled: boolean) => Promise<void>;
+  createProjectSkill: (
+    projectId: string,
+    name: string,
+    description: string,
+    instructions: string,
+  ) => Promise<void>;
+  moveSession: (sessionId: string, projectId: string | null) => Promise<void>;
+  refreshProjectContext: (projectId: string) => Promise<void>;
+  refreshSlashCommands: () => Promise<void>;
+  refreshSkills: () => Promise<void>;
+  setGoal: (goal: string | null) => Promise<void>;
+  askSideQuestion: (question: string) => Promise<void>;
+  saveModelConnection: (input: ModelConnectionInput) => Promise<void>;
+  deleteModelConnection: (id: string) => Promise<void>;
+  fetchRemoteModels: (
+    baseUrl: string,
+    apiKey: string,
+    protocol: string,
+    connectionId?: string | null,
+  ) => Promise<string[]>;
+  setBtwModel: (id: string) => Promise<void>;
+  setDefaultModel: (connectionId: string, modelId: string) => Promise<void>;
+  setTruncation: (head: number, tail: number) => Promise<void>;
+
+  send: (text?: string) => Promise<void>;
+  cancel: () => Promise<void>;
+  respondApproval: (approved: boolean) => Promise<void>;
+
+  togglePin: (id: string) => Promise<void>;
+  removeSession: (id: string) => Promise<void>;
+
+  toggleServer: (id: string) => Promise<void>;
+  toggleSessionMcp: (id: string) => Promise<void>;
+  checkHealth: (id: string) => Promise<void>;
+  saveMcpServer: (input: McpServerInput) => Promise<void>;
+  removeMcpServer: (id: string) => Promise<void>;
+  toggleBuiltinTool: (id: string, enabled: boolean) => Promise<void>;
+  setModel: (connectionId: string, modelId: string) => Promise<void>;
+  setThinking: (level: ThinkingLevel) => Promise<void>;
+  setExecutionMode: (mode: "manual" | "smart" | "auto") => Promise<void>;
+
+  addAttachments: () => Promise<void>;
+  removeAttachment: (path: string) => void;
+
+  refreshPi: () => Promise<void>;
+  refreshContextStats: (sessionId: string) => Promise<void>;
+  compactContext: () => Promise<void>;
+  insertTemplate: (template: PromptTemplate) => void;
+};
+
+let unsubscribe: (() => void) | null = null;
+let initializing = false;
+
+async function ensureSession(
+  get: () => AppStore,
+  set: (partial: Partial<AppStore>) => void,
+): Promise<Session | null> {
+  const currentId = get().activeSessionId;
+  if (currentId) {
+    const existing = get().sessions.find((item) => item.id === currentId);
+    if (existing) return existing;
+  }
+  try {
+    const session = await api.createSession({
+      connectionId: get().activeConnectionId,
+      modelId: get().activeModelId,
+      thinkingLevel: get().thinkingLevel,
+      executionMode: get().executionMode,
+      mcpIds: get().sessionMcp,
+      projectId: get().activeProjectId,
+    });
+    set({
+      sessions: [session, ...get().sessions],
+      activeSessionId: session.id,
+      activeConnectionId: session.connectionId,
+      activeModelId: session.modelId,
+      thinkingLevel: session.thinkingLevel as ThinkingLevel,
+      executionMode: session.executionMode as "manual" | "smart" | "auto",
+      streamingSessionId: null,
+      pendingApproval: null,
+      projects: get().projects.map((project) =>
+        project.id === session.projectId
+          ? { ...project, chatCount: project.chatCount + 1 }
+          : project,
+      ),
+    });
+    return session;
+  } catch (error) {
+    toast.error("Не удалось создать чат", {
+      description: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+function slashArgument(text: string, name: string): string | null {
+  const match = text.match(new RegExp(`^/${name}(?:\\s+([\\s\\S]*))?$`, "i"));
+  return match ? (match[1] ?? "").trim() : null;
+}
+
+export const useApp = create<AppStore>()((set, get) => ({
+  ready: false,
+  bootError: null,
+  sessions: [],
+  templates: [],
+  servers: [],
+  builtinTools: [],
+  modelConnections: [],
+  pi: null,
+  userName: "",
+  userRole: "",
+  projects: [],
+  skills: [],
+  projectContexts: {},
+  projectsExpanded: false,
+  slashCommands: [],
+  sideQuestions: {},
+  pendingSideQuestion: null,
+  contextStats: {},
+
+  activeSessionId: null,
+  activeProjectId: null,
+  projectSettingsId: null,
+  messages: [],
+  loadingMessages: false,
+  activeConnectionId: "",
+  activeModelId: "",
+  defaultConnectionId: "",
+  defaultModelId: "",
+  thinkingLevel: "medium",
+  executionMode: "smart",
+  btwModelId: "",
+  truncateHeadLines: 80,
+  truncateTailLines: 120,
+  dbPath: "",
+  sessionMcp: [],
+
+  streamingSessionId: null,
+  pendingApproval: null,
+  draft: "",
+  attachments: [],
+  search: "",
+  filterMcp: null,
+  panel: null,
+  theme: initialTheme(),
+
+  init: async () => {
+    if (get().ready || get().bootError || initializing) return;
+    initializing = true;
+    applyTheme(get().theme);
+    try {
+      const data = await api.getBootstrap();
+      const activeProjectId = data.projects[0]?.id ?? null;
+      const activeProject = data.projects.find((project) => project.id === activeProjectId);
+      const defaultMcp = activeProject
+        ? activeProject.mcpIds.filter((id) =>
+            data.mcpServers.some((server) => server.id === id && server.enabled),
+          )
+        : data.mcpServers.filter((server) => server.enabled).map((server) => server.id);
+      set({
+        ready: true,
+        sessions: data.sessions,
+        templates: data.templates,
+        servers: data.mcpServers,
+        builtinTools: data.builtinTools,
+        modelConnections: data.modelConnections,
+        pi: data.pi,
+        userName: data.userName,
+        userRole: data.userRole,
+        activeConnectionId: data.activeConnectionId,
+        activeModelId: data.activeModelId,
+        defaultConnectionId: data.activeConnectionId,
+        defaultModelId: data.activeModelId,
+        thinkingLevel: "medium",
+        executionMode: "smart",
+        btwModelId: data.btwModelId,
+        truncateHeadLines: data.truncateHeadLines,
+        truncateTailLines: data.truncateTailLines,
+        projects: data.projects,
+        skills: data.skills,
+        dbPath: data.dbPath,
+        activeProjectId,
+        sessionMcp: defaultMcp,
+        streamingSessionId: null,
+        pendingApproval: null,
+      });
+
+      if (activeProjectId) {
+        void get().refreshProjectContext(activeProjectId);
+      }
+      void get().refreshSlashCommands();
+
+      if (!unsubscribe) {
+        unsubscribe = await api.onPiEvent((payload) => handlePiEvent(payload, get, set));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      initializing = false;
+      set({ bootError: message });
+      toast.error("Не удалось загрузить данные приложения", { description: message });
+    }
+  },
+
+  selectSession: async (id) => {
+    if (get().activeSessionId === id) return;
+    const session = get().sessions.find((item) => item.id === id);
+    set({
+      activeSessionId: id,
+      activeProjectId: session?.projectId ?? null,
+      projectSettingsId: null,
+      messages: [],
+      loadingMessages: true,
+      attachments: [],
+      sessionMcp: session?.mcpIds ?? [],
+      pendingSideQuestion: null,
+      streamingSessionId: null,
+      pendingApproval: null,
+      activeConnectionId: session?.connectionId ?? get().defaultConnectionId,
+      activeModelId: session?.modelId ?? get().defaultModelId,
+      thinkingLevel: (session?.thinkingLevel as ThinkingLevel) ?? "medium",
+      executionMode: (session?.executionMode as "manual" | "smart" | "auto") ?? "smart",
+    });
+    if (session?.projectId) {
+      void get().refreshProjectContext(session.projectId);
+    }
+    void get().refreshSlashCommands();
+    try {
+      const [messages, side, stats] = await Promise.all([
+        api.getMessages(id),
+        api.listSideQuestions(id).catch(() => []),
+        api.getSessionContextStats(id).catch(() => null),
+      ]);
+      if (get().activeSessionId !== id) return;
+      set({
+        messages,
+        loadingMessages: false,
+        sideQuestions: { ...get().sideQuestions, [id]: side },
+        ...(stats
+          ? { contextStats: { ...get().contextStats, [id]: stats } }
+          : {}),
+      });
+    } catch (error) {
+      set({ loadingMessages: false });
+      toast.error("Не удалось загрузить историю", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  newChat: () => {
+    const project = get().projects.find((item) => item.id === get().activeProjectId);
+    const enabled = new Set(
+      get().servers.filter((server) => server.enabled).map((server) => server.id),
+    );
+    const projectMcp = project?.mcpIds.filter((id) => enabled.has(id)) ?? [];
+    set({
+      activeSessionId: null,
+      projectSettingsId: null,
+      messages: [],
+      draft: "",
+      attachments: [],
+      loadingMessages: false,
+      pendingSideQuestion: null,
+      streamingSessionId: null,
+      pendingApproval: null,
+      activeConnectionId: get().defaultConnectionId,
+      activeModelId: get().defaultModelId,
+      thinkingLevel: "medium",
+      executionMode: "smart",
+      sessionMcp:
+        projectMcp.length > 0
+          ? projectMcp
+          : project
+            ? []
+            : Array.from(enabled),
+    });
+  },
+
+  setDraft: (draft) => set({ draft }),
+  setSearch: (search) => set({ search }),
+  setFilterMcp: (filterMcp) => set({ filterMcp }),
+  openPanel: (panel) => set({ panel }),
+  closePanel: () => set({ panel: null }),
+  toggleTheme: () => {
+    const theme = get().theme === "dark" ? "light" : "dark";
+    applyTheme(theme);
+    set({ theme });
+  },
+
+  selectProject: async (id) => {
+    const project = id ? get().projects.find((item) => item.id === id) : null;
+    const enabled = new Set(
+      get().servers.filter((server) => server.enabled).map((server) => server.id),
+    );
+    const projectMcp = project?.mcpIds.filter((mcpId) => enabled.has(mcpId)) ?? [];
+    set({
+      activeProjectId: id,
+      projectSettingsId: null,
+      activeSessionId: null,
+      messages: [],
+      draft: "",
+      attachments: [],
+      loadingMessages: false,
+      pendingSideQuestion: null,
+      streamingSessionId: null,
+      pendingApproval: null,
+      activeConnectionId: get().defaultConnectionId,
+      activeModelId: get().defaultModelId,
+      thinkingLevel: "medium",
+      executionMode: "smart",
+      sessionMcp:
+        projectMcp.length > 0
+          ? projectMcp
+          : id
+            ? []
+            : Array.from(enabled),
+    });
+    if (id) {
+      await get().refreshProjectContext(id);
+    }
+    await get().refreshSlashCommands();
+  },
+
+  openProjectSettings: async (id) => {
+    set({ projectSettingsId: id, activeProjectId: id });
+    await get().refreshProjectContext(id);
+  },
+
+  closeProjectSettings: () => set({ projectSettingsId: null }),
+
+  toggleProjectsExpanded: () => set({ projectsExpanded: !get().projectsExpanded }),
+
+  createProject: async (name, description = "") => {
+    try {
+      const project = await api.createProject({ name, description, mcpIds: [] });
+      set({ projects: [...get().projects, project] });
+      await get().selectProject(project.id);
+    } catch (error) {
+      toast.error("Не удалось создать проект", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  updateProject: async (id, input) => {
+    try {
+      const updated = await api.updateProject(id, input);
+      set({
+        projects: get().projects.map((project) => (project.id === id ? updated : project)),
+      });
+      await get().refreshProjectContext(id);
+    } catch (error) {
+      toast.error("Не удалось сохранить проект", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  deleteProject: async (id) => {
+    try {
+      await api.deleteProject(id);
+      set({
+        projects: get().projects.filter((project) => project.id !== id),
+        sessions: get().sessions.map((session) =>
+          session.projectId === id ? { ...session, projectId: null } : session,
+        ),
+        skills: get().skills.filter(
+          (skill) => skill.scope !== "project" || skill.projectId !== id,
+        ),
+        projectSettingsId: get().projectSettingsId === id ? null : get().projectSettingsId,
+        activeProjectId: get().activeProjectId === id ? null : get().activeProjectId,
+        activeSessionId: get().activeProjectId === id ? null : get().activeSessionId,
+        messages: get().activeProjectId === id ? [] : get().messages,
+      });
+    } catch (error) {
+      toast.error("Не удалось удалить проект", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  addProjectFolder: async (id, path) => {
+    try {
+      const updated = await api.addProjectFolder(id, path);
+      set({
+        projects: get().projects.map((project) => (project.id === id ? updated : project)),
+      });
+      await get().refreshProjectContext(id);
+    } catch (error) {
+      toast.error("Не удалось добавить папку", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeProjectFolder: async (id, path) => {
+    try {
+      const updated = await api.removeProjectFolder(id, path);
+      set({
+        projects: get().projects.map((project) => (project.id === id ? updated : project)),
+      });
+      await get().refreshProjectContext(id);
+    } catch (error) {
+      toast.error("Не удалось убрать папку", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  toggleProjectSkill: async (projectId, skillId, enabled) => {
+    const project = get().projects.find((item) => item.id === projectId);
+    if (!project) return;
+    const previous = project.enabledSkillIds;
+    const next = enabled
+      ? Array.from(new Set([...previous, skillId]))
+      : previous.filter((id) => id !== skillId);
+    set({
+      projects: get().projects.map((item) =>
+        item.id === projectId ? { ...item, enabledSkillIds: next } : item,
+      ),
+    });
+    try {
+      await api.toggleProjectSkill(projectId, skillId, enabled);
+      await get().refreshProjectContext(projectId);
+    } catch (error) {
+      set({
+        projects: get().projects.map((item) =>
+          item.id === projectId ? { ...item, enabledSkillIds: previous } : item,
+        ),
+      });
+      toast.error("Не удалось переключить скилл", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  createProjectSkill: async (projectId, name, description, instructions) => {
+    try {
+      const skill = await api.createProjectSkill({ projectId, name, description, instructions });
+      set({
+        skills: [...get().skills, skill],
+        projects: get().projects.map((project) =>
+          project.id === projectId
+            ? { ...project, enabledSkillIds: Array.from(new Set([...project.enabledSkillIds, skill.id])) }
+            : project,
+        ),
+      });
+      await get().refreshProjectContext(projectId);
+    } catch (error) {
+      toast.error("Не удалось создать скилл", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  moveSession: async (sessionId, projectId) => {
+    const session = get().sessions.find((item) => item.id === sessionId);
+    if (!session) return;
+    const previousProject = session.projectId;
+    try {
+      await api.moveSessionToProject(sessionId, projectId);
+      set({
+        sessions: get().sessions.map((item) =>
+          item.id === sessionId ? { ...item, projectId } : item,
+        ),
+        activeProjectId:
+          get().activeSessionId === sessionId ? projectId : get().activeProjectId,
+        projects: get().projects.map((project) => {
+          let count = project.chatCount;
+          if (project.id === previousProject) count -= 1;
+          if (project.id === projectId) count += 1;
+          return count === project.chatCount ? project : { ...project, chatCount: Math.max(0, count) };
+        }),
+      });
+      if (projectId) await get().refreshProjectContext(projectId);
+    } catch (error) {
+      toast.error("Не удалось перенести чат", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  refreshProjectContext: async (projectId) => {
+    try {
+      const [breakdown, projectSkills] = await Promise.all([
+        api.getProjectCustomizations(projectId),
+        api.listSkills(projectId),
+      ]);
+      const fresh = new Set(projectSkills.map((skill) => skill.id));
+      set({
+        projectContexts: { ...get().projectContexts, [projectId]: breakdown },
+        skills: [
+          ...get().skills.filter(
+            (skill) =>
+              !fresh.has(skill.id) &&
+              !(skill.scope === "project" && skill.projectId === projectId),
+          ),
+          ...projectSkills,
+        ],
+      });
+    } catch (error) {
+      toast.error("Не удалось рассчитать контекст проекта", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  refreshSlashCommands: async () => {
+    try {
+      const commands = await api.listSlashCommands(get().activeProjectId);
+      set({ slashCommands: commands });
+    } catch {
+      // The command list is not critical for chat: the composer simply hides the popover.
+    }
+  },
+
+  refreshSkills: async () => {
+    try {
+      set({ skills: await api.listAllSkills() });
+    } catch {
+      // Skills are optional; a transient read failure must not break chat.
+    }
+  },
+
+  setGoal: async (goal) => {
+    const session = await ensureSession(get, set);
+    if (!session) return;
+    try {
+      const updated = await api.setSessionGoal(session.id, goal);
+      set({
+        sessions: get().sessions.map((item) => (item.id === updated.id ? updated : item)),
+        draft: "",
+      });
+      toast.success(goal ? "Цель сессии закреплена" : "Цель сессии снята", {
+        description: goal ?? undefined,
+      });
+    } catch (error) {
+      toast.error("Не удалось сохранить цель", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  askSideQuestion: async (question) => {
+    const session = await ensureSession(get, set);
+    if (!session) return;
+    set({ pendingSideQuestion: { sessionId: session.id, question } });
+    try {
+      const side = await api.runSideQuestion(session.id, question);
+      set({
+        sideQuestions: {
+          ...get().sideQuestions,
+          [session.id]: [...(get().sideQuestions[session.id] ?? []), side],
+        },
+        pendingSideQuestion: null,
+      });
+    } catch (error) {
+      set({ pendingSideQuestion: null });
+      toast.error("Побочный вопрос не выполнен", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  saveModelConnection: async (input) => {
+    try {
+      const saved = await api.upsertModelConnection(input);
+      const exists = get().modelConnections.some((item) => item.id === saved.id);
+      const activeForSaved =
+        get().activeConnectionId === saved.id || !get().activeConnectionId;
+      const activeModel =
+        activeForSaved && saved.models.includes(get().activeModelId)
+          ? get().activeModelId
+          : (saved.defaultModelId ?? saved.models[0] ?? "");
+      const defaultForSaved =
+        get().defaultConnectionId === saved.id || !get().defaultConnectionId;
+      const defaultModel =
+        defaultForSaved && saved.models.includes(get().defaultModelId)
+          ? get().defaultModelId
+          : (saved.defaultModelId ?? saved.models[0] ?? "");
+      set({
+        modelConnections: exists
+          ? get().modelConnections.map((item) => (item.id === saved.id ? saved : item))
+          : [...get().modelConnections, saved],
+        activeConnectionId: activeForSaved ? saved.id : get().activeConnectionId,
+        activeModelId: activeForSaved ? activeModel : get().activeModelId,
+        defaultConnectionId: defaultForSaved ? saved.id : get().defaultConnectionId,
+        defaultModelId: defaultForSaved ? defaultModel : get().defaultModelId,
+      });
+      toast.success(exists ? "Подключение обновлено" : "Подключение добавлено");
+    } catch (error) {
+      toast.error("Не удалось сохранить подключение", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  deleteModelConnection: async (id) => {
+    try {
+      await api.deleteModelConnection(id);
+      const remaining = get().modelConnections.filter((item) => item.id !== id);
+      const next = remaining[0];
+      set({
+        modelConnections: remaining,
+        activeConnectionId:
+          get().activeConnectionId === id ? (next?.id ?? "") : get().activeConnectionId,
+        activeModelId:
+          get().activeConnectionId === id
+            ? (next?.defaultModelId ?? next?.models[0] ?? "")
+            : get().activeModelId,
+        defaultConnectionId:
+          get().defaultConnectionId === id ? (next?.id ?? "") : get().defaultConnectionId,
+        defaultModelId:
+          get().defaultConnectionId === id
+            ? (next?.defaultModelId ?? next?.models[0] ?? "")
+            : get().defaultModelId,
+      });
+      toast.success("Подключение удалено");
+    } catch (error) {
+      toast.error("Не удалось удалить подключение", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  fetchRemoteModels: (baseUrl, apiKey, protocol, connectionId) =>
+    api.fetchRemoteModels(baseUrl, apiKey, protocol, connectionId),
+
+  setBtwModel: async (id) => {
+    try {
+      await api.setBtwModel(id);
+      set({ btwModelId: id });
+      toast.success("Модель для /btw обновлена");
+    } catch (error) {
+      toast.error("Не удалось сохранить модель для /btw", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setDefaultModel: async (connectionId, modelId) => {
+    try {
+      await api.setDefaultModel(connectionId, modelId);
+      set({
+        defaultConnectionId: connectionId,
+        defaultModelId: modelId,
+        ...(get().activeSessionId
+          ? {}
+          : { activeConnectionId: connectionId, activeModelId: modelId }),
+      });
+      toast.success("Модель по умолчанию обновлена");
+    } catch (error) {
+      toast.error("Не удалось сохранить модель по умолчанию", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setTruncation: async (head, tail) => {
+    try {
+      await api.setTruncation(head, tail);
+      set({ truncateHeadLines: head, truncateTailLines: tail });
+      toast.success("Лимиты обрезки обновлены");
+    } catch (error) {
+      toast.error("Не удалось сохранить лимиты обрезки", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  send: async (explicitText) => {
+    const explicit = explicitText?.trim() ?? "";
+    const text = explicit || get().draft.trim();
+    if (!text || get().streamingSessionId) return;
+
+    if (!explicit) {
+      // Harness-level commands are intercepted before any messages are created.
+      const goalArg = slashArgument(text, "goal");
+      if (goalArg !== null) {
+        if (!goalArg) {
+          const current = get().sessions.find((item) => item.id === get().activeSessionId)?.goal;
+          toast.message(current ? "Текущая цель сессии" : "Цель ещё не задана", {
+            description: current ?? "Введите /goal <текст цели>",
+          });
+          return;
+        }
+        await get().setGoal(goalArg);
+        return;
+      }
+      const btwArg = slashArgument(text, "btw");
+      if (btwArg !== null) {
+        if (!btwArg) {
+          toast.message("Введите вопрос после команды", {
+            description: "/btw <вопрос> — ответ появится отдельной карточкой",
+          });
+          return;
+        }
+        set({ draft: "" });
+        await get().askSideQuestion(btwArg);
+        return;
+      }
+    }
+
+    const session = await ensureSession(get, set);
+    if (!session) return;
+    const sessionId = session.id;
+
+    const attachments = explicit ? [] : get().attachments;
+    const now = new Date().toISOString();
+    const localUser: ChatMessage = {
+      id: `local-user-${Date.now()}`,
+      sessionId,
+      role: "user",
+      content: text,
+      thinking: null,
+      toolCalls: [],
+      attachments,
+      createdAt: now,
+      status: "done",
+    };
+    const placeholder: ChatMessage = {
+      id: `local-assistant-${Date.now()}`,
+      sessionId,
+      role: "assistant",
+      content: "",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: now,
+      status: "streaming",
+    };
+
+    set({
+      messages: [...get().messages, localUser, placeholder],
+      draft: explicit ? get().draft : "",
+      attachments: explicit ? get().attachments : [],
+      streamingSessionId: sessionId,
+      pendingApproval: null,
+    });
+
+    try {
+      const result = await api.sendPrompt(sessionId, text, attachments);
+      const current = get();
+      const messages = current.messages.map((message) => {
+        if (message.id === localUser.id) return result.userMessage;
+        if (message.id === placeholder.id) return { ...message, id: result.assistantMessageId };
+        return message;
+      });
+      set({
+        messages,
+        sessions: current.sessions.map((item) => (item.id === result.session.id ? result.session : item)),
+      });
+      void get().refreshContextStats(sessionId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      set({
+        streamingSessionId: null,
+        pendingApproval: null,
+        messages: get().messages.map((item) =>
+          item.id === placeholder.id
+            ? { ...item, content: message, error: message, status: "error" }
+            : item,
+        ),
+      });
+      toast.error("Запрос не отправлен", { description: message });
+    }
+  },
+
+  cancel: async () => {
+    const sessionId = get().streamingSessionId;
+    if (!sessionId) return;
+    try {
+      await api.cancelGeneration(sessionId);
+      toast.message("Останавливаю ответ…");
+    } catch (error) {
+      toast.error("Не удалось остановить генерацию", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  respondApproval: async (approved) => {
+    const approval = get().pendingApproval;
+    const sessionId = get().activeSessionId;
+    if (!approval || !sessionId) return;
+    set({ pendingApproval: null });
+    try {
+      await api.respondToolApproval(sessionId, approval.approvalId, approved);
+    } catch (error) {
+      toast.error("Не удалось передать решение по инструменту", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  togglePin: async (id) => {
+    const session = get().sessions.find((item) => item.id === id);
+    if (!session) return;
+    const pinned = !session.pinned;
+    set({
+      sessions: get().sessions.map((item) => (item.id === id ? { ...item, pinned } : item)),
+    });
+    try {
+      await api.togglePin(id, pinned);
+    } catch (error) {
+      set({
+        sessions: get().sessions.map((item) => (item.id === id ? { ...item, pinned: !pinned } : item)),
+      });
+      toast.error("Не удалось изменить закрепление", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeSession: async (id) => {
+    try {
+      const removed = get().sessions.find((item) => item.id === id);
+      await api.deleteSession(id);
+      set({
+        sessions: get().sessions.filter((item) => item.id !== id),
+        projects: removed?.projectId
+          ? get().projects.map((project) =>
+              project.id === removed.projectId
+                ? { ...project, chatCount: Math.max(0, project.chatCount - 1) }
+                : project,
+            )
+          : get().projects,
+      });
+      if (get().activeSessionId === id) get().newChat();
+      toast.success("Чат удалён");
+    } catch (error) {
+      toast.error("Не удалось удалить чат", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  toggleServer: async (id) => {
+    const server = get().servers.find((item) => item.id === id);
+    if (!server) return;
+    const enabled = !server.enabled;
+    set({
+      servers: get().servers.map((item) => (item.id === id ? { ...item, enabled } : item)),
+    });
+    try {
+      await api.setMcpEnabled(id, enabled);
+      if (!enabled && get().sessionMcp.includes(id)) {
+        const next = get().sessionMcp.filter((item) => item !== id);
+        set({ sessionMcp: next });
+        const sessionId = get().activeSessionId;
+        if (sessionId) {
+          await api.setSessionMcp(sessionId, next);
+          set({
+            sessions: get().sessions.map((item) =>
+              item.id === sessionId ? { ...item, mcpIds: next } : item,
+            ),
+          });
+        }
+      }
+    } catch (error) {
+      set({
+        servers: get().servers.map((item) => (item.id === id ? { ...item, enabled: !enabled } : item)),
+      });
+      toast.error("Не удалось переключить коннектор", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  toggleSessionMcp: async (id) => {
+    const server = get().servers.find((item) => item.id === id);
+    if (!server) return;
+    if (!server.enabled) {
+      get().openPanel("mcp");
+      return;
+    }
+    const previous = get().sessionMcp;
+    const has = previous.includes(id);
+    const next = has ? previous.filter((item) => item !== id) : [...previous, id];
+    set({ sessionMcp: next });
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    set({
+      sessions: get().sessions.map((item) =>
+        item.id === sessionId ? { ...item, mcpIds: next } : item,
+      ),
+    });
+    try {
+      await api.setSessionMcp(sessionId, next);
+    } catch (error) {
+      set({ sessionMcp: previous, sessions: get().sessions.map((item) => (item.id === sessionId ? { ...item, mcpIds: previous } : item)) });
+      toast.error("Не удалось обновить MCP для чата", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  checkHealth: async (id) => {
+    set({
+      servers: get().servers.map((item) => (item.id === id ? { ...item, status: "checking" } : item)),
+    });
+    try {
+      const updated = await api.healthcheck(id);
+      set({ servers: get().servers.map((item) => (item.id === id ? updated : item)) });
+      if (updated.status === "online") {
+        toast.success(`${updated.name}: соединение установлено`, {
+          description: updated.statusDetail ?? undefined,
+        });
+      } else {
+        toast.warning(`${updated.name}: нет соединения`, {
+          description: updated.statusDetail ?? undefined,
+        });
+      }
+    } catch (error) {
+      set({
+        servers: get().servers.map((item) =>
+          item.id === id
+            ? { ...item, status: "offline", statusDetail: "Проверка не удалась" }
+            : item,
+        ),
+      });
+      toast.error("Ошибка healthcheck", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  saveMcpServer: async (input) => {
+    try {
+      const saved = await api.upsertMcpServer(input);
+      const exists = get().servers.some((item) => item.id === saved.id);
+      set({
+        servers: exists
+          ? get().servers.map((item) => (item.id === saved.id ? saved : item))
+          : [...get().servers, saved],
+      });
+      toast.success(exists ? "MCP-сервер обновлён" : "MCP-сервер добавлен");
+    } catch (error) {
+      toast.error("Не удалось сохранить MCP-сервер", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeMcpServer: async (id) => {
+    try {
+      await api.deleteMcpServer(id);
+      set({
+        servers: get().servers.filter((item) => item.id !== id),
+        sessionMcp: get().sessionMcp.filter((item) => item !== id),
+      });
+      toast.success("MCP-сервер удалён");
+    } catch (error) {
+      toast.error("Не удалось удалить MCP-сервер", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  toggleBuiltinTool: async (id, enabled) => {
+    const previous = get().builtinTools;
+    set({
+      builtinTools: previous.map((tool) => (tool.id === id ? { ...tool, enabled } : tool)),
+    });
+    try {
+      await api.setBuiltinToolEnabled(id, enabled);
+    } catch (error) {
+      set({ builtinTools: previous });
+      toast.error("Не удалось переключить инструмент рантайма", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setModel: async (connectionId, modelId) => {
+    const sessionId = get().activeSessionId;
+    const previousConnection = get().activeConnectionId;
+    const previousModel = get().activeModelId;
+    set({ activeConnectionId: connectionId, activeModelId: modelId });
+    try {
+      if (sessionId) {
+        await api.setSessionModel(sessionId, connectionId, modelId);
+        set({
+          sessions: get().sessions.map((item) =>
+            item.id === sessionId ? { ...item, connectionId, modelId } : item,
+          ),
+        });
+      }
+    } catch (error) {
+      set({ activeConnectionId: previousConnection, activeModelId: previousModel });
+      toast.error("Модель недоступна", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setThinking: async (level) => {
+    const sessionId = get().activeSessionId;
+    const previous = get().thinkingLevel;
+    set({ thinkingLevel: level });
+    if (!sessionId) return;
+    try {
+      await api.setSessionThinking(sessionId, level);
+      set({
+        sessions: get().sessions.map((item) =>
+          item.id === sessionId ? { ...item, thinkingLevel: level } : item,
+        ),
+      });
+    } catch (error) {
+      set({ thinkingLevel: previous });
+      toast.error("Не удалось сохранить уровень рассуждений", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setExecutionMode: async (mode) => {
+    const sessionId = get().activeSessionId;
+    const previous = get().executionMode;
+    set({ executionMode: mode });
+    if (!sessionId) return;
+    try {
+      await api.setSessionExecutionMode(sessionId, mode);
+      set({
+        sessions: get().sessions.map((item) =>
+          item.id === sessionId ? { ...item, executionMode: mode } : item,
+        ),
+      });
+    } catch (error) {
+      set({ executionMode: previous });
+      toast.error("Не удалось сохранить режим выполнения", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  addAttachments: async () => {
+    try {
+      const files = await api.pickAttachments();
+      if (!files.length) return;
+      const existing = new Set(get().attachments.map((item) => item.path));
+      set({
+        attachments: [
+          ...get().attachments,
+          ...files.filter((file) => !existing.has(file.path)),
+        ],
+      });
+    } catch (error) {
+      toast.error("Не удалось прикрепить файл", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeAttachment: (path) =>
+    set({ attachments: get().attachments.filter((item) => item.path !== path) }),
+
+  refreshPi: async () => {
+    try {
+      const pi = await api.getPiStatus();
+      set({ pi });
+    } catch (error) {
+      toast.error("Не удалось проверить pi", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  refreshContextStats: async (sessionId) => {
+    try {
+      const stats = await api.getSessionContextStats(sessionId);
+      set({ contextStats: { ...get().contextStats, [sessionId]: stats } });
+    } catch {
+      // Context telemetry is optional; a missing provider usage must not break chat.
+    }
+  },
+
+  compactContext: async () => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    try {
+      await api.compactSessionContext(sessionId);
+      toast.success("pi выполнит компакцию активного контекста");
+      await get().refreshContextStats(sessionId);
+    } catch (error) {
+      toast.error("Компакция недоступна", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  insertTemplate: (template) => {
+    const active = new Set(get().servers.filter((server) => server.enabled).map((server) => server.id));
+    const mcp = Array.from(new Set([...get().sessionMcp, ...template.mcpIds.filter((id) => active.has(id))]));
+    set({ draft: template.prompt, sessionMcp: mcp, panel: null });
+    const sessionId = get().activeSessionId;
+    if (sessionId) {
+      void api.setSessionMcp(sessionId, mcp).then(() => {
+        set({
+          sessions: get().sessions.map((item) =>
+            item.id === sessionId ? { ...item, mcpIds: mcp } : item,
+          ),
+        });
+      });
+    }
+    window.setTimeout(() => {
+      document.getElementById("composer-input")?.focus();
+    }, 60);
+  },
+}));
+
+function handlePiEvent(
+  payload: PiEventEnvelope,
+  get: () => AppStore,
+  set: (partial: Partial<AppStore>) => void,
+) {
+  const { sessionId, event } = payload;
+  const state = get();
+
+  if (state.activeSessionId !== sessionId) {
+    if (event.type === "tool_approval_request") {
+      // The session is no longer on screen, so the safest decision is to deny.
+      void api.respondToolApproval(sessionId, event.approvalId, false);
+    }
+    if (event.type === "done") {
+      void api.listSessions().then((sessions) => set({ sessions }));
+      void get().refreshSkills();
+      void get().refreshSlashCommands();
+    }
+    return;
+  }
+
+  switch (event.type) {
+    case "text_delta":
+      set({
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          content: message.content + event.delta,
+        })),
+      });
+      break;
+    case "thinking_delta":
+      set({
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          thinking: (message.thinking ?? "") + event.delta,
+        })),
+      });
+      break;
+    case "tool_call_start":
+      set({
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          toolCalls: upsertToolCall(message.toolCalls, event.toolCall),
+        })),
+      });
+      break;
+    case "tool_call_result":
+      set({
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          toolCalls: message.toolCalls.map((call) =>
+            call.id === event.toolCallId
+              ? {
+                  ...call,
+                  result: event.result,
+                  status: event.status,
+                  durationMs: event.durationMs,
+                }
+              : call,
+          ),
+        })),
+      });
+      break;
+    case "tool_approval_request":
+      set({
+        pendingApproval: {
+          approvalId: event.approvalId,
+          title: event.title,
+          message: event.message,
+        },
+      });
+      break;
+    case "usage_updated":
+      void get().refreshContextStats(sessionId);
+      break;
+    case "error":
+      toast.error("Ошибка агента", { description: event.message });
+      set({
+        pendingApproval: null,
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          error: event.message,
+          status: "error",
+        })),
+      });
+      void get().refreshContextStats(sessionId);
+      break;
+    case "done": {
+      set({
+        streamingSessionId: null,
+        pendingApproval: null,
+        messages: patchStreaming(state.messages, (message) => ({
+          ...message,
+          id: event.messageId || message.id,
+          status: message.error ? "error" : event.stopped ? "stopped" : "done",
+        })),
+      });
+      void api.listSessions().then((sessions) => {
+        set({ sessions });
+      });
+      void get().refreshSkills();
+      void get().refreshSlashCommands();
+      void get().refreshContextStats(sessionId);
+      break;
+    }
+    default:
+      break;
+  }
+}

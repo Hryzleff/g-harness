@@ -1,0 +1,282 @@
+import { Plus, RefreshCw, Server } from "lucide-react";
+import { useState } from "react";
+import { Badge } from "@/components/reui/badge";
+import { Button } from "@/components/ui/button";
+import { InlineConfirmButton } from "@/components/ui/inline-confirm";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { useApp } from "@/lib/store";
+import type { McpServer, McpServerInput } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type FormState = {
+  id: string | null;
+  name: string;
+  transport: "stdio" | "http";
+  command: string;
+  args: string;
+  url: string;
+  env: string;
+  headers: string;
+};
+
+const EMPTY_FORM: FormState = {
+  id: null,
+  name: "",
+  transport: "stdio",
+  command: "",
+  args: "",
+  url: "",
+  env: "",
+  headers: "",
+};
+
+function parsePairs(text: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const separator = trimmed.search(/[:=]/);
+    if (separator <= 0) continue;
+    const key = trimmed.slice(0, separator).trim();
+    const value = trimmed.slice(separator + 1).trim();
+    if (key) result[key] = value;
+  }
+  return result;
+}
+
+function pairsToText(value: Record<string, string> | null | undefined): string {
+  return Object.entries(value ?? {})
+    .map(([key, item]) => `${key}=${item}`)
+    .join("\n");
+}
+
+export function McpServersManager() {
+  const servers = useApp((state) => state.servers);
+  const saveMcpServer = useApp((state) => state.saveMcpServer);
+  const removeMcpServer = useApp((state) => state.removeMcpServer);
+  const toggleServer = useApp((state) => state.toggleServer);
+  const checkHealth = useApp((state) => state.checkHealth);
+  const [form, setForm] = useState<FormState | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const startAdd = () => setForm({ ...EMPTY_FORM });
+  const startEdit = (server: McpServer) => {
+    const parts = server.endpoint.split(/\s+/).filter(Boolean);
+    setForm({
+      id: server.id,
+      name: server.name,
+      transport: server.transport === "http" ? "http" : "stdio",
+      command: server.command ?? parts[0] ?? "",
+      args: (server.args?.length ? server.args : parts.slice(1)).join("\n"),
+      url: server.transport === "http" ? server.endpoint : "",
+      env: pairsToText(server.env),
+      headers: pairsToText(server.headers),
+    });
+  };
+
+  const submit = async () => {
+    if (!form) return;
+    const input: McpServerInput = {
+      id: form.id,
+      name: form.name.trim(),
+      transport: form.transport,
+      command: form.transport === "stdio" ? form.command.trim() : null,
+      args:
+        form.transport === "stdio"
+          ? form.args
+              .split("\n")
+              .map((arg) => arg.trim())
+              .filter(Boolean)
+          : [],
+      url: form.transport === "http" ? form.url.trim() : null,
+      env: parsePairs(form.env),
+      headers: parsePairs(form.headers),
+      enabled: form.id
+        ? (servers.find((server) => server.id === form.id)?.enabled ?? true)
+        : true,
+    };
+    if (!input.name) return;
+    if (input.transport === "stdio" && !input.command) return;
+    if (input.transport === "http" && !input.url) return;
+    setSaving(true);
+    try {
+      await saveMcpServer(input);
+      setForm(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Внешние серверы с транспортом stdio или HTTP. Встроенные инструменты сюда не входят.
+        </p>
+        <Button size="sm" className="h-7 px-2 text-[10.5px]" onClick={startAdd}>
+          <Plus className="size-3" />
+          Добавить
+        </Button>
+      </div>
+
+      {form ? (
+        <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12px] font-medium text-foreground">
+              {form.id ? "Настроить MCP-сервер" : "Новый MCP-сервер"}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
+              Отмена
+            </Button>
+          </div>
+          <div className="space-y-1.5">
+            <Input
+              value={form.name}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              placeholder="Имя сервера"
+              className="h-8 text-[11px]"
+            />
+            <div className="flex gap-1.5">
+              {(["stdio", "http"] as const).map((transport) => (
+                <button
+                  key={transport}
+                  type="button"
+                  onClick={() => setForm({ ...form, transport })}
+                  className={cn(
+                    "flex-1 rounded-md border px-2 py-1 font-mono text-[10.5px]",
+                    form.transport === transport
+                      ? "border-primary/35 bg-primary/10 text-foreground"
+                      : "border-border/60 text-muted-foreground hover:bg-accent/40",
+                  )}
+                >
+                  {transport}
+                </button>
+              ))}
+            </div>
+            {form.transport === "stdio" ? (
+              <>
+                <Input
+                  value={form.command}
+                  onChange={(event) => setForm({ ...form, command: event.target.value })}
+                  placeholder="Команда, например npx"
+                  className="h-8 font-mono text-[11px]"
+                />
+                <textarea
+                  value={form.args}
+                  onChange={(event) => setForm({ ...form, args: event.target.value })}
+                  placeholder="Аргументы: один на строку"
+                  rows={3}
+                  className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+                />
+              </>
+            ) : (
+              <Input
+                value={form.url}
+                onChange={(event) => setForm({ ...form, url: event.target.value })}
+                placeholder="https://example.com/mcp"
+                className="h-8 font-mono text-[11px]"
+              />
+            )}
+            <textarea
+              value={form.env}
+              onChange={(event) => setForm({ ...form, env: event.target.value })}
+              placeholder={"Env: KEY=VALUE, один на строку\nTOKEN=${MCP_TOKEN}"}
+              rows={2}
+              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+            />
+            <textarea
+              value={form.headers}
+              onChange={(event) => setForm({ ...form, headers: event.target.value })}
+              placeholder={"Headers: Key: Value, один на строку\nAuthorization: Bearer ${MCP_TOKEN}"}
+              rows={2}
+              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+            />
+          </div>
+          <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
+            <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
+              Отмена
+            </Button>
+            <Button size="sm" onClick={() => void submit()} disabled={saving}>
+              {saving ? "Сохраняю…" : "Сохранить"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="space-y-2">
+        {servers.map((server) => (
+          <div key={server.id} className="rounded-xl border border-border/70 bg-card/30 p-3">
+            <div className="flex items-start gap-2">
+              <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background/40 text-muted-foreground">
+                <Server className="size-3.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[12px] font-medium text-foreground">{server.name}</span>
+                  <Badge
+                    variant={
+                      server.status === "online"
+                        ? "success"
+                        : server.status === "offline"
+                          ? "destructive"
+                          : "muted"
+                    }
+                    size="xs"
+                  >
+                    {server.status === "online"
+                      ? "доступен"
+                      : server.status === "offline"
+                        ? "ошибка"
+                        : "не проверен"}
+                  </Badge>
+                  <span className="ml-auto font-mono text-[9px] uppercase text-muted-foreground/50">
+                    {server.transport}
+                  </span>
+                  <Switch
+                    checked={server.enabled}
+                    onCheckedChange={() => void toggleServer(server.id)}
+                    aria-label={`Включить ${server.name}`}
+                  />
+                </div>
+                <div className="mt-1 truncate font-mono text-[9.5px] text-muted-foreground/55">
+                  {server.endpoint}
+                </div>
+              </div>
+            </div>
+            <div className="mt-2 flex justify-end gap-1.5">
+              <Button variant="ghost" size="sm" className="h-6 px-2 text-[10px]" onClick={() => startEdit(server)}>
+                Настроить
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-[10px]"
+                onClick={() => void checkHealth(server.id)}
+              >
+                <RefreshCw className="size-3" />
+                Проверить
+              </Button>
+              <InlineConfirmButton
+                onConfirm={() => void removeMcpServer(server.id)}
+                className="inline-flex h-6 items-center rounded px-2 text-[10px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                Удалить
+              </InlineConfirmButton>
+            </div>
+          </div>
+        ))}
+        {servers.length === 0 && !form ? (
+          <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
+            <div className="font-mono text-[22px] text-muted-foreground/50">0</div>
+            <div className="mt-1 text-[12px] font-medium text-foreground">Внешних MCP-серверов нет</div>
+            <p className="mx-auto mt-1 max-w-[320px] text-[10.5px] leading-relaxed text-muted-foreground">
+              Добавьте stdio-команду или HTTP-эндпоинт. Список формируется только из реальных
+              внешних серверов.
+            </p>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,105 @@
+mod builtin;
+mod commands;
+mod connections;
+mod customizations;
+mod db;
+mod error;
+mod limits;
+mod local_tools;
+mod masking;
+mod mcp_registry;
+mod memory_mcp;
+mod models;
+mod pi_bridge;
+mod runtime_guard;
+mod security;
+mod skills;
+mod slash;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::db::Db;
+use crate::pi_bridge::PiBridge;
+
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub bridge: Arc<PiBridge>,
+    pub config_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db = Db::open(&data_dir.join("g-harness.db"))
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let runtime_dir = data_dir.join("runtime");
+            std::fs::create_dir_all(&runtime_dir)?;
+
+            app.manage(AppState {
+                db: Arc::new(db),
+                bridge: Arc::new(PiBridge::default()),
+                config_dir: data_dir,
+                runtime_dir,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap,
+            commands::list_sessions,
+            commands::get_messages,
+            commands::get_session_context_stats,
+            commands::compact_session_context,
+            commands::create_session,
+            commands::toggle_pin,
+            commands::delete_session,
+            commands::set_session_model,
+            commands::set_session_thinking,
+            commands::set_session_execution_mode,
+            commands::set_default_model,
+            commands::set_session_mcp,
+            commands::move_session_to_project,
+            commands::create_project,
+            commands::update_project,
+            commands::delete_project,
+            commands::add_project_folder,
+            commands::remove_project_folder,
+            commands::get_project_customizations,
+            commands::list_skills,
+            commands::list_all_skills,
+            commands::toggle_project_skill,
+            commands::create_project_skill,
+            commands::list_audit_events,
+            commands::set_mcp_enabled,
+            commands::mcp_healthcheck,
+            commands::upsert_mcp_server,
+            commands::delete_mcp_server,
+            commands::set_builtin_tool_enabled,
+            commands::set_btw_model,
+            commands::set_truncation,
+            commands::upsert_model_connection,
+            commands::delete_model_connection,
+            commands::fetch_remote_models,
+            commands::get_pi_status,
+            commands::list_slash_commands,
+            commands::set_session_goal,
+            commands::list_side_questions,
+            commands::run_side_question,
+            commands::send_prompt,
+            commands::cancel_generation,
+            commands::respond_tool_approval,
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to start the G Harness app");
+}
+
+pub fn run_memory_mcp() {
+    memory_mcp::run();
+}

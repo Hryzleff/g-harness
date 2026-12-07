@@ -1,0 +1,113 @@
+import { AlertTriangle, RefreshCw } from "lucide-react";
+import { useEffect } from "react";
+import { Toaster } from "sonner";
+import { LogoMark } from "@/components/brand/logo";
+import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { McpPanel } from "@/components/panels/mcp-panel";
+import { SettingsPanel } from "@/components/panels/settings-panel";
+import { TemplatesPanel } from "@/components/panels/templates-panel";
+import { Sidebar } from "@/components/sidebar/sidebar";
+import { Button } from "@/components/ui/button";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useApp } from "@/lib/store";
+
+export default function App() {
+  const ready = useApp((state) => state.ready);
+  const bootError = useApp((state) => state.bootError);
+  const theme = useApp((state) => state.theme);
+  const init = useApp((state) => state.init);
+  const newChat = useApp((state) => state.newChat);
+  const openPanel = useApp((state) => state.openPanel);
+  const closePanel = useApp((state) => state.closePanel);
+
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        const element = document.getElementById("chat-search") as HTMLInputElement | null;
+        element?.focus();
+        element?.select();
+        return;
+      }
+      if (mod && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        newChat();
+        return;
+      }
+      if (mod && event.key === ",") {
+        event.preventDefault();
+        openPanel("settings");
+        return;
+      }
+      if (event.key === "Escape") {
+        closePanel();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [newChat, openPanel, closePanel]);
+
+  if (bootError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 bg-background px-8">
+        <div className="flex size-10 items-center justify-center rounded-xl border border-destructive/25 bg-destructive/10 text-destructive">
+          <AlertTriangle className="size-5" />
+        </div>
+        <div className="max-w-[420px] text-center">
+          <div className="text-[14px] font-medium text-foreground">Не удалось запустить клиент</div>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">{bootError}</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
+          <RefreshCw className="size-3.5" />
+          Перезапустить
+        </Button>
+      </div>
+    );
+  }
+
+  if (!ready) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 bg-background">
+        <LogoMark className="size-11 rounded-xl" />
+        <div className="text-center">
+          <div className="text-[13px] font-medium text-foreground">G Harness</div>
+          <div className="mt-1 text-[10.5px] text-muted-foreground">Загружаем рабочую область…</div>
+        </div>
+        <div className="h-0.5 w-36 overflow-hidden rounded-full bg-muted">
+          <div className="h-full w-1/2 animate-pulse rounded-full bg-primary/70" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <TooltipProvider delayDuration={250}>
+      <div className="flex h-full w-full overflow-hidden bg-background">
+        <Sidebar />
+        <ChatWorkspace />
+      </div>
+      <McpPanel />
+      <TemplatesPanel />
+      <SettingsPanel />
+      <Toaster
+        theme={theme}
+        position="bottom-right"
+        gap={8}
+        toastOptions={{
+          classNames: {
+            toast:
+              "!bg-popover !border !border-border !text-popover-foreground !shadow-xl !rounded-lg",
+            title: "!text-[12.5px] !font-medium",
+            description: "!text-[11px] !text-muted-foreground",
+            actionButton: "!bg-primary !text-primary-foreground",
+          },
+        }}
+      />
+    </TooltipProvider>
+  );
+}

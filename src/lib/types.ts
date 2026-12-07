@@ -1,0 +1,372 @@
+export type ApiProtocol =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
+export type ModelProvider = "custom" | "openai" | "anthropic" | "google" | "ollama";
+
+/** Native levels accepted by `pi --thinking`. */
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export const THINKING_LEVELS: ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
+export type ModelConnection = {
+  id: string;
+  name: string;
+  provider: ModelProvider | string;
+  protocol: ApiProtocol | string;
+  baseUrl: string;
+  apiKey: string;
+  apiKeySet: boolean;
+  models: string[];
+  defaultModelId?: string | null;
+  contextWindow?: number | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ModelConnectionInput = {
+  id?: string | null;
+  name: string;
+  provider: ModelProvider;
+  protocol: ApiProtocol;
+  baseUrl: string;
+  apiKey?: string | null;
+  models: string[];
+  defaultModelId?: string | null;
+  contextWindow?: number | null;
+};
+
+export type Session = {
+  id: string;
+  title: string;
+  connectionId: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel | string;
+  executionMode: "manual" | "smart" | "auto" | string;
+  pinned: boolean;
+  preview: string;
+  mcpIds: string[];
+  projectId: string | null;
+  goal?: string | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Attachment = {
+  name: string;
+  path: string;
+  size: number;
+  kind: string;
+};
+
+export type ToolResult = {
+  kind: "table" | "json" | "text" | string;
+  columns: string[];
+  rows: unknown[][];
+  rowCount: number;
+  text?: string | null;
+};
+
+export type ToolCall = {
+  id: string;
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  result?: ToolResult | null;
+  status: "running" | "success" | "error" | string;
+  durationMs?: number | null;
+  createdAt: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  sessionId: string;
+  role: "user" | "assistant";
+  content: string;
+  error?: string | null;
+  thinking?: string | null;
+  toolCalls: ToolCall[];
+  attachments: Attachment[];
+  createdAt: string;
+  status: "streaming" | "done" | "error" | "stopped" | string;
+};
+
+export type PromptTemplate = {
+  id: string;
+  title: string;
+  description: string;
+  prompt: string;
+  category: string;
+  mcpIds: string[];
+  icon: string;
+  builtin: boolean;
+};
+
+export type McpServer = {
+  id: string;
+  name: string;
+  shortName: string;
+  description: string;
+  transport: "stdio" | "http" | string;
+  endpoint: string;
+  tools: string[];
+  command?: string | null;
+  args: string[];
+  headers?: Record<string, string> | null;
+  env?: Record<string, string> | null;
+  enabled: boolean;
+  requiresKey: boolean;
+  status: "unknown" | "online" | "offline" | "checking" | string;
+  statusDetail?: string | null;
+  latencyMs?: number | null;
+  lastCheckedAt?: string | null;
+  badge?: string | null;
+  category?: string | null;
+};
+
+export type McpServerInput = {
+  id?: string | null;
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  enabled: boolean;
+};
+
+export type BuiltinTool = {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+};
+
+export type PiStatus = {
+  installed: boolean;
+  binaryPath?: string | null;
+  version?: string | null;
+  mode: "rpc" | "blocked" | string;
+  detail: string;
+};
+
+export type Project = {
+  id: string;
+  name: string;
+  description: string;
+  folders: string[];
+  mcpIds: string[];
+  enabledSkillIds: string[];
+  rulesMarkdown: string;
+  rulesTokenBudget: number;
+  customizationsTokenBudget: number;
+  sortOrder: number;
+  chatCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Skill = {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  scope: "global" | "project" | string;
+  projectId?: string | null;
+  tokenEstimate: number;
+  enabled: boolean;
+};
+
+export type BreakdownItem = {
+  label: string;
+  source: string;
+  tokens: number;
+  path?: string | null;
+  demoted: boolean;
+  note?: string | null;
+};
+
+export type BudgetBar = {
+  used: number;
+  budget: number;
+  percent: number;
+  items: BreakdownItem[];
+};
+
+export type ProjectContextBreakdown = {
+  projectId: string;
+  folders: string[];
+  rules: BudgetBar;
+  skills: BudgetBar;
+  mcpTools: BudgetBar;
+  other: BudgetBar;
+  discoveredFiles: string[];
+  warning?: string | null;
+};
+
+export type AuditEvent = {
+  id: string;
+  sessionId?: string | null;
+  projectId?: string | null;
+  kind: string;
+  payload: string;
+  createdAt: string;
+};
+
+export type SlashCommandSource = "Builtin" | "Global" | "Project";
+
+export type SlashCommand = {
+  name: string;
+  description: string;
+  source: SlashCommandSource | string;
+  kind: "builtin" | "prompt" | "skill" | string;
+  argumentHint?: string | null;
+  path?: string | null;
+};
+
+/** `/btw` side answer: stored separately from the main dialogue history. */
+export type SideQuestion = {
+  id: string;
+  sessionId: string;
+  question: string;
+  answer: string;
+  modelId: string;
+  createdAt: string;
+};
+
+export type Bootstrap = {
+  sessions: Session[];
+  templates: PromptTemplate[];
+  mcpServers: McpServer[];
+  builtinTools: BuiltinTool[];
+  modelConnections: ModelConnection[];
+  pi: PiStatus;
+  activeConnectionId: string;
+  activeModelId: string;
+  btwModelId: string;
+  truncateHeadLines: number;
+  truncateTailLines: number;
+  userName: string;
+  userRole: string;
+  projects: Project[];
+  skills: Skill[];
+  dbPath: string;
+};
+
+export type CreateSessionInput = {
+  title?: string | null;
+  connectionId: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+  executionMode: "manual" | "smart" | "auto";
+  mcpIds: string[];
+  projectId?: string | null;
+};
+
+export type SendPromptResult = {
+  userMessage: ChatMessage;
+  assistantMessageId: string;
+  session: Session;
+  mode: string;
+};
+
+export type PiEvent =
+  | { type: "text_delta"; delta: string }
+  | { type: "thinking_delta"; delta: string }
+  | { type: "tool_call_start"; toolCall: ToolCall }
+  | {
+      type: "tool_call_result";
+      toolCallId: string;
+      result: ToolResult;
+      status: string;
+      durationMs: number;
+    }
+  | { type: "tool_approval_request"; approvalId: string; title: string; message: string }
+  | { type: "error"; message: string }
+  | { type: "usage_updated"; contextTokens: number; contextWindow?: number | null }
+  | { type: "done"; messageId: string; stopped: boolean };
+
+export type PiEventEnvelope = {
+  sessionId: string;
+  event: PiEvent;
+};
+
+export type SessionUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  totalCost?: number | null;
+  contextWindow?: number | null;
+  compactionReserveTokens: number;
+  lastContextTokens?: number | null;
+  systemPromptTokens: number;
+  skillsTokens: number;
+  toolsTokens: number;
+  turns: number;
+  toolCalls: number;
+  updatedAt: string;
+};
+
+export type ContextSegment = {
+  key: "messages" | "tools" | "system" | "skills" | "compaction" | "free" | string;
+  tokens: number;
+  percent?: number | null;
+};
+
+export type ContextItem = {
+  label: string;
+  source: "message" | "tool" | string;
+  tokens: number;
+  characters: number;
+  path?: string | null;
+};
+
+export type ContextStats = {
+  sessionId: string;
+  contextWindow?: number | null;
+  usedTokens: number;
+  percent?: number | null;
+  compactionReserveTokens: number;
+  estimated: boolean;
+  segments: ContextSegment[];
+  topItems: ContextItem[];
+  usage: SessionUsage;
+};
+
+export type CreateProjectInput = {
+  name: string;
+  description?: string;
+  folders?: string[];
+  mcpIds?: string[];
+};
+
+export type UpdateProjectInput = {
+  name?: string;
+  description?: string;
+  rulesMarkdown?: string;
+  rulesTokenBudget?: number;
+  customizationsTokenBudget?: number;
+  mcpIds?: string[];
+  sortOrder?: number;
+};
+
+export type CreateSkillInput = {
+  projectId: string;
+  name: string;
+  description: string;
+  instructions: string;
+};

@@ -1,0 +1,1908 @@
+use std::path::Path;
+use std::sync::Mutex;
+
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use crate::error::AppError;
+use crate::models::*;
+use crate::security;
+
+pub fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+pub struct NewSession<'a> {
+    pub title: &'a str,
+    pub connection_id: &'a str,
+    pub model_id: &'a str,
+    pub thinking_level: &'a str,
+    pub execution_mode: &'a str,
+    pub mcp_ids: &'a [String],
+    pub project_id: Option<&'a str>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self, AppError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init()?;
+        db.seed()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, AppError> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init()?;
+        db.seed()?;
+        Ok(db)
+    }
+
+    fn init(&self) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS sessions (
+                id          TEXT PRIMARY KEY,
+                title       TEXT NOT NULL,
+                model_id    TEXT NOT NULL,
+                connection_id TEXT NOT NULL DEFAULT '',
+                thinking_level TEXT NOT NULL DEFAULT 'medium',
+                execution_mode TEXT NOT NULL DEFAULT 'smart',
+                pinned      INTEGER NOT NULL DEFAULT 0,
+                preview     TEXT NOT NULL DEFAULT '',
+                mcp_ids     TEXT NOT NULL DEFAULT '[]',
+                goal        TEXT,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id          TEXT PRIMARY KEY,
+                session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                role        TEXT NOT NULL,
+                content     TEXT NOT NULL DEFAULT '',
+                thinking    TEXT,
+                attachments TEXT NOT NULL DEFAULT '[]',
+                status      TEXT NOT NULL DEFAULT 'done',
+                created_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tool_calls (
+                id          TEXT PRIMARY KEY,
+                message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                session_id  TEXT NOT NULL,
+                server_id   TEXT NOT NULL,
+                server_name TEXT NOT NULL,
+                tool_name   TEXT NOT NULL,
+                args        TEXT NOT NULL DEFAULT '{}',
+                result      TEXT,
+                status      TEXT NOT NULL DEFAULT 'running',
+                duration_ms INTEGER,
+                created_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS prompt_templates (
+                id          TEXT PRIMARY KEY,
+                title       TEXT NOT NULL,
+                description TEXT NOT NULL,
+                prompt      TEXT NOT NULL,
+                category    TEXT NOT NULL,
+                mcp_ids     TEXT NOT NULL DEFAULT '[]',
+                icon        TEXT NOT NULL DEFAULT 'sparkles',
+                builtin     INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS mcp_configs (
+                id              TEXT PRIMARY KEY,
+                name            TEXT NOT NULL,
+                short_name      TEXT NOT NULL,
+                description     TEXT NOT NULL,
+                transport       TEXT NOT NULL,
+                endpoint        TEXT NOT NULL,
+                tools           TEXT NOT NULL DEFAULT '[]',
+                command         TEXT,
+                args            TEXT NOT NULL DEFAULT '[]',
+                headers         TEXT NOT NULL DEFAULT '{}',
+                env             TEXT NOT NULL DEFAULT '{}',
+                enabled         INTEGER NOT NULL DEFAULT 1,
+                requires_key    INTEGER NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'unknown',
+                status_detail   TEXT,
+                latency_ms      INTEGER,
+                last_checked_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_connections (
+                id         TEXT PRIMARY KEY,
+                name       TEXT NOT NULL,
+                provider   TEXT NOT NULL,
+                protocol   TEXT NOT NULL,
+                base_url   TEXT NOT NULL,
+                api_key    TEXT NOT NULL DEFAULT '',
+                models_json TEXT NOT NULL DEFAULT '[]',
+                default_model_id TEXT,
+                context_window INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS session_usage (
+                session_id               TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                input_tokens             INTEGER NOT NULL DEFAULT 0,
+                output_tokens            INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens        INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens       INTEGER NOT NULL DEFAULT 0,
+                total_tokens             INTEGER NOT NULL DEFAULT 0,
+                total_cost               REAL,
+                context_window           INTEGER,
+                compaction_reserve_tokens INTEGER NOT NULL DEFAULT 16384,
+                last_context_tokens      INTEGER,
+                system_prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+                skills_tokens            INTEGER NOT NULL DEFAULT 0,
+                tools_tokens             INTEGER NOT NULL DEFAULT 0,
+                updated_at               TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS projects (
+                id                          TEXT PRIMARY KEY,
+                name                        TEXT NOT NULL,
+                description                 TEXT NOT NULL DEFAULT '',
+                folders                     TEXT NOT NULL DEFAULT '[]',
+                mcp_ids                     TEXT NOT NULL DEFAULT '[]',
+                enabled_skill_ids           TEXT NOT NULL DEFAULT '[]',
+                rules_markdown              TEXT NOT NULL DEFAULT '',
+                rules_token_budget          INTEGER NOT NULL DEFAULT 20000,
+                customizations_token_budget INTEGER NOT NULL DEFAULT 20000,
+                sort_order                  INTEGER NOT NULL DEFAULT 0,
+                created_at                  TEXT NOT NULL,
+                updated_at                  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skills (
+                id             TEXT PRIMARY KEY,
+                name           TEXT NOT NULL,
+                description    TEXT NOT NULL,
+                instructions   TEXT NOT NULL,
+                scope          TEXT NOT NULL DEFAULT 'global',
+                project_id     TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                token_estimate INTEGER NOT NULL DEFAULT 0,
+                enabled        INTEGER NOT NULL DEFAULT 1,
+                created_at     TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id         TEXT PRIMARY KEY,
+                session_id TEXT,
+                project_id TEXT,
+                kind       TEXT NOT NULL,
+                payload    TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS side_questions (
+                id         TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                question   TEXT NOT NULL,
+                answer     TEXT NOT NULL DEFAULT '',
+                model_id   TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_tool_calls_message ON tool_calls(message_id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(pinned DESC, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_skills_project ON skills(project_id);
+            CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_side_questions_session ON side_questions(session_id, created_at);
+            "#,
+        )?;
+
+        // Idempotent migrations: SQLite has no ADD COLUMN IF NOT EXISTS.
+        if !column_exists(&conn, "sessions", "project_id") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "sessions", "goal") {
+            conn.execute("ALTER TABLE sessions ADD COLUMN goal TEXT", [])?;
+        }
+        if !column_exists(&conn, "sessions", "connection_id") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "sessions", "thinking_level") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN thinking_level TEXT NOT NULL DEFAULT 'medium'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "sessions", "execution_mode") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'smart'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "model_connections", "models_json") {
+            conn.execute(
+                "ALTER TABLE model_connections ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "model_connections", "default_model_id") {
+            conn.execute(
+                "ALTER TABLE model_connections ADD COLUMN default_model_id TEXT",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "model_connections", "context_window") {
+            conn.execute(
+                "ALTER TABLE model_connections ADD COLUMN context_window INTEGER",
+                [],
+            )?;
+        }
+        // Legacy rows stored the connection id in sessions.model_id and one model in model_connections.model_id.
+        conn.execute(
+            "UPDATE sessions SET connection_id = model_id WHERE connection_id = ''",
+            [],
+        )?;
+        if column_exists(&conn, "model_connections", "model_id") {
+            conn.execute_batch(
+                "CREATE TABLE model_connections_migrated (
+                     id               TEXT PRIMARY KEY,
+                     name             TEXT NOT NULL,
+                     provider         TEXT NOT NULL,
+                     protocol         TEXT NOT NULL,
+                     base_url         TEXT NOT NULL,
+                     api_key          TEXT NOT NULL DEFAULT '',
+                     models_json      TEXT NOT NULL DEFAULT '[]',
+                     default_model_id TEXT,
+                     context_window   INTEGER,
+                     created_at       TEXT NOT NULL,
+                     updated_at       TEXT NOT NULL
+                 );
+                 INSERT INTO model_connections_migrated
+                     (id, name, provider, protocol, base_url, api_key, models_json, default_model_id, created_at, updated_at)
+                 SELECT id, name, provider, protocol, base_url, api_key,
+                     CASE WHEN models_json = '[]' AND model_id <> '' THEN json_array(model_id) ELSE models_json END,
+                     COALESCE(default_model_id, NULLIF(model_id, '')),
+                     created_at, updated_at
+                 FROM model_connections;
+                 DROP TABLE model_connections;
+                 ALTER TABLE model_connections_migrated RENAME TO model_connections;",
+            )?;
+        }
+        conn.execute(
+            "UPDATE sessions SET model_id = COALESCE(
+                (SELECT mc.default_model_id FROM model_connections mc WHERE mc.id = sessions.connection_id),
+                model_id)
+             WHERE model_id = connection_id",
+            [],
+        )?;
+        if !column_exists(&conn, "mcp_configs", "badge") {
+            conn.execute("ALTER TABLE mcp_configs ADD COLUMN badge TEXT", [])?;
+        }
+        if !column_exists(&conn, "mcp_configs", "category") {
+            conn.execute("ALTER TABLE mcp_configs ADD COLUMN category TEXT", [])?;
+        }
+        if !column_exists(&conn, "mcp_configs", "headers") {
+            conn.execute(
+                "ALTER TABLE mcp_configs ADD COLUMN headers TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "mcp_configs", "env") {
+            conn.execute(
+                "ALTER TABLE mcp_configs ADD COLUMN env TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "mcp_configs", "command") {
+            conn.execute("ALTER TABLE mcp_configs ADD COLUMN command TEXT", [])?;
+        }
+        if !column_exists(&conn, "mcp_configs", "args") {
+            conn.execute(
+                "ALTER TABLE mcp_configs ADD COLUMN args TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, updated_at DESC)",
+            [],
+        )?;
+        // A process restart cannot resume an in-flight pi generation, so stale rows must not look active.
+        conn.execute(
+            "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE tool_calls SET status = 'error' WHERE status = 'running'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn seed(&self) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        // A fresh database stays empty: the first launch shows the empty state
+        // and asks the user to add a model connection.
+        tx.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('user_name', 'User')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('user_role', 'Local profile')",
+            [],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_sessions(
+        &self,
+        query: Option<&str>,
+        mcp: Option<&str>,
+    ) -> Result<Vec<Session>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+             FROM sessions s
+             ORDER BY s.pinned DESC, s.updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_session)?;
+        let mut sessions = rows.collect::<Result<Vec<_>, _>>()?;
+
+        if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+            let q = q.to_lowercase();
+            sessions.retain(|s| {
+                s.title.to_lowercase().contains(&q) || s.preview.to_lowercase().contains(&q)
+            });
+        }
+        if let Some(m) = mcp {
+            sessions.retain(|s| s.mcp_ids.iter().any(|id| id == m));
+        }
+        Ok(sessions)
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Session, AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+             FROM sessions s WHERE s.id = ?1",
+            params![id],
+            row_to_session,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => AppError::Other("Session not found".into()),
+            other => other.into(),
+        })
+    }
+
+    pub fn insert_session(&self, session: &NewSession<'_>) -> Result<Session, AppError> {
+        let id = format!("ses-{}", uuid::Uuid::new_v4());
+        let now = now_iso();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, connection_id, model_id, thinking_level, execution_mode, pinned, preview, mcp_ids, project_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, '', ?7, ?8, ?9, ?9)",
+                params![
+                    id,
+                    session.title,
+                    session.connection_id,
+                    session.model_id,
+                    session.thinking_level,
+                    session.execution_mode,
+                    serde_json::to_string(session.mcp_ids)?,
+                    session.project_id,
+                    now
+                ],
+            )?;
+        }
+        self.get_session(&id)
+    }
+
+    pub fn delete_session(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET pinned = ?2 WHERE id = ?1",
+            params![id, pinned as i32],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_model_selection(
+        &self,
+        id: &str,
+        connection_id: &str,
+        model_id: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET connection_id = ?2, model_id = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, connection_id, model_id, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_thinking(&self, id: &str, level: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET thinking_level = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, level, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_execution_mode(&self, id: &str, mode: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET execution_mode = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, mode, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_project(&self, id: &str, project_id: Option<&str>) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET project_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, project_id, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_mcp(&self, id: &str, mcp_ids: &[String]) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET mcp_ids = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(mcp_ids)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_goal(&self, id: &str, goal: Option<&str>) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET goal = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, goal, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    /// Stores the prompt composition measured at the start of a pi run.
+    pub fn update_usage_context(
+        &self,
+        session_id: &str,
+        context_window: Option<u64>,
+        reserve_tokens: u64,
+        system_tokens: u64,
+        skills_tokens: u64,
+        tools_tokens: u64,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO session_usage
+             (session_id, context_window, compaction_reserve_tokens, system_prompt_tokens, skills_tokens, tools_tokens, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(session_id) DO UPDATE SET
+               context_window = COALESCE(excluded.context_window, session_usage.context_window),
+               compaction_reserve_tokens = excluded.compaction_reserve_tokens,
+               system_prompt_tokens = excluded.system_prompt_tokens,
+               skills_tokens = excluded.skills_tokens,
+               tools_tokens = excluded.tools_tokens,
+               updated_at = excluded.updated_at",
+            params![
+                session_id,
+                context_window.map(|value| value as i64),
+                reserve_tokens as i64,
+                system_tokens as i64,
+                skills_tokens as i64,
+                tools_tokens as i64,
+                now_iso()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_usage_context_window(
+        &self,
+        session_id: &str,
+        context_window: u64,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO session_usage (session_id, context_window, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE SET
+               context_window = excluded.context_window,
+               updated_at = excluded.updated_at",
+            params![session_id, context_window as i64, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    /// Adds one provider usage sample to the cumulative session totals.
+    pub fn record_usage(&self, session_id: &str, delta: &UsageDelta) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO session_usage
+             (session_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+              total_tokens, total_cost, last_context_tokens, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(session_id) DO UPDATE SET
+               input_tokens = session_usage.input_tokens + excluded.input_tokens,
+               output_tokens = session_usage.output_tokens + excluded.output_tokens,
+               cache_read_tokens = session_usage.cache_read_tokens + excluded.cache_read_tokens,
+               cache_write_tokens = session_usage.cache_write_tokens + excluded.cache_write_tokens,
+               total_tokens = session_usage.total_tokens + excluded.total_tokens,
+               total_cost = CASE
+                 WHEN excluded.total_cost IS NULL THEN session_usage.total_cost
+                 WHEN session_usage.total_cost IS NULL THEN excluded.total_cost
+                 ELSE session_usage.total_cost + excluded.total_cost
+               END,
+               last_context_tokens = excluded.last_context_tokens,
+               updated_at = excluded.updated_at",
+            params![
+                session_id,
+                delta.input_tokens as i64,
+                delta.output_tokens as i64,
+                delta.cache_read_tokens as i64,
+                delta.cache_write_tokens as i64,
+                delta.total_tokens as i64,
+                delta.total_cost,
+                delta.context_tokens as i64,
+                now_iso()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_usage(&self, session_id: &str) -> Result<SessionUsage, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let stored = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                        total_tokens, total_cost, context_window, compaction_reserve_tokens,
+                        last_context_tokens, system_prompt_tokens, skills_tokens, tools_tokens,
+                        updated_at
+                 FROM session_usage WHERE session_id = ?1",
+                params![session_id],
+                row_to_session_usage,
+            )
+            .optional()?;
+        let turns: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role = 'assistant'",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        let tool_calls: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tool_calls WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        let mut usage = stored.unwrap_or_default();
+        usage.turns = turns.max(0) as u64;
+        usage.tool_calls = tool_calls.max(0) as u64;
+        Ok(usage)
+    }
+
+    pub fn side_questions(&self, session_id: &str) -> Result<Vec<SideQuestion>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, question, answer, model_id, created_at
+             FROM side_questions WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(SideQuestion {
+                id: row.get("id")?,
+                session_id: row.get("session_id")?,
+                question: row.get("question")?,
+                answer: row.get("answer")?,
+                model_id: row.get("model_id")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn insert_side_question(
+        &self,
+        session_id: &str,
+        question: &str,
+        answer: &str,
+        model_id: &str,
+    ) -> Result<SideQuestion, AppError> {
+        let side = SideQuestion {
+            id: format!("btw-{}", uuid::Uuid::new_v4()),
+            session_id: session_id.to_string(),
+            question: question.to_string(),
+            answer: answer.to_string(),
+            model_id: model_id.to_string(),
+            created_at: now_iso(),
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO side_questions (id, session_id, question, answer, model_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                side.id,
+                side.session_id,
+                side.question,
+                side.answer,
+                side.model_id,
+                side.created_at
+            ],
+        )?;
+        Ok(side)
+    }
+
+    pub fn touch_session(
+        &self,
+        id: &str,
+        preview: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_iso();
+        if let Some(title) = title {
+            conn.execute(
+                "UPDATE sessions SET title = ?2, updated_at = ?3, preview = COALESCE(?4, preview) WHERE id = ?1",
+                params![id, title, now, preview],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?2, preview = COALESCE(?3, preview) WHERE id = ?1",
+                params![id, now, preview],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, role, content, thinking, attachments, status, created_at
+             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let mut messages = stmt
+            .query_map(params![session_id], row_to_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut tool_stmt = conn.prepare(
+            "SELECT id, server_id, server_name, tool_name, args, result, status, duration_ms, created_at
+             FROM tool_calls WHERE message_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        for message in &mut messages {
+            let calls = tool_stmt
+                .query_map(params![message.id], row_to_tool_call)?
+                .collect::<Result<Vec<_>, _>>()?;
+            message.tool_calls = calls;
+        }
+        Ok(messages)
+    }
+
+    pub fn insert_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        thinking: Option<&str>,
+        attachments: &[Attachment],
+        status: &str,
+    ) -> Result<ChatMessage, AppError> {
+        let id = format!("msg-{}", uuid::Uuid::new_v4());
+        let now = now_iso();
+        let attachments_json = serde_json::to_string(attachments)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO messages (id, session_id, role, content, thinking, attachments, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, session_id, role, content, thinking, attachments_json, status, now],
+            )?;
+        }
+        Ok(ChatMessage {
+            id,
+            session_id: session_id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            thinking: thinking.map(str::to_string),
+            tool_calls: Vec::new(),
+            attachments: attachments.to_vec(),
+            created_at: now,
+            status: status.to_string(),
+        })
+    }
+
+    pub fn update_message(
+        &self,
+        id: &str,
+        content: &str,
+        thinking: Option<&str>,
+        status: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE messages SET content = ?2, thinking = ?3, status = ?4 WHERE id = ?1",
+            params![id, content, thinking, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_tool_call(
+        &self,
+        message_id: &str,
+        session_id: &str,
+        call: &ToolCall,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO tool_calls
+             (id, message_id, session_id, server_id, server_name, tool_name, args, result, status, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                call.id,
+                message_id,
+                session_id,
+                call.server_id,
+                call.server_name,
+                call.tool_name,
+                serde_json::to_string(&call.args)?,
+                call.result.as_ref().map(serde_json::to_string).transpose()?,
+                call.status,
+                call.duration_ms,
+                call.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_tool_call(
+        &self,
+        id: &str,
+        result: &ToolResult,
+        status: &str,
+        duration_ms: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tool_calls SET result = ?2, status = ?3, duration_ms = ?4 WHERE id = ?1",
+            params![id, serde_json::to_string(result)?, status, duration_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn templates(&self) -> Result<Vec<PromptTemplate>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, description, prompt, category, mcp_ids, icon, builtin
+             FROM prompt_templates ORDER BY builtin DESC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let mcp_ids: String = row.get("mcp_ids")?;
+            Ok(PromptTemplate {
+                id: row.get("id")?,
+                title: row.get("title")?,
+                description: row.get("description")?,
+                prompt: row.get("prompt")?,
+                category: row.get("category")?,
+                mcp_ids: serde_json::from_str(&mcp_ids).unwrap_or_default(),
+                icon: row.get("icon")?,
+                builtin: row.get::<_, i32>("builtin")? == 1,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mcp_servers(&self) -> Result<Vec<McpServer>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, short_name, description, transport, endpoint, tools, command, args,
+                    headers, env, enabled, requires_key, status, status_detail,
+                    latency_ms, last_checked_at, badge, category
+             FROM mcp_configs ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_mcp)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mcp_server(&self, id: &str) -> Result<McpServer, AppError> {
+        self.mcp_servers()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| AppError::Other("MCP server not found".into()))
+    }
+
+    pub fn set_mcp_enabled(&self, id: &str, enabled: bool) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE mcp_configs SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled as i32],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_mcp_health(
+        &self,
+        id: &str,
+        status: &str,
+        detail: Option<&str>,
+        latency_ms: Option<i64>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE mcp_configs SET status = ?2, status_detail = ?3, latency_ms = ?4, last_checked_at = ?5 WHERE id = ?1",
+            params![id, status, detail, latency_ms, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT p.*, (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id) AS chat_count
+             FROM projects p ORDER BY p.sort_order ASC, p.created_at ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_project)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn project(&self, id: &str) -> Result<Project, AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT p.*, (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id) AS chat_count
+             FROM projects p WHERE p.id = ?1",
+            params![id],
+            row_to_project,
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => AppError::Other("Project not found".into()),
+            other => other.into(),
+        })
+    }
+
+    pub fn insert_project(&self, input: &CreateProjectInput) -> Result<Project, AppError> {
+        let id = format!("prj-{}", uuid::Uuid::new_v4());
+        let now = now_iso();
+        {
+            let conn = self.conn.lock().unwrap();
+            let sort_order: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects",
+                [],
+                |row| row.get(0),
+            )?;
+            conn.execute(
+                "INSERT INTO projects
+                 (id, name, description, folders, mcp_ids, enabled_skill_ids, rules_markdown,
+                  rules_token_budget, customizations_token_budget, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, '[]', '', 20000, 20000, ?6, ?7, ?7)",
+                params![
+                    id,
+                    input.name,
+                    input.description,
+                    serde_json::to_string(&input.folders)?,
+                    serde_json::to_string(&input.mcp_ids)?,
+                    sort_order,
+                    now
+                ],
+            )?;
+        }
+        self.project(&id)
+    }
+
+    pub fn update_project(
+        &self,
+        id: &str,
+        input: &UpdateProjectInput,
+    ) -> Result<Project, AppError> {
+        let current = self.project(id)?;
+        let name = input.name.clone().unwrap_or(current.name);
+        let description = input.description.clone().unwrap_or(current.description);
+        let rules_markdown = input
+            .rules_markdown
+            .clone()
+            .unwrap_or(current.rules_markdown);
+        let rules_budget = input
+            .rules_token_budget
+            .unwrap_or(current.rules_token_budget);
+        let customizations_budget = input
+            .customizations_token_budget
+            .unwrap_or(current.customizations_token_budget);
+        let mcp_ids = input.mcp_ids.clone().unwrap_or(current.mcp_ids);
+        let sort_order = input.sort_order.unwrap_or(current.sort_order);
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET name = ?2, description = ?3, rules_markdown = ?4,
+                    rules_token_budget = ?5, customizations_token_budget = ?6,
+                    mcp_ids = ?7, sort_order = ?8, updated_at = ?9 WHERE id = ?1",
+                params![
+                    id,
+                    name,
+                    description,
+                    rules_markdown,
+                    rules_budget,
+                    customizations_budget,
+                    serde_json::to_string(&mcp_ids)?,
+                    sort_order,
+                    now_iso()
+                ],
+            )?;
+        }
+        self.project(id)
+    }
+
+    pub fn delete_project(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn add_project_folder(&self, id: &str, folder: &str) -> Result<Project, AppError> {
+        let project = self.project(id)?;
+        let mut folders = project.folders;
+        if !folders.iter().any(|existing| existing == folder) {
+            folders.push(folder.to_string());
+        }
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET folders = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, serde_json::to_string(&folders)?, now_iso()],
+            )?;
+        }
+        self.project(id)
+    }
+
+    pub fn remove_project_folder(&self, id: &str, folder: &str) -> Result<Project, AppError> {
+        let project = self.project(id)?;
+        let folders: Vec<String> = project
+            .folders
+            .into_iter()
+            .filter(|path| path != folder)
+            .collect();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET folders = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, serde_json::to_string(&folders)?, now_iso()],
+            )?;
+        }
+        self.project(id)
+    }
+
+    pub fn skill(&self, id: &str) -> Result<Skill, AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, name, description, instructions, scope, project_id, token_estimate, enabled
+             FROM skills WHERE id = ?1",
+            params![id],
+            row_to_skill,
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => AppError::Other("Skill not found".into()),
+            other => other.into(),
+        })
+    }
+
+    pub fn toggle_project_skill(
+        &self,
+        project_id: &str,
+        skill_id: &str,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let project = self.project(project_id)?;
+        let skill = self.skill(skill_id)?;
+        if skill.scope == "project" && skill.project_id.as_deref() != Some(project_id) {
+            return Err(AppError::denied("Project skill belongs to another project"));
+        }
+        let mut enabled_ids = project.enabled_skill_ids;
+        if enabled {
+            if !enabled_ids.iter().any(|id| id == skill_id) {
+                enabled_ids.push(skill_id.to_string());
+            }
+        } else {
+            enabled_ids.retain(|id| id != skill_id);
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE projects SET enabled_skill_ids = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id, serde_json::to_string(&enabled_ids)?, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn create_project_skill(&self, input: &CreateSkillInput) -> Result<Skill, AppError> {
+        // The project must exist before the skill row is inserted.
+        let _ = self.project(&input.project_id)?;
+        let id = format!("skill-{}", uuid::Uuid::new_v4());
+        let token_estimate =
+            ((input.description.chars().count() + input.instructions.chars().count()) / 4).max(1)
+                as u32;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO skills
+                 (id, name, description, instructions, scope, project_id, token_estimate, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'project', ?5, ?6, 1, ?7)",
+                params![
+                    id,
+                    input.name,
+                    input.description,
+                    input.instructions,
+                    input.project_id,
+                    token_estimate,
+                    now_iso()
+                ],
+            )?;
+        }
+        self.toggle_project_skill(&input.project_id, &id, true)?;
+        self.skill(&id)
+    }
+
+    pub fn log_audit(
+        &self,
+        session_id: Option<&str>,
+        project_id: Option<&str>,
+        kind: &str,
+        payload: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO audit_log (id, session_id, project_id, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                format!("audit-{}", uuid::Uuid::new_v4()),
+                session_id,
+                project_id,
+                kind,
+                payload,
+                now_iso()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn audit_events(&self, limit: usize) -> Result<Vec<AuditEvent>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, project_id, kind, payload, created_at
+             FROM audit_log ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(AuditEvent {
+                id: row.get("id")?,
+                session_id: row.get("session_id")?,
+                project_id: row.get("project_id")?,
+                kind: row.get("kind")?,
+                payload: row.get("payload")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM app_settings WHERE key LIKE ?1")?;
+        let rows = stmt.query_map(params![format!("{prefix}%")], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Syncs imported external MCP from on-disk configs. UI-managed rows are kept.
+    pub fn replace_external_mcp(&self, servers: &[McpServer]) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for server in servers {
+            tx.execute(
+                "INSERT INTO mcp_configs
+                 (id, name, short_name, description, transport, endpoint, tools, command, args,
+                  headers, env, enabled, requires_key, status, status_detail, badge, category)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12,
+                         'unknown', NULL, NULL, 'external')
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   short_name = excluded.short_name,
+                   description = excluded.description,
+                   transport = excluded.transport,
+                   endpoint = excluded.endpoint,
+                   tools = excluded.tools,
+                   command = excluded.command,
+                   args = excluded.args,
+                   headers = excluded.headers,
+                   env = excluded.env,
+                   requires_key = excluded.requires_key,
+                   category = 'external'",
+                params![
+                    server.id,
+                    server.name,
+                    server.short_name,
+                    server.description,
+                    server.transport,
+                    server.endpoint,
+                    serde_json::to_string(&server.tools)?,
+                    server.command,
+                    serde_json::to_string(&server.args)?,
+                    serde_json::to_string(&server.headers)?,
+                    serde_json::to_string(&server.env)?,
+                    server.requires_key as i32
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn upsert_mcp_server(&self, input: &McpServerInput) -> Result<McpServer, AppError> {
+        let transport = input.transport.trim().to_lowercase();
+        if transport != "stdio" && transport != "http" {
+            return Err(AppError::Other(
+                "MCP transport must be stdio or http".into(),
+            ));
+        }
+        let command = input
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let url = input
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if transport == "stdio" && command.is_none() {
+            return Err(AppError::Other("stdio MCP requires a command".into()));
+        }
+        if transport == "http" && url.is_none() {
+            return Err(AppError::Other("HTTP MCP requires a URL".into()));
+        }
+        let endpoint = if transport == "http" {
+            url.clone().unwrap_or_default()
+        } else {
+            let mut parts = vec![command.clone().unwrap_or_default()];
+            parts.extend(
+                input
+                    .args
+                    .iter()
+                    .filter(|arg| !arg.trim().is_empty())
+                    .cloned(),
+            );
+            parts.join(" ")
+        };
+        let requires_key = input
+            .headers
+            .as_object()
+            .is_some_and(|headers| !headers.is_empty())
+            || input.env.as_object().is_some_and(|env| {
+                env.values()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|value| value.contains("${"))
+            });
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("mcp-{}", uuid::Uuid::new_v4()));
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Other("MCP server name cannot be empty".into()));
+        }
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO mcp_configs
+                 (id, name, short_name, description, transport, endpoint, tools, command, args,
+                  headers, env, enabled, requires_key, status, status_detail, badge, category)
+                 VALUES (?1, ?2, ?2, ?2, ?3, ?4, '[]', ?5, ?6, ?7, ?8, ?9, ?10,
+                         'unknown', NULL, NULL, 'external')
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   short_name = excluded.short_name,
+                   description = excluded.description,
+                   transport = excluded.transport,
+                   endpoint = excluded.endpoint,
+                   command = excluded.command,
+                   args = excluded.args,
+                   headers = excluded.headers,
+                   env = excluded.env,
+                   enabled = excluded.enabled,
+                   requires_key = excluded.requires_key,
+                   status = 'unknown',
+                   status_detail = NULL,
+                   latency_ms = NULL,
+                   last_checked_at = NULL",
+                params![
+                    id,
+                    name,
+                    transport,
+                    endpoint,
+                    command,
+                    serde_json::to_string(&input.args)?,
+                    serde_json::to_string(&normalize_json(&input.headers))?,
+                    serde_json::to_string(&normalize_json(&input.env))?,
+                    input.enabled as i32,
+                    requires_key as i32
+                ],
+            )?;
+        }
+        self.mcp_server(&id)
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM mcp_configs WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn model_connections(&self) -> Result<Vec<ModelConnection>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, created_at, updated_at
+             FROM model_connections ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_model_connection)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn model_connection(&self, id: &str) -> Result<ModelConnection, AppError> {
+        self.model_connections()?
+            .into_iter()
+            .find(|connection| connection.id == id)
+            .ok_or_else(|| AppError::Other("Model connection not found".into()))
+    }
+
+    /// Internal use only: returns the raw key so pi can receive it.
+    pub fn model_connection_with_key(&self, id: &str) -> Result<ModelConnection, AppError> {
+        let mut connection = self.model_connection(id)?;
+        connection.api_key = self.raw_api_key(id)?;
+        connection.api_key_set = !connection.api_key.is_empty();
+        Ok(connection)
+    }
+
+    pub fn active_connection_id(&self) -> Result<Option<String>, AppError> {
+        let stored = self.get_setting("active_model")?;
+        let connections = self.model_connections()?;
+        if let Some(id) = stored.filter(|value| connections.iter().any(|c| &c.id == value)) {
+            return Ok(Some(id));
+        }
+        Ok(connections.first().map(|connection| connection.id.clone()))
+    }
+
+    pub fn upsert_model_connection(
+        &self,
+        input: &ModelConnectionInput,
+    ) -> Result<ModelConnection, AppError> {
+        const PROVIDERS: [&str; 5] = ["custom", "openai", "anthropic", "google", "ollama"];
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(AppError::Other("Connection name cannot be empty".into()));
+        }
+        if !PROVIDERS.contains(&input.provider.as_str()) {
+            return Err(AppError::Other(format!(
+                "Unknown provider: {}",
+                input.provider
+            )));
+        }
+        if !API_PROTOCOLS.contains(&input.protocol.as_str()) {
+            return Err(AppError::Other(format!(
+                "Unknown protocol: {}",
+                input.protocol
+            )));
+        }
+        let base_url = input.base_url.trim().trim_end_matches('/');
+        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+            return Err(AppError::Other(
+                "Base URL must start with http:// or https://".into(),
+            ));
+        }
+        if url::Url::parse(base_url).is_err() {
+            return Err(AppError::Other("Base URL is invalid".into()));
+        }
+        let mut models: Vec<String> = Vec::new();
+        for model in &input.models {
+            let model = model.trim();
+            if !model.is_empty() && !models.iter().any(|existing| existing == model) {
+                models.push(model.to_string());
+            }
+        }
+        if models.is_empty() {
+            return Err(AppError::Other(
+                "A connection must contain at least one model".into(),
+            ));
+        }
+        let default_model_id = input
+            .default_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| models.iter().any(|model| model == value))
+            .map(str::to_string)
+            .unwrap_or_else(|| models[0].clone());
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("model-{}", uuid::Uuid::new_v4()));
+
+        let (created_at, existing_key): (String, String) = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT created_at, api_key FROM model_connections WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_else(|| (now_iso(), String::new()))
+        };
+        let supplied_key = input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let api_key = supplied_key.map(str::to_string).unwrap_or(existing_key);
+        let models_json = serde_json::to_string(&models)?;
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO model_connections
+                 (id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   provider = excluded.provider,
+                   protocol = excluded.protocol,
+                   base_url = excluded.base_url,
+                   api_key = excluded.api_key,
+                   models_json = excluded.models_json,
+                   default_model_id = excluded.default_model_id,
+                   context_window = excluded.context_window,
+                   updated_at = excluded.updated_at",
+                params![
+                    id,
+                    name,
+                    input.provider,
+                    input.protocol,
+                    base_url,
+                    api_key,
+                    models_json,
+                    default_model_id,
+                    input.context_window.map(|value| value as i64),
+                    created_at,
+                    now_iso()
+                ],
+            )?;
+        }
+        self.model_connection(&id)
+    }
+
+    pub fn delete_model_connection(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM model_connections WHERE id = ?1", params![id])?;
+        let active: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'active_model'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if active.as_deref() == Some(id) {
+            let next: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM model_connections ORDER BY created_at ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_model', ?1)",
+                params![next.unwrap_or_default()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn raw_api_key(&self, id: &str) -> Result<String, AppError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT api_key FROM model_connections WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+}
+
+fn normalize_json(value: &serde_json::Value) -> serde_json::Value {
+    if value.as_object().is_some() {
+        value.clone()
+    } else {
+        serde_json::json!({})
+    }
+}
+
+fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
+    let mcp_ids: String = row.get("mcp_ids")?;
+    Ok(Session {
+        id: row.get("id")?,
+        title: row.get("title")?,
+        connection_id: row.get("connection_id")?,
+        model_id: row.get("model_id")?,
+        thinking_level: row.get("thinking_level")?,
+        execution_mode: row.get("execution_mode")?,
+        pinned: row.get::<_, i32>("pinned")? == 1,
+        preview: row.get("preview")?,
+        mcp_ids: serde_json::from_str(&mcp_ids).unwrap_or_default(),
+        message_count: row.get::<_, i64>("message_count").unwrap_or(0),
+        project_id: row.get("project_id").ok(),
+        goal: row.get("goal").ok(),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn row_to_message(row: &Row<'_>) -> rusqlite::Result<ChatMessage> {
+    let attachments: String = row.get("attachments")?;
+    Ok(ChatMessage {
+        id: row.get("id")?,
+        session_id: row.get("session_id")?,
+        role: row.get("role")?,
+        content: row.get("content")?,
+        thinking: row.get("thinking")?,
+        tool_calls: Vec::new(),
+        attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+        created_at: row.get("created_at")?,
+        status: row.get("status")?,
+    })
+}
+
+fn row_to_tool_call(row: &Row<'_>) -> rusqlite::Result<ToolCall> {
+    let args: String = row.get("args")?;
+    let result: Option<String> = row.get("result")?;
+    Ok(ToolCall {
+        id: row.get("id")?,
+        server_id: row.get("server_id")?,
+        server_name: row.get("server_name")?,
+        tool_name: row.get("tool_name")?,
+        args: serde_json::from_str(&args).unwrap_or(serde_json::Value::Null),
+        result: result.and_then(|r| serde_json::from_str(&r).ok()),
+        status: row.get("status")?,
+        duration_ms: row.get("duration_ms")?,
+        created_at: row.get("created_at")?,
+    })
+}
+
+fn row_to_mcp(row: &Row<'_>) -> rusqlite::Result<McpServer> {
+    let tools: String = row.get("tools")?;
+    let args: String = row.get("args")?;
+    let headers: String = row.get("headers")?;
+    let env: String = row.get("env")?;
+    Ok(McpServer {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        short_name: row.get("short_name")?,
+        description: row.get("description")?,
+        transport: row.get("transport")?,
+        endpoint: row.get("endpoint")?,
+        tools: serde_json::from_str(&tools).unwrap_or_default(),
+        command: row.get("command").ok(),
+        args: serde_json::from_str(&args).unwrap_or_default(),
+        headers: serde_json::from_str(&headers).unwrap_or_else(|_| serde_json::json!({})),
+        env: serde_json::from_str(&env).unwrap_or_else(|_| serde_json::json!({})),
+        enabled: row.get::<_, i32>("enabled")? == 1,
+        requires_key: row.get::<_, i32>("requires_key")? == 1,
+        status: row.get("status")?,
+        status_detail: row.get("status_detail")?,
+        latency_ms: row.get("latency_ms")?,
+        last_checked_at: row.get("last_checked_at")?,
+        badge: row.get("badge").ok(),
+        category: row.get("category").ok(),
+    })
+}
+
+fn row_to_session_usage(row: &Row<'_>) -> rusqlite::Result<SessionUsage> {
+    Ok(SessionUsage {
+        input_tokens: row.get::<_, i64>("input_tokens")?.max(0) as u64,
+        output_tokens: row.get::<_, i64>("output_tokens")?.max(0) as u64,
+        cache_read_tokens: row.get::<_, i64>("cache_read_tokens")?.max(0) as u64,
+        cache_write_tokens: row.get::<_, i64>("cache_write_tokens")?.max(0) as u64,
+        total_tokens: row.get::<_, i64>("total_tokens")?.max(0) as u64,
+        total_cost: row.get("total_cost")?,
+        context_window: row
+            .get::<_, Option<i64>>("context_window")?
+            .filter(|value| *value > 0)
+            .map(|value| value as u64),
+        compaction_reserve_tokens: row.get::<_, i64>("compaction_reserve_tokens")?.max(0) as u64,
+        last_context_tokens: row
+            .get::<_, Option<i64>>("last_context_tokens")?
+            .filter(|value| *value > 0)
+            .map(|value| value as u64),
+        system_prompt_tokens: row.get::<_, i64>("system_prompt_tokens")?.max(0) as u64,
+        skills_tokens: row.get::<_, i64>("skills_tokens")?.max(0) as u64,
+        tools_tokens: row.get::<_, i64>("tools_tokens")?.max(0) as u64,
+        turns: 0,
+        tool_calls: 0,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn row_to_model_connection(row: &Row<'_>) -> rusqlite::Result<ModelConnection> {
+    let raw_key: String = row.get("api_key")?;
+    let models_json: String = row.get("models_json")?;
+    let models = parse_model_ids(&models_json);
+    let default_model_id: Option<String> = row
+        .get("default_model_id")
+        .ok()
+        .filter(|value: &String| models.iter().any(|model| model == value))
+        .or_else(|| models.first().cloned());
+    Ok(ModelConnection {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        provider: row.get("provider")?,
+        protocol: row.get("protocol")?,
+        base_url: row.get("base_url")?,
+        api_key: if raw_key.is_empty() {
+            String::new()
+        } else {
+            security::mask_secret(&raw_key)
+        },
+        api_key_set: !raw_key.is_empty(),
+        models,
+        default_model_id,
+        context_window: row
+            .get::<_, Option<i64>>("context_window")
+            .ok()
+            .flatten()
+            .filter(|value| *value > 0)
+            .map(|value| value as u64),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn row_to_project(row: &Row<'_>) -> rusqlite::Result<Project> {
+    let folders: String = row.get("folders")?;
+    let mcp_ids: String = row.get("mcp_ids")?;
+    let enabled_skill_ids: String = row.get("enabled_skill_ids")?;
+    Ok(Project {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        description: row.get("description")?,
+        folders: serde_json::from_str(&folders).unwrap_or_default(),
+        mcp_ids: serde_json::from_str(&mcp_ids).unwrap_or_default(),
+        enabled_skill_ids: serde_json::from_str(&enabled_skill_ids).unwrap_or_default(),
+        rules_markdown: row.get("rules_markdown")?,
+        rules_token_budget: row.get::<_, i64>("rules_token_budget")? as u32,
+        customizations_token_budget: row.get::<_, i64>("customizations_token_budget")? as u32,
+        sort_order: row.get::<_, i64>("sort_order")? as i32,
+        chat_count: row.get::<_, i64>("chat_count").unwrap_or(0),
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn row_to_skill(row: &Row<'_>) -> rusqlite::Result<Skill> {
+    Ok(Skill {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        description: row.get("description")?,
+        instructions: row.get("instructions")?,
+        scope: row.get("scope")?,
+        project_id: row.get("project_id")?,
+        token_estimate: row.get::<_, i64>("token_estimate")? as u32,
+        enabled: row.get::<_, i32>("enabled")? == 1,
+    })
+}
+
+fn column_exists(conn: &rusqlite::Connection, table: &str, column: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>("name")) else {
+        return false;
+    };
+    let names: Vec<String> = rows.filter_map(Result::ok).collect();
+    names.iter().any(|name| name == column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_mcp_catalog_starts_empty_and_accepts_ui_servers() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(db.mcp_servers().expect("servers").is_empty());
+        let server = db
+            .upsert_mcp_server(&McpServerInput {
+                id: None,
+                name: "Local tool".into(),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: vec!["server.js".into()],
+                url: None,
+                env: serde_json::json!({ "TOKEN": "secret" }),
+                headers: serde_json::json!({}),
+                enabled: true,
+            })
+            .expect("server");
+        assert_eq!(server.name, "Local tool");
+        assert_eq!(server.command.as_deref(), Some("node"));
+        assert_eq!(server.args, vec!["server.js".to_string()]);
+        assert_eq!(db.mcp_servers().expect("servers").len(), 1);
+        db.delete_mcp_server(&server.id).expect("delete");
+        assert!(db.mcp_servers().expect("servers").is_empty());
+        assert!(db.projects().expect("projects").is_empty());
+        assert!(db.templates().expect("templates").is_empty());
+        assert!(db.list_sessions(None, None).expect("sessions").is_empty());
+    }
+
+    #[test]
+    fn model_connections_start_empty_and_mask_keys() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(db.model_connections().expect("connections").is_empty());
+
+        let saved = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Custom API".into(),
+                provider: "custom".into(),
+                protocol: "openai-completions".into(),
+                base_url: "https://example.test/v1".into(),
+                api_key: Some("sk-secret-1234".into()),
+                models: vec!["custom-model".into()],
+                default_model_id: Some("custom-model".into()),
+                context_window: Some(1_000_000),
+            })
+            .expect("connection");
+        assert_eq!(saved.context_window, Some(1_000_000));
+        assert_eq!(saved.api_key, "sk-…1234");
+        assert!(saved.api_key_set);
+        assert_eq!(saved.models, vec!["custom-model".to_string()]);
+        assert_eq!(db.raw_api_key(&saved.id).expect("raw"), "sk-secret-1234");
+
+        let updated = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: Some(saved.id.clone()),
+                name: "Custom API".into(),
+                provider: "custom".into(),
+                protocol: "openai-completions".into(),
+                base_url: "https://example.test/v1".into(),
+                api_key: None,
+                models: vec!["custom-model".into(), "custom-model-2".into()],
+                default_model_id: Some("custom-model-2".into()),
+                context_window: None,
+            })
+            .expect("update");
+        assert_eq!(updated.default_model_id.as_deref(), Some("custom-model-2"));
+        assert_eq!(updated.models.len(), 2);
+        assert_eq!(db.raw_api_key(&saved.id).expect("raw"), "sk-secret-1234");
+
+        db.delete_model_connection(&saved.id).expect("delete");
+        assert!(db.model_connection(&saved.id).is_err());
+    }
+
+    #[test]
+    fn usage_totals_accumulate_and_keep_the_latest_context() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Usage",
+                connection_id: "conn",
+                model_id: "model",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+
+        db.update_usage_context(&session.id, None, 16384, 900, 120, 300)
+            .expect("context");
+        for context in [4000, 5200] {
+            db.record_usage(
+                &session.id,
+                &UsageDelta {
+                    input_tokens: 1000,
+                    output_tokens: 200,
+                    cache_read_tokens: 400,
+                    cache_write_tokens: 50,
+                    total_tokens: context,
+                    total_cost: Some(0.01),
+                    context_tokens: context,
+                },
+            )
+            .expect("usage");
+        }
+        db.set_usage_context_window(&session.id, 1_000_000)
+            .expect("window");
+
+        let usage = db.session_usage(&session.id).expect("stored usage");
+        assert_eq!(usage.input_tokens, 2000);
+        assert_eq!(usage.output_tokens, 400);
+        assert_eq!(usage.cache_read_tokens, 800);
+        assert_eq!(usage.cache_write_tokens, 100);
+        assert_eq!(usage.total_tokens, 9200);
+        assert_eq!(usage.total_cost, Some(0.02));
+        assert_eq!(usage.last_context_tokens, Some(5200));
+        assert_eq!(usage.context_window, Some(1_000_000));
+        assert_eq!(usage.compaction_reserve_tokens, 16384);
+        assert_eq!(usage.system_prompt_tokens, 900);
+        assert_eq!(usage.skills_tokens, 120);
+        assert_eq!(usage.tools_tokens, 300);
+    }
+
+    #[test]
+    fn stale_runs_are_interrupted_on_open() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Stale",
+                connection_id: "local-ollama",
+                model_id: "qwen2.5-coder:7b",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        let message = db
+            .insert_message(&session.id, "assistant", "partial", None, &[], "streaming")
+            .expect("message");
+        let call = ToolCall {
+            id: "stale-tool".into(),
+            server_id: "external".into(),
+            server_name: "External".into(),
+            tool_name: "query".into(),
+            args: serde_json::json!({}),
+            result: None,
+            status: "running".into(),
+            duration_ms: None,
+            created_at: now_iso(),
+        };
+        db.insert_tool_call(&message.id, &session.id, &call)
+            .expect("tool");
+        db.init().expect("reopen");
+        let messages = db.messages(&session.id).expect("messages");
+        assert_eq!(messages[0].status, "interrupted");
+        assert_eq!(messages[0].tool_calls[0].status, "error");
+    }
+
+    #[test]
+    fn session_lifecycle_is_persisted() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Test chat",
+                connection_id: "local-ollama",
+                model_id: "qwen2.5-coder:7b",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &["external-test".into()],
+                project_id: None,
+            })
+            .expect("session");
+        assert_eq!(session.title, "Test chat");
+        assert_eq!(session.message_count, 0);
+
+        db.insert_message(&session.id, "user", "Hello", None, &[], "done")
+            .expect("message");
+        assert_eq!(db.messages(&session.id).expect("messages").len(), 1);
+
+        db.set_pinned(&session.id, true).expect("pin");
+        assert!(db.get_session(&session.id).expect("session").pinned);
+
+        db.set_session_mcp(&session.id, &["external-test".into()])
+            .expect("mcp");
+        assert_eq!(
+            db.get_session(&session.id).expect("session").mcp_ids,
+            vec!["external-test".to_string()]
+        );
+
+        db.set_session_goal(&session.id, Some("Check weekly gaps"))
+            .expect("goal");
+        assert_eq!(
+            db.get_session(&session.id)
+                .expect("session")
+                .goal
+                .as_deref(),
+            Some("Check weekly gaps")
+        );
+        db.set_session_goal(&session.id, None).expect("clear goal");
+        assert!(db.get_session(&session.id).expect("session").goal.is_none());
+
+        db.delete_session(&session.id).expect("delete");
+        assert!(db.get_session(&session.id).is_err());
+    }
+
+    #[test]
+    fn side_questions_stay_out_of_message_history() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Chat",
+                connection_id: "local-ollama",
+                model_id: "qwen2.5-coder:7b",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        let side = db
+            .insert_side_question(
+                &session.id,
+                "What about the plan?",
+                "Short answer",
+                "local-ollama",
+            )
+            .expect("side");
+        assert_eq!(side.session_id, session.id);
+        assert_eq!(db.side_questions(&session.id).expect("side list").len(), 1);
+        assert_eq!(db.messages(&session.id).expect("messages").len(), 0);
+    }
+}

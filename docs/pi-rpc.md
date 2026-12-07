@@ -1,0 +1,234 @@
+# `pi` RPC integration
+
+`pi_bridge.rs` runs [`pi-coding-agent`](https://github.com/earendil-works/pi) in its official
+RPC mode (`--mode rpc`) and forwards its JSONL events to the frontend. The contract follows the
+[upstream RPC documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md).
+
+## Binary discovery and mode
+
+1. `PI_BIN` — absolute path to the executable.
+2. Otherwise `pi` is looked up on `PATH` (`PATHEXT` is honored on Windows).
+
+The runtime mode is derived from the environment:
+
+| Condition | Mode |
+|---|---|
+| `pi` is not found | `blocked` — explicit error |
+| The connection has no API key for a remote URL | `blocked` — explicit error |
+| The local endpoint is unreachable | `blocked` — explicit error |
+| `pi` found, key present, endpoint reachable | `rpc` |
+
+There is no mock streamer and no hidden fallback: every configuration error is returned to the
+UI and stops the operation before `pi` starts.
+
+## Process arguments
+
+```text
+pi --mode rpc
+   --no-session
+   --no-builtin-tools
+   --thinking <off|minimal|low|medium|high|xhigh>
+   --no-extensions
+   --no-skills
+   --no-prompt-templates
+   --prompt-template <runtime>/pi/<session>/agent/prompts
+   --no-context-files
+   --no-approve
+   --agent-dir <runtime>/pi/<session>/agent
+   --provider <provider>
+   --model <model-id>
+   --system-prompt "<goal + base prompt + project context>"
+```
+
+Notes:
+
+- `--no-builtin-tools` and `--no-extensions` leave the agent with MCP tools only: no `bash`,
+  `edit`, or `write`, and no third-party extensions.
+- `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own.
+- `--no-session` keeps history in the app SQLite database instead of `pi` session files.
+- `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`, and
+  `system-<session>.md`.
+- `--prompt-template <agent-dir>/prompts` enables only the copied global and project templates
+  (`/learn` and others); `--no-prompt-templates` disables everything else.
+- `--thinking` receives the native `pi` level selected in the composer.
+- When the builtin file tools are enabled, `--tools read,grep,find,ls` limits the tool set.
+- The `/goal` text is the top layer of `system-<session>.md`, followed by the base prompt and
+  the project context.
+- The process working directory is the project folder when one exists, otherwise the isolated
+  session workspace.
+
+`PI_RPC_ARGS` replaces the whole argument list for debugging (it must include `--mode rpc`).
+`PI_MODEL_ID`, `PI_MODEL_ENDPOINT`, and `PI_MODEL_API` are also passed in the environment.
+
+## models.json
+
+For every session, `<agent-dir>/models.json` is generated from the active `ModelConnection` in
+SQLite. The provider key is written to `apiKey` and duplicated into the process environment.
+
+```json
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "openai_model_cloud_openai": {
+      "baseUrl": "https://api.openai.com/v1",
+      "api": "openai-responses",
+      "apiKey": "<raw key from SQLite>",
+      "models": [
+        {
+          "id": "gpt-4.1-mini",
+          "name": "OpenAI",
+          "api": "openai-responses",
+          "input": ["text"]
+        }
+      ]
+    }
+  }
+}
+```
+
+The key is also exposed through the protocol environment variable: `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`. A local connection without a key uses the dummy key
+`ollama`. A remote URL without a key never starts.
+
+The `api` value at provider and model level matches the connection protocol:
+`openai-completions`, `openai-responses`, `anthropic-messages`, or `google-generative-ai`.
+
+## mcp.json
+
+The MCP catalog is read from real on-disk configs: `~/.pi/agent/mcp.json` (or
+`$PI_CODING_AGENT_DIR/mcp.json`) and `.pi/mcp.json` / `mcp.json` in project folders. Only
+enabled servers are written to `<agent-dir>/mcp.json`. The built-in `harness-memory` server is
+the same binary running with `--mcp-memory` and provides the `search_sessions` tool. `${...}`
+placeholders in the MCP config are expanded from the `pi` process environment.
+
+```json
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "harness-memory": {
+      "command": "/path/to/g-harness",
+      "args": ["--mcp-memory"],
+      "env": { "G_HARNESS_DB": "/path/to/g-harness.db" },
+      "exposure": "direct"
+    },
+    "my-mcp": {
+      "command": "npx",
+      "args": ["-y", "my-mcp-server"],
+      "env": { "TOKEN": "${MY_MCP_TOKEN}" },
+      "exposure": "direct"
+    }
+  }
+}
+```
+
+- `exposure: "direct"` is required; otherwise `pi` uses `codemode` and MCP tools are not
+  exposed as separate tool calls.
+- `${ENV}` placeholders in `headers` and `env` are expanded from the `pi` process environment;
+  the values themselves are never written to `mcp.json`.
+
+## stdin: commands
+
+One JSON line per command:
+
+```json
+{"id":"prompt-1","type":"prompt","message":"Review the open tasks…"}
+```
+
+Abort:
+
+```json
+{"type":"abort"}
+```
+
+The stdin stream stays open for the whole session and closes only when generation ends, which
+lets `pi` stop correctly.
+
+## stdout: events
+
+RPC returns `response` replies for commands and a stream of session events. The bridge handles:
+
+| Event | Bridge behavior |
+|---|---|
+| `response` (`command: prompt`) | `success:false` → `error` and generation end |
+| `message_update.assistantMessageEvent.text_delta` | `text_delta` to the frontend |
+| `message_update.assistantMessageEvent.thinking_delta` | `thinking_delta` |
+| `message_update.assistantMessageEvent.error` | `error` |
+| `tool_execution_start` | creates a `ToolCall`, stores it in SQLite, emits `tool_call_start` |
+| `tool_execution_end` | result → `tool_call_result`, stores it in SQLite |
+| `message_end` | authoritative assistant text/thinking replaces the deltas |
+| `agent_settled` | final `done` (respects `aborted`) |
+
+MCP tool names arrive as `mcp__<server>__<tool>`; the server is matched against the active
+catalog by normalized id (`my-mcp` → `my_mcp`).
+
+Tool results are normalized to `ToolResult`:
+
+- `result.details` / `structuredContent` with `columns` and `rows` → `kind: "table"`;
+- a JSON array of objects in text `content` → table;
+- otherwise `kind: "text"` (rendered as a monospace block).
+
+Tabular SQL results therefore land in the data grid, while arbitrary MCP output becomes a text
+block.
+
+## Tauri events
+
+Channel `pi://event`:
+
+```ts
+{
+  sessionId: string,
+  event:
+    | { type: "text_delta"; delta: string }
+    | { type: "thinking_delta"; delta: string }
+    | { type: "tool_call_start"; toolCall: ToolCall }
+    | { type: "tool_call_result"; toolCallId: string; result: ToolResult; status: string; durationMs: number }
+    | { type: "error"; message: string }
+    | { type: "done"; messageId: string; stopped: boolean }
+}
+```
+
+`send_prompt` returns `userMessage`, `assistantMessageId`, `session`, and `mode` (`rpc`) before
+the first event. A missing key or a missing `pi` is an explicit error before launch.
+
+## Cancellation and shutdown
+
+`cancel_generation`:
+
+1. sets the cancellation flag;
+2. sends `{"type":"abort"}` to `pi` stdin;
+3. waits for `agent_settled {aborted:true}` and emits `done {stopped:true}`;
+4. closes stdin, waits up to two seconds for the process to exit, then kills it if necessary.
+
+## Project context, sandbox, and masking
+
+Before starting `pi`, the harness assembles a layered system prompt:
+
+1. the base G Harness prompt from `system.md`;
+2. project rules from SQLite;
+3. discovered `AGENTS.md`, `CLAUDE.md`, and `.pi/rules/*.md` (full text or a path pointer);
+4. metadata of active global/project skills (progressive loading);
+5. the catalog of active project MCP servers;
+6. sandbox limits.
+
+For a project with an existing folder, `pi` receives that folder as `current_dir` and only the
+read-only tools `read`, `grep`, `find`, and `ls`. `--no-builtin-tools` disables `write`, `edit`,
+and `bash`; `--no-extensions`, `--no-skills`, and `--no-context-files` exclude user extensions
+and `pi` project files.
+
+The built-in `local_tools` adapter parses CSV/TSV/JSON/SQL/MD from attachments and project
+folders and returns a tabular `ToolResult` without external MCP. Prompts and tool results pass
+through `masking.rs`: tokens, passwords, connection strings, emails, phones, and long personal
+identifiers are replaced before they reach the model and the audit log.
+
+Budgets: `Rules` and `Other Customizations` default to 20,000 tokens per project. When the
+budget is exceeded, large rule files are replaced with path pointers and the UI shows a warning.
+Skills enter the context as metadata only (name and description).
+
+## Limitations
+
+- Attachments reach the agent as metadata (name/path); `pi` RPC supports images, not arbitrary
+  CSV/XLSX. Full ingestion is out of scope for the MVP.
+- The actual answer depends on the chosen LLM endpoint and MCP servers; without a key or `pi`
+  the operation stops with an explicit error.
+- `PI_RPC_ARGS` is a debugging escape hatch; when used, the caller is responsible for
+  `--mode rpc`, isolation, and the MCP config.

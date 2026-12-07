@@ -1,0 +1,38 @@
+[package]
+name = "g-harness"
+version = "0.1.0"
+description = "G Harness — a native desktop GUI harness for the pi coding agent"
+authors = ["G Harness contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "g_harness_lib"
+# Desktop-only (Windows/macOS): rlib is sufficient for the Tauri binary.
+# cdylib/staticlib are added for iOS/Android builds.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+csv = "1.4.0"
+regex = "1.13.2"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+thiserror = "2.0.21"
+tokio = { version = "1.53.3", features = ["process", "io-util", "sync", "time", "macros", "rt", "net"] }
+url = "2.5"
+uuid = { version = "1.20.0", features = ["v4"] }

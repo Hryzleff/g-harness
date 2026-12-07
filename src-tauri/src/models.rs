@@ -1,0 +1,622 @@
+use serde::{Deserialize, Serialize};
+
+pub const API_PROTOCOLS: [&str; 4] = [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+];
+
+/// Normalizes stored protocol values to a supported protocol.
+/// Unknown values fall back to OpenAI Chat Completions instead of breaking startup.
+pub fn normalize_api_protocol(value: &str) -> &'static str {
+    let trimmed = value.trim();
+    API_PROTOCOLS
+        .iter()
+        .copied()
+        .find(|protocol| *protocol == trimmed)
+        .unwrap_or("openai-completions")
+}
+
+/// Native thinking levels accepted by `pi --thinking`.
+pub const THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+pub const EXECUTION_MODES: [&str; 3] = ["manual", "smart", "auto"];
+
+pub fn default_thinking_level() -> String {
+    "medium".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ModelIdRepr {
+    Id(String),
+    Entry { id: String },
+}
+
+/// Reads the current string array and the temporary `{ id }` objects that an
+/// intermediate build may have written to `models_json`.
+pub fn parse_model_ids(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<ModelIdRepr>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|repr| match repr {
+            ModelIdRepr::Id(id) => id,
+            ModelIdRepr::Entry { id } => id,
+        })
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+pub fn default_execution_mode() -> String {
+    "smart".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConnection {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub protocol: String,
+    pub base_url: String,
+    /// Masked on the wire; the raw value never leaves the backend after saving.
+    pub api_key: String,
+    pub api_key_set: bool,
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub default_model_id: Option<String>,
+    /// Optional override when the provider does not report a context window.
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConnectionInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub provider: String,
+    pub protocol: String,
+    pub base_url: String,
+    /// Empty means "keep the stored key" when editing.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub default_model_id: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub connection_id: String,
+    pub model_id: String,
+    #[serde(default = "default_thinking_level")]
+    pub thinking_level: String,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+    pub pinned: bool,
+    pub preview: String,
+    pub mcp_ids: Vec<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    pub message_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResult {
+    pub kind: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub row_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub id: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub tool_name: String,
+    pub args: serde_json::Value,
+    pub result: Option<ToolResult>,
+    pub status: String,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub thinking: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+    pub attachments: Vec<Attachment>,
+    pub created_at: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTemplate {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub prompt: String,
+    pub category: String,
+    pub mcp_ids: Vec<String>,
+    pub icon: String,
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServer {
+    pub id: String,
+    pub name: String,
+    pub short_name: String,
+    pub description: String,
+    pub transport: String,
+    pub endpoint: String,
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub headers: serde_json::Value,
+    #[serde(default)]
+    pub env: serde_json::Value,
+    pub enabled: bool,
+    pub requires_key: bool,
+    pub status: String,
+    pub status_detail: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub env: serde_json::Value,
+    #[serde(default)]
+    pub headers: serde_json::Value,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Native harness tool; it is not an MCP server and has no transport or ping.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinTool {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiStatus {
+    pub installed: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub mode: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub sessions: Vec<Session>,
+    pub templates: Vec<PromptTemplate>,
+    pub mcp_servers: Vec<McpServer>,
+    pub builtin_tools: Vec<BuiltinTool>,
+    pub model_connections: Vec<ModelConnection>,
+    pub pi: PiStatus,
+    pub active_connection_id: String,
+    pub active_model_id: String,
+    pub btw_model_id: String,
+    pub truncate_head_lines: u32,
+    pub truncate_tail_lines: u32,
+    pub user_name: String,
+    pub user_role: String,
+    pub projects: Vec<Project>,
+    pub skills: Vec<Skill>,
+    pub db_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionInput {
+    #[serde(default)]
+    pub title: Option<String>,
+    pub connection_id: String,
+    pub model_id: String,
+    #[serde(default = "default_thinking_level")]
+    pub thinking_level: String,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+    pub mcp_ids: Vec<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendPromptInput {
+    pub session_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendPromptResult {
+    pub user_message: ChatMessage,
+    pub assistant_message_id: String,
+    pub session: Session,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PiEvent {
+    TextDelta {
+        delta: String,
+    },
+    ThinkingDelta {
+        delta: String,
+    },
+    ToolCallStart {
+        tool_call: ToolCall,
+    },
+    ToolCallResult {
+        tool_call_id: String,
+        result: ToolResult,
+        status: String,
+        duration_ms: i64,
+    },
+    ToolApprovalRequest {
+        approval_id: String,
+        title: String,
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    UsageUpdated {
+        context_tokens: u64,
+        context_window: Option<u64>,
+    },
+    Done {
+        message_id: String,
+        stopped: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiEventEnvelope {
+    pub session_id: String,
+    pub event: PiEvent,
+}
+
+/// Cumulative provider usage stored per harness session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub total_cost: Option<f64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default = "default_reserve_tokens")]
+    pub compaction_reserve_tokens: u64,
+    #[serde(default)]
+    pub last_context_tokens: Option<u64>,
+    #[serde(default)]
+    pub system_prompt_tokens: u64,
+    #[serde(default)]
+    pub skills_tokens: u64,
+    #[serde(default)]
+    pub tools_tokens: u64,
+    #[serde(default)]
+    pub turns: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+pub fn default_reserve_tokens() -> u64 {
+    // pi's built-in compaction reserve; see DEFAULT_COMPACTION_SETTINGS.
+    16384
+}
+
+impl Default for SessionUsage {
+    fn default() -> Self {
+        Self {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 0,
+            total_cost: None,
+            context_window: None,
+            compaction_reserve_tokens: default_reserve_tokens(),
+            last_context_tokens: None,
+            system_prompt_tokens: 0,
+            skills_tokens: 0,
+            tools_tokens: 0,
+            turns: 0,
+            tool_calls: 0,
+            updated_at: String::new(),
+        }
+    }
+}
+
+/// One provider-reported assistant usage sample.
+#[derive(Debug, Clone, Default)]
+pub struct UsageDelta {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    pub total_cost: Option<f64>,
+    pub context_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSegment {
+    pub key: String,
+    pub tokens: u64,
+    #[serde(default)]
+    pub percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextItem {
+    pub label: String,
+    pub source: String,
+    pub tokens: u64,
+    pub characters: u64,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextStats {
+    pub session_id: String,
+    pub context_window: Option<u64>,
+    pub used_tokens: u64,
+    pub percent: Option<f64>,
+    pub compaction_reserve_tokens: u64,
+    /// True when no provider usage has been recorded yet and tokens are estimated.
+    pub estimated: bool,
+    pub segments: Vec<ContextSegment>,
+    pub top_items: Vec<ContextItem>,
+    pub usage: SessionUsage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub folders: Vec<String>,
+    pub mcp_ids: Vec<String>,
+    pub enabled_skill_ids: Vec<String>,
+    pub rules_markdown: String,
+    pub rules_token_budget: u32,
+    pub customizations_token_budget: u32,
+    pub sort_order: i32,
+    pub chat_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub token_estimate: u32,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub mcp_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules_markdown: Option<String>,
+    #[serde(default)]
+    pub rules_token_budget: Option<u32>,
+    #[serde(default)]
+    pub customizations_token_budget: Option<u32>,
+    #[serde(default)]
+    pub mcp_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSkillInput {
+    pub project_id: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakdownItem {
+    pub label: String,
+    pub source: String,
+    pub tokens: u32,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub demoted: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetBar {
+    pub used: u32,
+    pub budget: u32,
+    pub percent: f64,
+    pub items: Vec<BreakdownItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectContextBreakdown {
+    pub project_id: String,
+    pub folders: Vec<String>,
+    pub rules: BudgetBar,
+    pub skills: BudgetBar,
+    pub mcp_tools: BudgetBar,
+    pub other: BudgetBar,
+    pub discovered_files: Vec<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub project_id: Option<String>,
+    pub kind: String,
+    pub payload: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub kind: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// `/btw` answers stay outside the main dialogue history,
+/// so they never leak into the next step context.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideQuestion {
+    pub id: String,
+    pub session_id: String,
+    pub question: String,
+    pub answer: String,
+    pub model_id: String,
+    pub created_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_string_and_object_model_ids() {
+        assert_eq!(
+            parse_model_ids(r#"["alpha","beta"]"#),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+        assert_eq!(
+            parse_model_ids(r#"[{"id":"alpha","reasoning":true},{"id":"beta"}]"#),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+    }
+}

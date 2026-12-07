@@ -1,0 +1,407 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+use crate::db::Db;
+use crate::error::AppError;
+use crate::models::McpServer;
+
+pub fn global_mcp_config() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR") {
+        return Some(PathBuf::from(dir).join("mcp.json"));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(
+        PathBuf::from(home)
+            .join(".pi")
+            .join("agent")
+            .join("mcp.json"),
+    )
+}
+
+fn project_mcp_configs(folders: &[String]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for folder in folders {
+        let root = Path::new(folder);
+        paths.push(root.join(".pi").join("mcp.json"));
+        paths.push(root.join("mcp.json"));
+    }
+    paths
+}
+
+/// Builds the MCP catalog only from real on-disk configs.
+/// Built-in adapters (project-files, harness-memory) live in SQLite and are not duplicated.
+pub fn sync_external(db: &Db, folders: &[String]) -> Result<(), AppError> {
+    let mut sources = Vec::new();
+    if let Some(path) = global_mcp_config() {
+        sources.push(path);
+    }
+    sources.extend(project_mcp_configs(folders));
+
+    let mut merged: BTreeMap<String, McpServer> = BTreeMap::new();
+    for path in sources {
+        for server in read_mcp_config(&path) {
+            merged.insert(server.id.clone(), server);
+        }
+    }
+    db.replace_external_mcp(&merged.into_values().collect::<Vec<_>>())
+}
+
+fn read_mcp_config(path: &Path) -> Vec<McpServer> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let map = value
+        .get("mcpServers")
+        .or_else(|| value.get("servers"))
+        .and_then(Value::as_object);
+    let Some(map) = map else {
+        return Vec::new();
+    };
+
+    let mut result = Vec::new();
+    for (id, entry) in map {
+        if id == "project-files" || id == "harness-memory" {
+            continue;
+        }
+        let Some(object) = entry.as_object() else {
+            continue;
+        };
+        let url = object
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let command = object
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let transport = if !url.is_empty() {
+            "http"
+        } else if !command.is_empty() {
+            "stdio"
+        } else {
+            continue;
+        };
+        let args: Vec<String> = object
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let endpoint = if transport == "http" {
+            url.to_string()
+        } else {
+            std::iter::once(command.to_string())
+                .chain(args.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let tools = object
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let description = object
+            .get("description")
+            .and_then(Value::as_str)
+            .or_else(|| object.get("name").and_then(Value::as_str))
+            .unwrap_or(id);
+        let headers = object.get("headers").cloned().unwrap_or_else(|| json!({}));
+        let env = object.get("env").cloned().unwrap_or_else(|| json!({}));
+        let requires_key = headers
+            .as_object()
+            .is_some_and(|headers| !headers.is_empty())
+            || env.as_object().is_some_and(|env| {
+                env.values()
+                    .filter_map(Value::as_str)
+                    .any(|value| value.contains("${"))
+            });
+        result.push(McpServer {
+            id: id.clone(),
+            name: description.to_string(),
+            short_name: id.clone(),
+            description: description.to_string(),
+            transport: transport.to_string(),
+            endpoint,
+            tools,
+            command: (transport == "stdio").then(|| command.to_string()),
+            args,
+            headers,
+            env,
+            enabled: true,
+            requires_key,
+            status: "unknown".into(),
+            status_detail: None,
+            latency_ms: None,
+            last_checked_at: None,
+            badge: None,
+            category: Some("external".into()),
+        });
+    }
+    result
+}
+
+pub struct HealthReport {
+    pub status: String,
+    pub detail: String,
+    pub latency_ms: Option<i64>,
+}
+
+pub async fn healthcheck(db: &Db, server_id: &str) -> Result<McpServer, AppError> {
+    let server = db.mcp_server(server_id)?;
+    let started = Instant::now();
+    let report = if server.transport == "http" {
+        check_http(&server.endpoint).await
+    } else {
+        check_stdio(&server.endpoint)
+    };
+    let latency = report.latency_ms.or_else(|| {
+        if report.status == "online" {
+            Some(started.elapsed().as_millis() as i64)
+        } else {
+            None
+        }
+    });
+    db.update_mcp_health(server_id, &report.status, Some(&report.detail), latency)?;
+    db.mcp_server(server_id)
+}
+
+async fn check_http(endpoint: &str) -> HealthReport {
+    let trimmed = endpoint
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let mut parts = trimmed.split('/');
+    let host_port = parts.next().unwrap_or_default();
+    let host = host_port.split(':').next().unwrap_or_default();
+    if host.is_empty() {
+        return HealthReport {
+            status: "offline".into(),
+            detail: "Invalid endpoint URL".into(),
+            latency_ms: None,
+        };
+    }
+    let port = if endpoint.starts_with("https://") {
+        443
+    } else {
+        80
+    };
+    match timeout(
+        Duration::from_millis(1800),
+        TcpStream::connect((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(_)) => HealthReport {
+            status: "online".into(),
+            detail: format!("TCP connection to {host}:{port} established"),
+            latency_ms: None,
+        },
+        Ok(Err(err)) => HealthReport {
+            status: "offline".into(),
+            detail: format!("No connection to {host}:{port} - {err}"),
+            latency_ms: None,
+        },
+        Err(_) => HealthReport {
+            status: "offline".into(),
+            detail: format!("Connection timeout to {host}:{port} (1.8 s)"),
+            latency_ms: None,
+        },
+    }
+}
+
+fn check_stdio(endpoint: &str) -> HealthReport {
+    let command = endpoint.split_whitespace().next().unwrap_or_default();
+    match find_in_path(command) {
+        Some(path) => HealthReport {
+            status: "online".into(),
+            detail: format!("Launch command found: {}", path.display()),
+            latency_ms: None,
+        },
+        None => HealthReport {
+            status: "offline".into(),
+            detail: format!("Command {command} not found in PATH"),
+            latency_ms: None,
+        },
+    }
+}
+
+pub fn active_servers(db: &Db, session_mcp_ids: &[String]) -> Result<Vec<McpServer>, AppError> {
+    Ok(db
+        .mcp_servers()?
+        .into_iter()
+        .filter(|s| s.enabled && session_mcp_ids.contains(&s.id))
+        .collect())
+}
+
+/// MCP config for pi: only the servers active in the session.
+pub fn build_pi_mcp_config(
+    servers: &[McpServer],
+    db_path: &Path,
+    include_memory: bool,
+) -> Result<Value, AppError> {
+    let mut map = Map::new();
+
+    if include_memory {
+        // Session memory is a native tool exposed through a private MCP bridge.
+        let exe = std::env::current_exe().map_err(|error| {
+            AppError::Other(format!("Could not locate the current binary: {error}"))
+        })?;
+        map.insert(
+            "harness-memory".into(),
+            json!({
+                "command": exe,
+                "args": ["--mcp-memory"],
+                "env": { "G_HARNESS_DB": db_path },
+                "exposure": "direct",
+                "description": "G Harness session memory"
+            }),
+        );
+    }
+
+    for server in servers {
+        let mut entry = Map::new();
+        entry.insert("exposure".into(), json!("direct"));
+        entry.insert("description".into(), json!(server.description));
+
+        if server.transport == "http" {
+            entry.insert("url".into(), json!(server.endpoint));
+            let headers = server.headers.as_object().cloned().unwrap_or_default();
+            if !headers.is_empty() {
+                entry.insert("headers".into(), Value::Object(headers));
+            }
+        } else {
+            let command = server.command.clone().unwrap_or_else(|| {
+                server
+                    .endpoint
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+            let args: Vec<String> = if server.args.is_empty() {
+                server
+                    .endpoint
+                    .split_whitespace()
+                    .skip(1)
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                server.args.clone()
+            };
+            entry.insert("command".into(), json!(command));
+            entry.insert("args".into(), json!(args));
+
+            let env_map = server.env.as_object().cloned().unwrap_or_default();
+            entry.insert("env".into(), Value::Object(env_map));
+        }
+
+        map.insert(server.id.clone(), Value::Object(entry));
+    }
+
+    Ok(json!({
+        "$schema": "https://pi.dev/schemas/mcp.schema.json",
+        "mcpServers": map
+    }))
+}
+
+pub fn find_in_path(binary: &str) -> Option<std::path::PathBuf> {
+    if binary.is_empty() {
+        return None;
+    }
+    let candidate = std::path::Path::new(binary);
+    if candidate.is_absolute() && candidate.exists() {
+        return Some(candidate.to_path_buf());
+    }
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(|s| s.to_lowercase())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let file = if ext.is_empty() {
+                dir.join(binary)
+            } else {
+                dir.join(format!("{binary}{ext}"))
+            };
+            if file.is_file() {
+                return Some(file);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_real_mcp_json_with_env_and_headers() {
+        let dir = std::env::temp_dir().join(format!("nv-mcp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mcp.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "mcpServers": {
+                "local-tool": {
+                  "command": "node",
+                  "args": ["server.js"],
+                  "env": { "TOKEN": "${LOCAL_TOOL_TOKEN}" },
+                  "description": "Local tool"
+                },
+                "remote-tool": {
+                  "url": "https://example.test/mcp",
+                  "headers": { "Authorization": "Bearer ${REMOTE_TOKEN}" }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let servers = read_mcp_config(&path);
+        assert_eq!(servers.len(), 2);
+        let local = servers.iter().find(|s| s.id == "local-tool").unwrap();
+        assert_eq!(local.transport, "stdio");
+        assert_eq!(local.env["TOKEN"], "${LOCAL_TOOL_TOKEN}");
+        assert!(local.requires_key);
+        let remote = servers.iter().find(|s| s.id == "remote-tool").unwrap();
+        assert_eq!(remote.transport, "http");
+        assert_eq!(remote.headers["Authorization"], "Bearer ${REMOTE_TOKEN}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn memory_tool_is_exposed_only_when_policy_allows_it() {
+        let path = Path::new("/data/g-harness.db");
+        let disabled = build_pi_mcp_config(&[], path, false).unwrap();
+        assert!(disabled["mcpServers"].get("harness-memory").is_none());
+        let enabled = build_pi_mcp_config(&[], path, true).unwrap();
+        let entry = &enabled["mcpServers"]["harness-memory"];
+        assert_eq!(entry["args"][0], "--mcp-memory");
+        assert_eq!(entry["env"]["G_HARNESS_DB"], "/data/g-harness.db");
+    }
+}

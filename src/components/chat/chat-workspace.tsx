@@ -1,0 +1,191 @@
+import { Check, MessageSquare, ShieldAlert, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { Topbar } from "@/components/layout/topbar";
+import { ProjectSettingsView } from "@/components/project/project-settings-view";
+import { useApp } from "@/lib/store";
+import { initials } from "@/lib/utils";
+import { Composer } from "./composer";
+import { EmptyState } from "./empty-state";
+import { MessageItem } from "./message-item";
+import { SideQuestionCard } from "./side-question-card";
+
+export function ChatWorkspace() {
+  const messages = useApp((state) => state.messages);
+  const activeSessionId = useApp((state) => state.activeSessionId);
+  const projectSettingsId = useApp((state) => state.projectSettingsId);
+  const sessions = useApp((state) => state.sessions);
+  const modelConnections = useApp((state) => state.modelConnections);
+  const loadingMessages = useApp((state) => state.loadingMessages);
+  const userName = useApp((state) => state.userName);
+  const sideQuestions = useApp((state) => state.sideQuestions);
+  const pendingSideQuestion = useApp((state) => state.pendingSideQuestion);
+  const pendingApproval = useApp((state) => state.pendingApproval);
+  const respondApproval = useApp((state) => state.respondApproval);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  const session = sessions.find((item) => item.id === activeSessionId);
+  const modelName =
+    modelConnections.find((connection) => connection.id === session?.connectionId)?.name ??
+    "Модель не выбрана";
+  const userInitials = initials(userName);
+  const sides = activeSessionId ? (sideQuestions[activeSessionId] ?? []) : [];
+  const pendingSide =
+    pendingSideQuestion && pendingSideQuestion.sessionId === activeSessionId
+      ? pendingSideQuestion
+      : null;
+
+  useEffect(() => {
+    stick.current = true;
+    const element = listRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!stick.current) return;
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages, loadingMessages, sideQuestions, pendingSideQuestion]);
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col bg-background">
+      <Topbar />
+
+      {projectSettingsId ? (
+        <ProjectSettingsView />
+      ) : (
+        <>
+          {activeSessionId ? (
+            <div
+              ref={listRef}
+              onScroll={() => {
+                const element = listRef.current;
+                if (!element) return;
+                const distance =
+                  element.scrollHeight - element.scrollTop - element.clientHeight;
+                stick.current = distance < 140;
+              }}
+              className="relative flex-1 overflow-y-auto"
+            >
+              <div className="mx-auto w-full max-w-[880px] px-8 pb-6 pt-6">
+                {loadingMessages ? (
+                  <MessageSkeleton />
+                ) : messages.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-28 text-center">
+                    <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
+                      <MessageSquare className="size-4" />
+                    </div>
+                    <div className="mt-3 text-[13px] font-medium text-foreground">Диалог пуст</div>
+                    <p className="mt-1 max-w-[340px] text-[11.5px] leading-relaxed text-muted-foreground">
+                      Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
+                      вызов инструмента.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-7">
+                    {messages.map((message) => (
+                      <MessageItem
+                        key={message.id}
+                        message={message}
+                        modelName={modelName}
+                        userInitials={userInitials}
+                      />
+                    ))}
+                  </div>
+                )}
+                {!loadingMessages && (sides.length > 0 || pendingSide) ? (
+                  <div className="mt-7 space-y-4">
+                    {sides.map((side) => (
+                      <SideQuestionCard
+                        key={side.id}
+                        question={side.question}
+                        answer={side.answer}
+                        createdAt={side.createdAt}
+                      />
+                    ))}
+                    {pendingSide ? (
+                      <SideQuestionCard question={pendingSide.question} pending />
+                    ) : null}
+                  </div>
+                ) : null}
+                <div ref={endRef} className="h-px" />
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col overflow-y-auto">
+              <EmptyState />
+            </div>
+          )}
+
+          {pendingApproval ? (
+            <div className="mx-auto w-full max-w-[880px] px-6 pt-2">
+              <div className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-medium text-foreground">
+                      {approvalToolName(pendingApproval.title)} ждёт подтверждения
+                    </div>
+                    <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                      Режим manual/smart требует явного разрешения перед вызовом инструмента.
+                    </p>
+                    {pendingApproval.message ? (
+                      <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[9.5px] leading-relaxed text-muted-foreground">
+                        {pendingApproval.message}
+                      </pre>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void respondApproval(true)}
+                      className="flex h-6 items-center gap-1 rounded-md bg-success/90 px-2 text-[10px] font-medium text-white hover:bg-success"
+                    >
+                      <Check className="size-3" />
+                      Разрешить
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void respondApproval(false)}
+                      className="flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                      Отклонить
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <Composer />
+        </>
+      )}
+    </div>
+  );
+}
+
+function approvalToolName(title: string): string {
+  const tool = /^Allow tool:\s*(.+)$/.exec(title)?.[1]?.trim();
+  return tool ? `Инструмент «${tool}»` : title;
+}
+
+function MessageSkeleton() {
+  return (
+    <div className="space-y-7">
+      <div className="flex justify-end">
+        <div className="h-14 w-[48%] animate-pulse rounded-xl bg-muted/40" />
+      </div>
+      <div className="flex gap-3">
+        <div className="size-6 animate-pulse rounded-md bg-muted/50" />
+        <div className="flex-1 space-y-2 pt-1">
+          <div className="h-3 w-24 animate-pulse rounded bg-muted/40" />
+          <div className="h-3 w-[86%] animate-pulse rounded bg-muted/30" />
+          <div className="h-3 w-[74%] animate-pulse rounded bg-muted/30" />
+          <div className="h-3 w-[62%] animate-pulse rounded bg-muted/20" />
+        </div>
+      </div>
+    </div>
+  );
+}

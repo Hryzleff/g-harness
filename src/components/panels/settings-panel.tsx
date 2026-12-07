@@ -1,0 +1,783 @@
+import {
+  ClipboardList,
+  Cpu,
+  Plug,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Terminal,
+  Wrench,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { Badge } from "@/components/reui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Switch } from "@/components/ui/switch";
+import { McpServersManager } from "@/components/panels/mcp-servers-manager";
+import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
+import * as api from "@/lib/api";
+import { useApp } from "@/lib/store";
+import type { AuditEvent } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type SettingsSection =
+  | "connections"
+  | "behavior"
+  | "builtin"
+  | "mcp"
+  | "skills"
+  | "masking"
+  | "runtime";
+
+const SECTION_META: Record<
+  SettingsSection,
+  { title: string; description: string; icon: ReactNode }
+> = {
+  connections: {
+    title: "Подключения LLM",
+    description: "Провайдер, протокол, Base URL, ключ и модель в одном профиле.",
+    icon: <Cpu className="size-4" />,
+  },
+  behavior: {
+    title: "Поведение и лимиты",
+    description: "Модели по умолчанию и ограничения вывода инструментов.",
+    icon: <SlidersHorizontal className="size-4" />,
+  },
+  builtin: {
+    title: "Инструменты рантайма",
+    description: "Нативные инструменты ядра, не являющиеся MCP-серверами.",
+    icon: <Wrench className="size-4" />,
+  },
+  mcp: {
+    title: "MCP-серверы",
+    description: "Только реальные внешние stdio/HTTP подключения.",
+    icon: <Plug className="size-4" />,
+  },
+  skills: {
+    title: "Скиллы и шаблоны",
+    description: "Реальные файлы Global/Project и сохранённые шаблоны задач.",
+    icon: <Sparkles className="size-4" />,
+  },
+  masking: {
+    title: "Маскирование PII",
+    description: "Политика харнесса для данных, которые уходят в модель и аудит.",
+    icon: <ShieldCheck className="size-4" />,
+  },
+  runtime: {
+    title: "Рантайм и пути",
+    description: "Бинарник pi, база SQLite и диагностика.",
+    icon: <Terminal className="size-4" />,
+  },
+};
+
+export function SettingsPanel() {
+  const open = useApp((state) => state.panel === "settings");
+  const closePanel = useApp((state) => state.closePanel);
+  const pi = useApp((state) => state.pi);
+  const dbPath = useApp((state) => state.dbPath);
+  const servers = useApp((state) => state.servers);
+  const builtinTools = useApp((state) => state.builtinTools);
+  const modelConnections = useApp((state) => state.modelConnections);
+  const skills = useApp((state) => state.skills);
+  const templates = useApp((state) => state.templates);
+  const defaultConnectionId = useApp((state) => state.defaultConnectionId);
+  const defaultModelId = useApp((state) => state.defaultModelId);
+  const btwModelId = useApp((state) => state.btwModelId);
+  const truncateHeadLines = useApp((state) => state.truncateHeadLines);
+  const truncateTailLines = useApp((state) => state.truncateTailLines);
+  const refreshPi = useApp((state) => state.refreshPi);
+  const refreshSkills = useApp((state) => state.refreshSkills);
+  const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
+  const toggleBuiltinTool = useApp((state) => state.toggleBuiltinTool);
+  const setDefaultModel = useApp((state) => state.setDefaultModel);
+  const setBtwModel = useApp((state) => state.setBtwModel);
+  const setTruncation = useApp((state) => state.setTruncation);
+
+  const [section, setSection] = useState<SettingsSection>("connections");
+  const [checkingPi, setCheckingPi] = useState(false);
+  const [audit, setAudit] = useState<AuditEvent[]>([]);
+  const [head, setHead] = useState(truncateHeadLines);
+  const [tail, setTail] = useState(truncateTailLines);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshPi();
+    void refreshSkills();
+    void refreshSlashCommands();
+    void api.listAuditEvents(8).then(setAudit).catch(() => setAudit([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    setHead(truncateHeadLines);
+    setTail(truncateTailLines);
+  }, [truncateHeadLines, truncateTailLines]);
+
+  const enabledBuiltin = builtinTools.filter((tool) => tool.enabled).length;
+  const globalSkills = useMemo(
+    () => skills.filter((skill) => skill.scope === "global"),
+    [skills],
+  );
+  const projectSkills = useMemo(
+    () => skills.filter((skill) => skill.scope !== "global"),
+    [skills],
+  );
+
+  const onCheckPi = async () => {
+    setCheckingPi(true);
+    try {
+      await refreshPi();
+      toast.success("Статус pi обновлён");
+    } finally {
+      setCheckingPi(false);
+    }
+  };
+
+  const saveLimits = async () => {
+    await setTruncation(head, tail);
+  };
+
+  const meta = SECTION_META[section];
+
+  return (
+    <Sheet open={open} onOpenChange={(next) => !next && closePanel()}>
+      <SheetContent
+        title="Настройки"
+        description="Подключения моделей, инструменты, MCP и диагностика рантайма."
+        icon={<ShieldCheck className="size-4" />}
+        className="max-w-[1040px]"
+        bodyClassName="p-0"
+        footer={
+          <div className="flex items-center justify-between text-[10px] text-muted-foreground/60">
+            <span>G Harness 0.1.0 · Tauri 2 · SQLite</span>
+            <span>Изменения сохраняются в локальную SQLite</span>
+          </div>
+        }
+      >
+        <div className="flex h-full min-h-0">
+          <aside className="w-[236px] shrink-0 overflow-y-auto border-r border-border/60 bg-muted/10 px-3 py-4">
+            <NavGroup label="Модели и доступ">
+              <NavItem
+                active={section === "connections"}
+                onClick={() => setSection("connections")}
+                icon={<Cpu className="size-3.5" />}
+                label="Подключения LLM"
+                badge={String(modelConnections.length)}
+              />
+              <NavItem
+                active={section === "behavior"}
+                onClick={() => setSection("behavior")}
+                icon={<SlidersHorizontal className="size-3.5" />}
+                label="Поведение и лимиты"
+              />
+            </NavGroup>
+            <NavGroup label="Инструменты">
+              <NavItem
+                active={section === "builtin"}
+                onClick={() => setSection("builtin")}
+                icon={<Wrench className="size-3.5" />}
+                label="Инструменты рантайма"
+                badge={`${enabledBuiltin}/${builtinTools.length}`}
+              />
+              <NavItem
+                active={section === "mcp"}
+                onClick={() => setSection("mcp")}
+                icon={<Plug className="size-3.5" />}
+                label="MCP-серверы"
+                badge={String(servers.length)}
+              />
+              <NavItem
+                active={section === "skills"}
+                onClick={() => setSection("skills")}
+                icon={<Sparkles className="size-3.5" />}
+                label="Скиллы и шаблоны"
+                badge={String(skills.length + templates.length)}
+              />
+            </NavGroup>
+            <NavGroup label="Безопасность и среда">
+              <NavItem
+                active={section === "masking"}
+                onClick={() => setSection("masking")}
+                icon={<ShieldCheck className="size-3.5" />}
+                label="Маскирование PII"
+                badge="on"
+              />
+              <NavItem
+                active={section === "runtime"}
+                onClick={() => setSection("runtime")}
+                icon={<Terminal className="size-3.5" />}
+                label="Рантайм и пути"
+                badge={pi?.mode === "rpc" ? "ready" : "blocked"}
+              />
+            </NavGroup>
+          </aside>
+
+          <div className="min-w-0 flex-1 overflow-y-auto">
+            <div className="border-b border-border/60 px-7 py-5">
+              <div className="flex items-center gap-2">
+                <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
+                  {meta.icon}
+                </span>
+                <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-foreground">
+                  {meta.title}
+                </h1>
+                <SectionStatus
+                  section={section}
+                  pi={pi?.mode}
+                  enabled={enabledBuiltin}
+                  total={builtinTools.length}
+                  mcpCount={servers.length}
+                  skillCount={skills.length + templates.length}
+                />
+              </div>
+              <p className="mt-1.5 max-w-[640px] text-[11.5px] leading-relaxed text-muted-foreground">
+                {meta.description}
+              </p>
+            </div>
+
+            <div className="mx-auto w-full max-w-[780px] px-7 py-6">
+              {section === "connections" ? <ModelConnectionsEditor /> : null}
+              {section === "behavior" ? (
+                <BehaviorSection
+                  connections={modelConnections}
+                  defaultConnectionId={defaultConnectionId}
+                  defaultModelId={defaultModelId}
+                  btwModelId={btwModelId}
+                  onModel={(connectionId, modelId) => void setDefaultModel(connectionId, modelId)}
+                  onBtwModel={(id) => void setBtwModel(id)}
+                  head={head}
+                  tail={tail}
+                  onHead={setHead}
+                  onTail={setTail}
+                  onCancel={() => {
+                    setHead(truncateHeadLines);
+                    setTail(truncateTailLines);
+                  }}
+                  onSave={() => void saveLimits()}
+                />
+              ) : null}
+              {section === "builtin" ? (
+                <Card
+                  title="Built-in инструменты"
+                  description="Отключённый инструмент не передаётся в pi и не выполняет локальную работу."
+                  action={
+                    <Badge variant="outline" size="xs">
+                      {enabledBuiltin}/{builtinTools.length}
+                    </Badge>
+                  }
+                >
+                  <div className="divide-y divide-border/60">
+                    {builtinTools.map((tool) => (
+                      <SettingRow
+                        key={tool.id}
+                        label={tool.name}
+                        description={tool.description}
+                        control={
+                          <Switch
+                            checked={tool.enabled}
+                            onCheckedChange={(enabled) => void toggleBuiltinTool(tool.id, enabled)}
+                            aria-label={`Инструмент ${tool.name}`}
+                          />
+                        }
+                      />
+                    ))}
+                  </div>
+                </Card>
+              ) : null}
+              {section === "mcp" ? <McpServersManager /> : null}
+              {section === "skills" ? (
+                <SkillsSection
+                  globalSkills={globalSkills}
+                  projectSkills={projectSkills}
+                  templates={templates}
+                />
+              ) : null}
+              {section === "masking" ? <MaskingSection /> : null}
+              {section === "runtime" ? (
+                <RuntimeSection
+                  pi={pi}
+                  dbPath={dbPath}
+                  audit={audit}
+                  checking={checkingPi}
+                  onCheck={() => void onCheckPi()}
+                />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function NavGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="mb-4">
+      <div className="mb-1.5 px-2 text-[9px] font-medium uppercase tracking-[0.12em] text-muted-foreground/50">
+        {label}
+      </div>
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
+}
+
+function NavItem({
+  active,
+  onClick,
+  icon,
+  label,
+  badge,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+  label: string;
+  badge?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+        active
+          ? "bg-background text-foreground shadow-sm ring-1 ring-border/70"
+          : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
+      )}
+    >
+      <span className={cn("shrink-0", active ? "text-primary/80" : "text-muted-foreground/60")}>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {badge ? (
+        <span className="shrink-0 rounded border border-border/60 bg-muted/40 px-1 font-mono text-[9px] text-muted-foreground/70">
+          {badge}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function SectionStatus({
+  section,
+  pi,
+  enabled,
+  total,
+  mcpCount,
+  skillCount,
+}: {
+  section: SettingsSection;
+  pi?: string;
+  enabled: number;
+  total: number;
+  mcpCount: number;
+  skillCount: number;
+}) {
+  if (section === "connections") {
+    return <Badge variant="outline" size="xs">SQLite</Badge>;
+  }
+  if (section === "runtime") {
+    return (
+      <Badge variant={pi === "rpc" ? "success" : "warning"} size="xs">
+        {pi === "rpc" ? "готов" : "заблокирован"}
+      </Badge>
+    );
+  }
+  if (section === "builtin") {
+    return <Badge variant="outline" size="xs">{enabled}/{total} включено</Badge>;
+  }
+  if (section === "mcp") {
+    return <Badge variant={mcpCount > 0 ? "info" : "muted"} size="xs">{mcpCount}</Badge>;
+  }
+  if (section === "skills") {
+    return <Badge variant="outline" size="xs">{skillCount}</Badge>;
+  }
+  if (section === "masking") {
+    return <Badge variant="success" size="xs">включено</Badge>;
+  }
+  if (section === "behavior") {
+    return <Badge variant="outline" size="xs">runtime</Badge>;
+  }
+  return null;
+}
+
+function Card({
+  title,
+  description,
+  action,
+  children,
+}: {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="mb-4 rounded-xl border border-border/70 bg-card/40">
+      <div className="flex items-start gap-2 border-b border-border/60 px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[12.5px] font-medium text-foreground">{title}</h2>
+          {description ? (
+            <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">{description}</p>
+          ) : null}
+        </div>
+        {action}
+      </div>
+      <div className="p-4">{children}</div>
+    </section>
+  );
+}
+
+function SettingRow({
+  label,
+  description,
+  control,
+}: {
+  label: string;
+  description?: string;
+  control: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-4 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-[11.5px] font-medium text-foreground/90">{label}</div>
+        {description ? (
+          <div className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">{description}</div>
+        ) : null}
+      </div>
+      <div className="shrink-0">{control}</div>
+    </div>
+  );
+}
+
+function BehaviorSection({
+  connections,
+  defaultConnectionId,
+  defaultModelId,
+  btwModelId,
+  onModel,
+  onBtwModel,
+  head,
+  tail,
+  onHead,
+  onTail,
+  onCancel,
+  onSave,
+}: {
+  connections: ReturnType<typeof useApp.getState>["modelConnections"];
+  defaultConnectionId: string;
+  defaultModelId: string;
+  btwModelId: string;
+  onModel: (connectionId: string, modelId: string) => void;
+  onBtwModel: (id: string) => void;
+  head: number;
+  tail: number;
+  onHead: (value: number) => void;
+  onTail: (value: number) => void;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <>
+      <Card
+        title="Модели по умолчанию"
+        description="Используются для новых чатов и побочных вопросов."
+      >
+        <div className="divide-y divide-border/60">
+          <SettingRow
+            label="Модель по умолчанию"
+            description="Новые сессии и выбор без сохранённой модели."
+            control={
+              <select
+                value={`${defaultConnectionId}::${defaultModelId}`}
+                onChange={(event) => {
+                  const [connectionId, modelId] = event.target.value.split("::");
+                  onModel(connectionId, modelId ?? "");
+                }}
+                className="h-8 min-w-[260px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+              >
+                {connections.flatMap((connection) =>
+                  connection.models.map((model) => (
+                    <option
+                      key={`${connection.id}::${model}`}
+                      value={`${connection.id}::${model}`}
+                      className="bg-popover"
+                    >
+                      {connection.name} · {model}
+                    </option>
+                  )),
+                )}
+              </select>
+            }
+          />
+          <SettingRow
+            label="Модель для /btw"
+            description="Побочные вопросы не меняют основную историю."
+            control={
+              <select
+                value={btwModelId}
+                onChange={(event) => onBtwModel(event.target.value)}
+                className="h-8 min-w-[210px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+              >
+                <option value="" className="bg-popover">Как в сессии</option>
+                {connections.map((connection) => (
+                  <option key={connection.id} value={connection.id} className="bg-popover">
+                    {connection.name}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+        </div>
+      </Card>
+
+      <Card
+        title="Обрезка вывода инструментов"
+        description="Рантайм сохраняет начало и конец длинного stdout/stderr."
+      >
+        <div className="divide-y divide-border/60">
+          <SettingRow
+            label="Строк head"
+            description="Сколько первых строк оставлять."
+            control={
+              <Input
+                type="number"
+                min={1}
+                max={500}
+                value={head}
+                onChange={(event) => onHead(Number(event.target.value) || 1)}
+                className="h-8 w-[92px] text-right font-mono text-[11px]"
+              />
+            }
+          />
+          <SettingRow
+            label="Строк tail"
+            description="Сколько последних строк оставлять."
+            control={
+              <Input
+                type="number"
+                min={1}
+                max={500}
+                value={tail}
+                onChange={(event) => onTail(Number(event.target.value) || 1)}
+                className="h-8 w-[92px] text-right font-mono text-[11px]"
+              />
+            }
+          />
+        </div>
+        <div className="mt-3 flex items-center justify-end gap-1.5 border-t border-border/60 pt-3">
+          <Button variant="ghost" size="sm" onClick={onCancel}>
+            Отмена
+          </Button>
+          <Button size="sm" onClick={onSave}>
+            Сохранить изменения
+          </Button>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function SkillsSection({
+  globalSkills,
+  projectSkills,
+  templates,
+}: {
+  globalSkills: ReturnType<typeof useApp.getState>["skills"];
+  projectSkills: ReturnType<typeof useApp.getState>["skills"];
+  templates: ReturnType<typeof useApp.getState>["templates"];
+}) {
+  return (
+    <>
+      <Card
+        title="Скиллы"
+        description="Читаются из ~/.pi/agent/skills и .pi/skills проекта."
+        action={<Badge variant="outline" size="xs">{globalSkills.length + projectSkills.length}</Badge>}
+      >
+        <div className="divide-y divide-border/60">
+          {[...globalSkills, ...projectSkills].map((skill) => (
+            <div key={skill.id} className="flex items-start gap-2 py-2.5">
+              <Sparkles className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[11.5px] font-medium text-foreground/90">
+                    {skill.name}
+                  </span>
+                  <Badge variant={skill.scope === "global" ? "outline" : "info"} size="xs">
+                    {skill.scope === "global" ? "Global" : "Project"}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+                  {skill.description}
+                </p>
+              </div>
+            </div>
+          ))}
+          {globalSkills.length + projectSkills.length === 0 ? (
+            <div className="py-6 text-center text-[10.5px] text-muted-foreground/60">
+              Реальных файлов скиллов не найдено.
+            </div>
+          ) : null}
+        </div>
+      </Card>
+
+      <Card
+        title="Шаблоны задач"
+        description="Сохранённые prompt templates."
+        action={<Badge variant="outline" size="xs">{templates.length}</Badge>}
+      >
+        <div className="divide-y divide-border/60">
+          {templates.map((template) => (
+            <div key={template.id} className="py-2.5">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[11.5px] font-medium text-foreground/90">
+                  {template.title}
+                </span>
+                <Badge variant="outline" size="xs">{template.category}</Badge>
+              </div>
+              <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+                {template.description}
+              </p>
+            </div>
+          ))}
+          {templates.length === 0 ? (
+            <div className="py-6 text-center text-[10.5px] text-muted-foreground/60">
+              Шаблонов нет.
+            </div>
+          ) : null}
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function MaskingSection() {
+  const rules = [
+    ["Токены и пароли", "password, secret, token, api_key, authorization"],
+    ["Строки подключения", "postgres://, mssql://, mysql://, mongodb://"],
+    ["Bearer-токены", "Authorization: Bearer …"],
+    ["Email и телефоны", "адреса и номера в свободном тексте"],
+    ["Длинные идентификаторы", "персональные номера и ИНН"],
+  ];
+  return (
+    <Card
+      title="Политика маскирования"
+      description="Маскирование нельзя отключить: секреты не должны уходить в модель или журнал."
+      action={<Badge variant="success" size="xs">включено</Badge>}
+    >
+      <div className="divide-y divide-border/60">
+        {rules.map(([label, detail]) => (
+          <SettingRow
+            key={label}
+            label={label}
+            description={detail}
+            control={<Badge variant="outline" size="xs">mask</Badge>}
+          />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function RuntimeSection({
+  pi,
+  dbPath,
+  audit,
+  checking,
+  onCheck,
+}: {
+  pi: ReturnType<typeof useApp.getState>["pi"];
+  dbPath: string;
+  audit: AuditEvent[];
+  checking: boolean;
+  onCheck: () => void;
+}) {
+  return (
+    <>
+      <Card
+        title="pi runtime"
+        description="Диагностика бинарника и режима запуска."
+        action={
+          <Button variant="ghost" size="sm" onClick={onCheck} disabled={checking}>
+            <RefreshCw className={cn("size-3", checking && "animate-spin")} />
+            Проверить
+          </Button>
+        }
+      >
+        <div className="divide-y divide-border/60">
+          <SettingRow
+            label="Статус"
+            description={pi?.detail}
+            control={
+              <Badge variant={pi?.mode === "rpc" ? "success" : "warning"} size="xs">
+                {pi?.mode === "rpc" ? "rpc" : "blocked"}
+              </Badge>
+            }
+          />
+          <SettingRow
+            label="Бинарник"
+            description="Путь из PI_BIN или PATH."
+            control={
+              <span className="max-w-[320px] truncate font-mono text-[10px] text-muted-foreground">
+                {pi?.binaryPath ?? "не найден"}
+              </span>
+            }
+          />
+          <SettingRow
+            label="Версия"
+            description="Версия pi-coding-agent."
+            control={<span className="font-mono text-[10px] text-muted-foreground">{pi?.version ?? "—"}</span>}
+          />
+        </div>
+      </Card>
+
+      <Card title="Пути" description="Локальные файлы приложения.">
+        <div className="space-y-2 font-mono text-[10px] text-muted-foreground">
+          <PathRow label="SQLite" value={dbPath} />
+        </div>
+      </Card>
+
+      <Card
+        title="Последние события аудита"
+        description="Журнал действий харнесса."
+        action={<Badge variant="outline" size="xs">SQLite</Badge>}
+      >
+        <div className="space-y-1">
+          {audit.map((event) => (
+            <div key={event.id} className="flex items-start gap-2 rounded-md border border-border/55 bg-background/25 px-2.5 py-1.5">
+              <ClipboardList className="mt-0.5 size-3 shrink-0 text-muted-foreground/50" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[9.5px] text-foreground/75">{event.kind}</span>
+                  <span className="text-[9px] text-muted-foreground/45">
+                    {new Date(event.createdAt).toLocaleString("ru-RU")}
+                  </span>
+                </div>
+                <div className="truncate font-mono text-[9px] text-muted-foreground/50">
+                  {event.payload || "—"}
+                </div>
+              </div>
+            </div>
+          ))}
+          {audit.length === 0 ? (
+            <div className="py-4 text-center text-[10.5px] text-muted-foreground/55">
+              Записей пока нет.
+            </div>
+          ) : null}
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function PathRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-start gap-2">
+      <span className="w-16 shrink-0 text-muted-foreground/45">{label}</span>
+      <span className="min-w-0 flex-1 break-all">{value || "—"}</span>
+    </div>
+  );
+}
