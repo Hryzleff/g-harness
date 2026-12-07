@@ -673,6 +673,42 @@ fn normalize_base_url(api: &str, base_url: &str) -> String {
     base.to_string()
 }
 
+/// Builds the pi `models.json` payload. The secret never lands on disk: for remote
+/// providers `apiKey` holds the env var *name* that carries the key into the child process.
+fn models_json(
+    provider: &str,
+    base_url: &str,
+    api: &str,
+    model_name: &str,
+    pi_model_id: &str,
+    api_key: &str,
+) -> Value {
+    let api_key_ref = if api_key.is_empty() || api_key == "ollama" {
+        "ollama"
+    } else {
+        "PI_LLM_API_KEY"
+    };
+    let mut providers = serde_json::Map::new();
+    providers.insert(
+        provider.to_string(),
+        json!({
+            "baseUrl": base_url,
+            "api": api,
+            "apiKey": api_key_ref,
+            "models": [{
+                "id": pi_model_id,
+                "name": model_name,
+                "api": api,
+                "input": ["text"]
+            }]
+        }),
+    );
+    json!({
+        "$schema": "https://pi.dev/schemas/models.schema.json",
+        "providers": providers
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_agent(
     app: &AppHandle,
@@ -721,25 +757,14 @@ fn prepare_agent(
     };
     let api_key_env = Some(security::protocol_key_env(api).to_string());
 
-    let mut providers = serde_json::Map::new();
-    providers.insert(
-        provider.clone(),
-        json!({
-            "baseUrl": base_url,
-            "api": api,
-            "apiKey": api_key,
-            "models": [{
-                "id": pi_model_id,
-                "name": model.name,
-                "api": api,
-                "input": ["text"]
-            }]
-        }),
+    let models_config = models_json(
+        &provider,
+        &base_url,
+        api,
+        &model.name,
+        &pi_model_id,
+        &api_key,
     );
-    let models_config = json!({
-        "$schema": "https://pi.dev/schemas/models.schema.json",
-        "providers": providers
-    });
     std::fs::write(
         agent_dir.join("models.json"),
         serde_json::to_string_pretty(&models_config)?,
@@ -2077,5 +2102,34 @@ mod tests {
         // The endpoint check may fail if nothing listens locally, but the key gate must pass.
         let result = validate_connection(&local, "local-model");
         assert!(result.is_ok() || !result.unwrap_err().to_string().contains("API key"));
+    }
+
+    #[test]
+    fn models_json_references_env_var_instead_of_the_secret() {
+        let value = models_json(
+            "openai_m",
+            "https://api.openai.com/v1",
+            "openai-responses",
+            "OpenAI",
+            "gpt-4.1-mini",
+            "sk-live-secret",
+        );
+        let text = serde_json::to_string(&value).expect("json");
+        assert!(text.contains("PI_LLM_API_KEY"));
+        assert!(!text.contains("sk-live-secret"));
+    }
+
+    #[test]
+    fn models_json_keeps_ollama_placeholder_for_local_without_key() {
+        let value = models_json(
+            "local_m",
+            "http://127.0.0.1:11434/v1",
+            "openai-completions",
+            "Local",
+            "qwen",
+            "ollama",
+        );
+        let provider = &value["providers"]["local_m"];
+        assert_eq!(provider["apiKey"], "ollama");
     }
 }
