@@ -134,8 +134,9 @@ pub fn get_context_preview(
     build_context_preview(&state.db, &input)
 }
 
-/// How this chat's pi session has to be (re)opened. A chat with history but no
-/// reachable session file cannot be resumed and must not be silently restarted.
+/// How this chat's pi session has to be (re)opened. A chat that already settled
+/// a turn but whose session file is unreachable cannot be resumed and must not be
+/// silently restarted; a chat that never finished a turn may start over.
 fn bootstrap_for_session(
     state: &AppState,
     session_id: &str,
@@ -144,7 +145,7 @@ fn bootstrap_for_session(
         &state.runtime_dir,
         session_id,
         state.db.pi_session_path(session_id)?.as_deref(),
-        state.db.message_count(session_id)?,
+        state.db.has_settled_turn(session_id)?,
     )
 }
 
@@ -241,18 +242,6 @@ pub fn delete_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
-    // A spare belongs to a working directory, not to a chat. Deleting this chat
-    // must only retire the spare it prepared; a spare another chat in the same
-    // folder can adopt stays. A chat without a project runs in its own fallback
-    // workspace, so that directory can only hold this chat's spare.
-    let working_dir = state
-        .db
-        .get_session(&session_id)
-        .ok()
-        .and_then(|session| session.project_id)
-        .and_then(|project_id| customizations::build(&state.db, &project_id).ok())
-        .and_then(|snapshot| snapshot.working_dir);
-
     // A turn may still be streaming on the process about to die; close it first
     // so neither the UI nor SQLite is left with a message that never finishes.
     state.bridge.abandon_turn(
@@ -264,20 +253,14 @@ pub fn delete_session(
     );
     state.bridge.clear(&session_id);
     state.pool.drop_session(&session_id);
-    if let Some(dir) = working_dir.as_deref() {
-        state.pool.drop_spare_for(dir);
-    } else {
-        // A project-less chat runs in its own fallback workspace, so a spare
-        // keyed to that directory can only belong to this chat.
-        let dir = state
-            .runtime_dir
-            .join("pi")
-            .join(pi_pool::safe_session_key(&session_id))
-            .join("workspace");
-        state.pool.drop_spare_for(&dir);
-    }
 
     state.db.delete_session(&session_id)?;
+
+    // No spare may outlive the runtime tree this delete is about to remove: a
+    // spare is a live process with its own agent dir, and killing every spare
+    // before the removal is cheap compared with a process whose files vanish
+    // underneath it. The spare is only an optimisation and restarts on demand.
+    state.pool.drop_spare();
 
     // pi session files live outside SQLite; remove this chat's runtime dir only
     // after the row is gone, so a failed delete leaves the history recoverable.
@@ -882,11 +865,9 @@ pub async fn send_prompt(
     // prompt into an agent that may still be streaming would be a lie.
     state.bridge.cancel(&state.pool, &session.id).await?;
 
-    // The bootstrap decision needs the history count *before* this turn's rows
-    // exist: after the inserts a brand-new chat would look like a legacy session
-    // with messages but no pi session file.
-    let history_messages = db.message_count(&session.id)?;
-
+    // The bootstrap decision now asks whether a turn actually settled, not how
+    // many rows exist: after the inserts below a brand-new chat has two rows but
+    // no settled turn, so it still creates a session.
     let user_message =
         db.insert_message(&session.id, "user", &text, None, &input.attachments, "done")?;
     let assistant = db.insert_message(&session.id, "assistant", "", None, &[], "streaming")?;
@@ -997,7 +978,6 @@ pub async fn send_prompt(
                 project_id: project_id.clone(),
                 goal: session.goal.clone(),
                 builtin: builtin_policy,
-                history_messages,
             },
             db.clone(),
         )
@@ -1512,12 +1492,10 @@ mod tests {
     fn a_new_chat_bootstraps_even_after_its_first_rows_are_written() {
         let db = Db::open_in_memory().expect("db");
         let session = local_session(&db);
-        // `send_prompt` snapshots the count before inserting this turn's rows.
-        let before_turn = db.message_count(&session.id).expect("count");
-        assert_eq!(before_turn, 0);
         db.insert_message(&session.id, "user", "hello", None, &[], "done")
             .expect("user row");
-        db.insert_message(&session.id, "assistant", "", None, &[], "streaming")
+        let assistant = db
+            .insert_message(&session.id, "assistant", "", None, &[], "streaming")
             .expect("assistant row");
         assert_eq!(db.message_count(&session.id).expect("count"), 2);
 
@@ -1525,15 +1503,23 @@ mod tests {
             &std::path::PathBuf::from("C:/rt"),
             &session.id,
             None,
-            before_turn,
+            db.has_settled_turn(&session.id).expect("settled"),
         )
         .expect("a first turn must create a session");
         assert!(matches!(plan, pi_pool::Bootstrap::Create { .. }));
-        // The regression guard: re-reading the count here would refuse the chat.
-        assert!(
-            pi_pool::bootstrap_plan(&std::path::PathBuf::from("C:/rt"), &session.id, None, 2)
-                .is_err()
-        );
+
+        // The regression guard: once a turn really settled, the same chat
+        // without a session file is history loss and must be refused.
+        db.update_message(&assistant.id, "answer", None, "done")
+            .expect("settle the row");
+        let error = pi_pool::bootstrap_plan(
+            &std::path::PathBuf::from("C:/rt"),
+            &session.id,
+            None,
+            db.has_settled_turn(&session.id).expect("settled"),
+        )
+        .expect_err("settled history cannot restart silently");
+        assert!(error.to_string().contains("создайте новый чат"), "{error}");
     }
 
     #[test]
@@ -1542,7 +1528,9 @@ mod tests {
         let session = local_session(&db);
         db.insert_message(&session.id, "user", "hello", None, &[], "done")
             .expect("message");
-        assert_eq!(db.message_count(&session.id).expect("count"), 1);
+        db.insert_message(&session.id, "assistant", "answer", None, &[], "done")
+            .expect("assistant message");
+        assert_eq!(db.message_count(&session.id).expect("count"), 2);
         assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
         let state = test_state(db);
         let error = bootstrap_for_session(&state, &session.id).expect_err("legacy");

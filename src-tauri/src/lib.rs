@@ -36,7 +36,7 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -101,8 +101,18 @@ pub fn run() {
             commands::cancel_generation,
             commands::respond_tool_approval,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("failed to start the G Harness app");
+
+    app.run(|handle, event| {
+        // The pool is the only owner of live `pi` children. Killing them here is
+        // what makes "no pi outlives the app" true instead of merely likely:
+        // dropping the last handle and `kill_on_drop` only run when the process
+        // exits, which is too late for a wedged child on Windows.
+        if let tauri::RunEvent::Exit = event {
+            handle.state::<AppState>().pool.drop_all();
+        }
+    });
 }
 
 pub fn run_memory_mcp() {

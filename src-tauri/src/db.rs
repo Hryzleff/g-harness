@@ -604,6 +604,25 @@ impl Db {
         Ok(count)
     }
 
+    /// Whether at least one assistant turn finished successfully. Only a settled
+    /// turn can have written entries into pi's session file, so this — not the
+    /// raw message count — decides whether a missing session file is history
+    /// loss (hard error) or a first turn that died before pi persisted anything
+    /// (retryable with a fresh session). A `streaming` or `error` placeholder
+    /// does not count.
+    pub fn has_settled_turn(&self, session_id: &str) -> Result<bool, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let settled: i64 = conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM messages
+                 WHERE session_id = ?1 AND role = 'assistant' AND status = 'done'
+             )",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        Ok(settled != 0)
+    }
+
     /// Stores the prompt composition measured at the start of a pi run.
     pub fn update_usage_context(
         &self,
@@ -2096,5 +2115,58 @@ mod tests {
         db.set_setting(crate::pi_pool::WARM_SPARE_SETTING, "true")
             .expect("set true");
         assert!(db.pi_warm_spare_enabled().expect("true turns it on"));
+    }
+
+    #[test]
+    fn only_a_finished_assistant_turn_counts_as_settled() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "t",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        assert!(!db.has_settled_turn(&session.id).expect("empty chat"));
+
+        // A user row alone is not a turn.
+        db.insert_message(&session.id, "user", "hi", None, &[], "done")
+            .expect("user");
+        assert!(!db.has_settled_turn(&session.id).expect("user only"));
+
+        // The streaming placeholder of the first turn is not settled either:
+        // pi may never have written anything to its session file.
+        let assistant = db
+            .insert_message(&session.id, "assistant", "", None, &[], "streaming")
+            .expect("assistant");
+        assert!(!db.has_settled_turn(&session.id).expect("streaming"));
+
+        // A failed or stopped turn produced no replayable context.
+        db.update_message(&assistant.id, "boom", None, "error")
+            .expect("error row");
+        assert!(!db.has_settled_turn(&session.id).expect("error"));
+
+        db.update_message(&assistant.id, "answer", None, "done")
+            .expect("done row");
+        assert!(db.has_settled_turn(&session.id).expect("done"));
+
+        // Another chat is judged on its own history.
+        let other = db
+            .insert_session(&NewSession {
+                title: "other",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("other");
+        assert!(!db.has_settled_turn(&other.id).expect("other chat"));
+        assert_eq!(db.message_count(&session.id).expect("count"), 2);
     }
 }

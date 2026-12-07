@@ -74,9 +74,10 @@ servers, rules, goal, skills, and project folders stay unchanged. Idle processes
 the process on the next turn without losing history.
 
 Each chat has an isolated agent directory holding the generated `models.json`, the MCP config,
-prompt templates, and the session system prompt. `models.json` names the `PI_LLM_API_KEY`
-environment variable; the key itself is passed only in the child environment plus the protocol
-variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
+prompt templates, and the session system prompt. `models.json` stores the `$PI_LLM_API_KEY`
+environment reference (pi interpolates `$NAME`); the key itself is passed only in the child
+environment plus the protocol variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
+`GEMINI_API_KEY`).
 
 `pi` runs with its working directory set to the project folder and with write, delete, and
 arbitrary shell access disabled. An optional warm spare (`pi_warm_spare=1`, off by default) keeps

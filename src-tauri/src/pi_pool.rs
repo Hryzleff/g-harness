@@ -132,15 +132,17 @@ pub enum Bootstrap {
 const LEGACY_SESSION_MESSAGE: &str = "Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат; история доступна для чтения и через search_sessions";
 
 /// Decide how to bootstrap pi: create a fresh session, or attach to the stored
-/// session file. A chat with history but no reachable session file is an error,
-/// not an empty context; a chat with no history may start over with a fresh
-/// session (the caller clears the stale path). An empty or whitespace-only
-/// stored path is treated as absent.
+/// session file. A chat whose history actually settled in pi but whose session
+/// file is unreachable is an error, not an empty context; a chat that never
+/// finished a turn may start over with a fresh session (the caller clears the
+/// stale path), because `pi` writes the session file lazily and a chat whose
+/// first turn died before the first entry reached disk has nothing to attach to.
+/// An empty or whitespace-only stored path is treated as absent.
 pub fn bootstrap_plan(
     runtime_dir: &Path,
     session_id: &str,
     stored_session_path: Option<&str>,
-    message_count: i64,
+    has_settled_turn: bool,
 ) -> Result<Bootstrap, AppError> {
     let stored = stored_session_path.filter(|path| !path.trim().is_empty());
     if let Some(path) = stored {
@@ -149,10 +151,8 @@ pub fn bootstrap_plan(
                 path: PathBuf::from(path),
             });
         }
-        if message_count > 0 {
-            return Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string()));
-        }
-    } else if message_count > 0 {
+    }
+    if has_settled_turn {
         return Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string()));
     }
     Ok(Bootstrap::Create {
@@ -531,6 +531,9 @@ pub struct PiRuntime {
     pub responses: ResponseRouter,
     pub state: Arc<Mutex<RuntimeState>>,
     pub session_dir: PathBuf,
+    /// stderr lines written by the child, shared with the pump task so a spawn
+    /// or transport failure can quote pi's own reason instead of only logging it.
+    stderr_tail: Arc<Mutex<Vec<String>>>,
     /// The chat this process currently serves. A warm spare starts under a
     /// temporary id and is rebound to the adopting chat, so the reader must read
     /// the id from the process rather than keep a copy of its own.
@@ -561,6 +564,7 @@ impl PiRuntime {
                 dead: false,
             })),
             session_dir,
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
             chat: Mutex::new(session_id),
             owner: OwnerId::next(),
             request_seq: AtomicU64::new(0),
@@ -575,6 +579,20 @@ impl PiRuntime {
     /// Stable identity of this process; a turn is owned by exactly one of these.
     pub fn owner_id(&self) -> OwnerId {
         self.owner
+    }
+
+    /// The stderr buffer of this process, shared with the pump that fills it.
+    pub fn stderr_buffer(&self) -> Arc<Mutex<Vec<String>>> {
+        self.stderr_tail.clone()
+    }
+
+    /// The last `limit` stderr lines, joined with newlines. Empty when the
+    /// process wrote nothing, so callers can decide whether there is a detail
+    /// worth attaching to an error.
+    pub fn stderr_text(&self, limit: usize) -> String {
+        let tail = lock(&self.stderr_tail);
+        let start = tail.len().saturating_sub(limit);
+        tail[start..].join("\n")
     }
 
     /// Whether the pipe failed. A dead runtime refuses new commands until the
@@ -721,10 +739,20 @@ pub async fn request_with_timeout(
         }
     };
     let receiver = runtime.request_handle(&id);
-    runtime.enqueue(&payload)?;
+    if let Err(err) = runtime.enqueue(&payload) {
+        // The command never reached the pipe. Drop the waiter too, otherwise the
+        // router keeps one dead sender for every rejected request.
+        runtime.responses.cancel(&id);
+        return Err(err);
+    }
     match tokio::time::timeout(deadline, receiver).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(_)) => Err(AppError::Other(format!("pi stopped before answering {id}"))),
+        Ok(Err(_)) => {
+            // The router was cleared (process stop). Drop the entry anyway, so
+            // every error path leaves the router without a dead sender.
+            runtime.responses.cancel(&id);
+            Err(AppError::Other(format!("pi stopped before answering {id}")))
+        }
         Err(_) => {
             // Nobody will ever resolve this id: drop the sender so the router
             // does not keep a dead entry for every timed-out request.
@@ -966,9 +994,9 @@ impl PiPool {
         None
     }
 
-    /// Kill the warm spare, if any. Called when the setting is turned off or the
-    /// chat the spare was prepared for is deleted. A spare whose key stops
-    /// matching is killed by [`Self::take_spare`] instead.
+    /// Kill the warm spare, if any. Called when the setting is turned off, when
+    /// the chat the spare was prepared for is deleted, and on app exit. A spare
+    /// whose key stops matching is killed by [`Self::take_spare`] instead.
     pub fn drop_spare(&self) {
         let Some((_, session_id)) = lock(&self.spare).take() else {
             return;
@@ -976,16 +1004,19 @@ impl PiPool {
         self.drop_session(&session_id);
     }
 
-    /// Kill the spare only when it was prepared for `working_dir`. Deleting a
-    /// chat must not throw away a spare another chat in the same directory can
-    /// still adopt.
-    pub fn drop_spare_for(&self, working_dir: &Path) {
-        let matches = lock(&self.spare)
-            .as_ref()
-            .is_some_and(|(key, _)| same_path(&key.working_dir, working_dir));
-        if matches {
-            self.drop_spare();
+    /// Kill every tracked process and clear the bookkeeping. Called from the app
+    /// exit hook: after it returns, no `pi` child started by this pool is alive.
+    pub fn drop_all(&self) {
+        // Take the map first and release its guard before touching `state`, to
+        // keep the documented `state` -> `runtimes` lock order.
+        let runtimes = std::mem::take(&mut *lock(&self.runtimes));
+        // Clear the spare slot before killing, so a reader that settles during
+        // teardown cannot see a half-dropped pool as a warm spare.
+        lock(&self.spare).take();
+        for (_, runtime) in runtimes {
+            let _ = lock(&runtime.child).start_kill();
         }
+        *lock(&self.state) = PoolState::default();
     }
 
     /// Move a live runtime from the id it was registered under to another,
@@ -1196,7 +1227,7 @@ mod tests {
     #[test]
     fn bootstrap_creates_session_when_history_is_empty() {
         let runtime = Path::new("C:/rt");
-        let plan = bootstrap_plan(runtime, "s1", None, 0).expect("create");
+        let plan = bootstrap_plan(runtime, "s1", None, false).expect("create");
         assert_eq!(
             plan,
             Bootstrap::Create {
@@ -1217,38 +1248,46 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("session.jsonl");
         std::fs::write(&file, "{\"type\":\"session\"}\n").expect("file");
-        let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(file.to_str().unwrap()), 3)
+        let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(file.to_str().unwrap()), true)
             .expect("attach");
         assert_eq!(plan, Bootstrap::Attach { path: file });
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
-    fn bootstrap_fails_when_history_exists_without_session_file() {
-        let err = bootstrap_plan(Path::new("C:/rt"), "s1", None, 3).expect_err("legacy");
+    fn bootstrap_fails_when_a_settled_turn_lost_its_session_file() {
+        let err = bootstrap_plan(Path::new("C:/rt"), "s1", None, true).expect_err("legacy");
         let message = err.to_string();
         assert!(message.contains("создайте новый чат"), "{message}");
         assert!(message.contains("search_sessions"), "{message}");
     }
 
     #[test]
-    fn bootstrap_fails_when_stored_path_is_gone() {
+    fn bootstrap_fails_when_stored_path_is_gone_after_a_settled_turn() {
         // A path under a fresh temp subdir that is never created.
         let gone = std::env::temp_dir()
             .join(format!("gh-gone-{}", uuid::Uuid::new_v4()))
             .join("session.jsonl");
-        let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), 1)
+        let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), true)
             .expect_err("missing");
         assert!(err.to_string().contains("создайте новый чат"));
     }
 
     #[test]
-    fn stale_session_path_without_history_starts_a_fresh_session() {
+    fn stale_session_path_without_a_settled_turn_starts_a_fresh_session() {
+        // pi creates its session file lazily: a chat whose first turn died
+        // before any entry reached disk has SQLite rows but no file, and must be
+        // retryable instead of bricked.
         let gone = std::env::temp_dir()
             .join(format!("gh-gone-{}", uuid::Uuid::new_v4()))
             .join("session.jsonl");
-        let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), 0)
-            .expect("create");
+        let plan = bootstrap_plan(
+            Path::new("C:/rt"),
+            "s1",
+            Some(gone.to_str().unwrap()),
+            false,
+        )
+        .expect("create");
         assert_eq!(
             plan,
             Bootstrap::Create {
@@ -1261,7 +1300,7 @@ mod tests {
     #[test]
     fn blank_stored_path_is_treated_as_absent() {
         let runtime = Path::new("C:/rt");
-        let plan = bootstrap_plan(runtime, "s1", Some("  "), 0).expect("create");
+        let plan = bootstrap_plan(runtime, "s1", Some("  "), false).expect("create");
         assert_eq!(
             plan,
             Bootstrap::Create {
@@ -1269,7 +1308,7 @@ mod tests {
                 session_dir: runtime.join("pi").join("s1").join("sessions"),
             }
         );
-        let err = bootstrap_plan(runtime, "s1", Some(""), 3).expect_err("legacy");
+        let err = bootstrap_plan(runtime, "s1", Some(""), true).expect_err("legacy");
         assert_eq!(err.to_string(), LEGACY_SESSION_MESSAGE);
     }
 
@@ -1648,8 +1687,9 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn deleting_a_chat_only_drops_a_spare_of_its_own_directory() {
+    async fn dropping_everything_kills_every_process_and_clears_the_spare_slot() {
         let pool = PiPool::new();
+        pool.register("chat-1", ping_runtime("chat-1", ConfigRevision(2)));
         pool.register("spare-1", ping_runtime("spare-1", ConfigRevision(2)));
         pool.set_spare(
             SpareKey {
@@ -1658,17 +1698,16 @@ mod tests {
             },
             "spare-1".to_string(),
         );
-        pool.drop_spare_for(Path::new("C:/other"));
-        assert!(
-            pool.has_spare(),
-            "a spare prepared for another directory must survive"
-        );
-        pool.drop_spare_for(Path::new("C:/p"));
-        assert!(!pool.has_spare(), "the spare of the deleted chat is gone");
-        assert!(
-            !pool.is_alive("spare-1"),
-            "drop_spare_for kills the process"
-        );
+        let chat = pool.get("chat-1").expect("chat runtime");
+        let spare = pool.get("spare-1").expect("spare runtime");
+
+        pool.drop_all();
+
+        assert!(pool.get("chat-1").is_none(), "no chat process is left");
+        assert!(pool.get("spare-1").is_none(), "no spare is left");
+        assert!(!pool.has_spare(), "the spare slot is cleared");
+        assert!(wait_for_exit(&chat).await, "the chat child must stop");
+        assert!(wait_for_exit(&spare).await, "the spare child must stop");
     }
 
     #[cfg(windows)]

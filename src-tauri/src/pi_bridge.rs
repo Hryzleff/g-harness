@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -50,6 +50,16 @@ struct TurnContext {
     servers: Vec<McpServer>,
 }
 
+/// Lock a bridge mutex, ignoring poisoning. A panic in a settle task must not
+/// brick every later prompt: the guarded values (turn/approval/generation maps)
+/// are not left half-updated by an interrupted insert or retain. This mirrors
+/// `pi_pool::lock`.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[derive(Default)]
 pub struct PiBridge {
     /// Generation flag per session; the reader uses it to tell "stopped by the
@@ -60,15 +70,25 @@ pub struct PiBridge {
     /// Owner process -> the turn streaming on it. Keyed by process identity, so
     /// a turn can only ever be resolved by the runtime that owns it.
     turns: Mutex<HashMap<OwnerId, Arc<TurnContext>>>,
+    /// One mutex per chat, held across `ensure_runtime` + the turn claim so two
+    /// overlapping `send`/`compact` calls cannot both spawn: the second
+    /// `register` would displace the first process and orphan its turn.
+    setup: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl PiBridge {
+    /// The chat's setup mutex. The returned `Arc` outlives the map entry, so a
+    /// concurrent chat deletion cannot invalidate a guard already held.
+    fn setup_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.setup)
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
     pub fn register(&self, session_id: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
-        self.cancellation
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string(), flag.clone());
+        lock(&self.cancellation).insert(session_id.to_string(), flag.clone());
         flag
     }
 
@@ -76,7 +96,7 @@ impl PiBridge {
     /// already streaming on this owner: a second prompt must be rejected, not
     /// written into a busy pi and not allowed to overwrite the in-flight turn.
     fn begin_turn(&self, turn: Arc<TurnContext>) -> bool {
-        let mut turns = self.turns.lock().unwrap();
+        let mut turns = lock(&self.turns);
         if turns.contains_key(&turn.owner) {
             return false;
         }
@@ -86,7 +106,7 @@ impl PiBridge {
 
     /// The turn owned by `owner`, if it is still streaming.
     fn turn_for_owner(&self, owner: OwnerId) -> Option<Arc<TurnContext>> {
-        self.turns.lock().unwrap().get(&owner).cloned()
+        lock(&self.turns).get(&owner).cloned()
     }
 
     /// The turn owned by this exact process; a replacement process has a
@@ -99,26 +119,20 @@ impl PiBridge {
     /// gets the context, everybody else gets `None`. Used by both the settle
     /// path and the process-exit path so a turn can never be finalized twice.
     fn finish_turn(&self, owner: OwnerId) -> Option<Arc<TurnContext>> {
-        self.turns.lock().unwrap().remove(&owner)
+        lock(&self.turns).remove(&owner)
     }
 
     pub fn register_approval(&self, session_id: &str, approval_id: &str) {
-        self.approvals
-            .lock()
-            .unwrap()
-            .insert(approval_id.to_string(), session_id.to_string());
+        lock(&self.approvals).insert(approval_id.to_string(), session_id.to_string());
     }
 
     pub fn clear_approvals(&self, session_id: &str) {
-        self.approvals
-            .lock()
-            .unwrap()
-            .retain(|_, owner| owner != session_id);
+        lock(&self.approvals).retain(|_, owner| owner != session_id);
     }
 
     /// Consumes the approval so a stale click cannot write into a newer run.
     pub fn take_approval(&self, session_id: &str, approval_id: &str) -> bool {
-        let mut approvals = self.approvals.lock().unwrap();
+        let mut approvals = lock(&self.approvals);
         match approvals.get(approval_id) {
             Some(owner) if owner == session_id => {
                 approvals.remove(approval_id);
@@ -140,7 +154,7 @@ impl PiBridge {
     /// is an error: the caller must not send a prompt into an agent that may
     /// still be streaming.
     pub async fn cancel(&self, pool: &PiPool, session_id: &str) -> Result<(), AppError> {
-        if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
+        if let Some(flag) = lock(&self.cancellation).get(session_id) {
             flag.store(true, Ordering::SeqCst);
         }
         let Some(runtime) = pool.get(session_id) else {
@@ -192,11 +206,8 @@ impl PiBridge {
     }
 
     pub fn clear(&self, session_id: &str) {
-        self.cancellation.lock().unwrap().remove(session_id);
-        self.turns
-            .lock()
-            .unwrap()
-            .retain(|_, turn| turn.session_id != session_id);
+        lock(&self.cancellation).remove(session_id);
+        lock(&self.turns).retain(|_, turn| turn.session_id != session_id);
         self.clear_approvals(session_id);
     }
 
@@ -204,7 +215,7 @@ impl PiBridge {
     /// Prevents a race where an old generation finishes after a new one starts.
     pub fn clear_if(&self, session_id: &str, flag: &Arc<AtomicBool>) {
         let is_current = {
-            let mut map = self.cancellation.lock().unwrap();
+            let mut map = lock(&self.cancellation);
             match map.get(session_id) {
                 Some(current) if Arc::ptr_eq(current, flag) => {
                     map.remove(session_id);
@@ -214,10 +225,7 @@ impl PiBridge {
             }
         };
         if is_current {
-            self.turns
-                .lock()
-                .unwrap()
-                .retain(|_, turn| turn.session_id != session_id);
+            lock(&self.turns).retain(|_, turn| turn.session_id != session_id);
             self.clear_approvals(session_id);
         }
     }
@@ -291,11 +299,6 @@ pub struct GenerationContext {
     /// `/goal` is injected into the top layer of the system prompt.
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
-    /// `messages` rows that existed before this turn's user/assistant placeholders
-    /// were inserted. Bootstrap uses this snapshot, never a fresh count: by the
-    /// time the turn is prepared, the two new rows would make a brand-new chat
-    /// look like legacy history without a session file.
-    pub history_messages: i64,
 }
 
 /// `/btw` context: never written into the main dialogue history.
@@ -502,10 +505,6 @@ pub struct TurnPlan {
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
-    /// Snapshot of the chat's persisted message count at plan time. `send`
-    /// captures it before inserting the new user/assistant rows; a recomputed
-    /// count would misread a first turn as legacy history.
-    pub history_messages: i64,
 }
 
 impl TurnPlan {
@@ -523,7 +522,6 @@ impl TurnPlan {
             project_folders: ctx.project_folders.clone(),
             goal: ctx.goal.clone(),
             builtin: ctx.builtin.clone(),
-            history_messages: ctx.history_messages,
         }
     }
 }
@@ -562,9 +560,6 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         project_folders: project.map(|project| project.folders).unwrap_or_default(),
         goal: session.goal.clone(),
         builtin: builtin::policy(db)?,
-        // No turn rows are being inserted here (`/compact` and spare warmup read
-        // a chat that already exists), so the current count is the right one.
-        history_messages: db.message_count(session_id)?,
     })
 }
 
@@ -707,7 +702,7 @@ fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTur
         &state.runtime_dir,
         &plan.session_id,
         db.pi_session_path(&plan.session_id)?.as_deref(),
-        plan.history_messages,
+        db.has_settled_turn(&plan.session_id)?,
     )?;
 
     Ok(PreparedTurn {
@@ -978,7 +973,10 @@ fn normalize_base_url(api: &str, base_url: &str) -> String {
 }
 
 /// Builds the pi `models.json` payload. The secret never lands on disk: for remote
-/// providers `apiKey` holds the env var *name* that carries the key into the child process.
+/// providers `apiKey` holds an env reference, not the key. `pi` interpolates
+/// `$NAME` / `${NAME}` from its environment (`resolve-config-value.js`) and treats
+/// every other value as a literal, so a bare name would be sent as the bearer
+/// token itself.
 fn models_json(
     provider: &str,
     base_url: &str,
@@ -990,7 +988,7 @@ fn models_json(
     let api_key_ref = if api_key.is_empty() || api_key == "ollama" {
         "ollama"
     } else {
-        "PI_LLM_API_KEY"
+        "$PI_LLM_API_KEY"
     };
     let mut providers = serde_json::Map::new();
     providers.insert(
@@ -1186,6 +1184,37 @@ fn restart_reason(reason: RestartReason) -> &'static str {
     }
 }
 
+/// The message shown when `PI_RPC_ARGS` is set. Kept as a constant so the docs
+/// and the test describe one string.
+const PI_RPC_ARGS_MESSAGE: &str = "PI_RPC_ARGS is not compatible with the pooled pi contract: it replaces the whole argument list, including the session flags (--session-id/--session-dir or --session), so the chat would have no session file. Unset PI_RPC_ARGS; set PI_BIN to run a different pi binary.";
+
+/// Refuse the custom-argument escape hatch. The pool owns the session flags and
+/// the agent dir, and `get_state` must report the file the chat is bound to; an
+/// opaque argument list cannot guarantee either, so it is rejected before spawn.
+fn check_rpc_args(extra_args_set: bool) -> Result<(), AppError> {
+    if extra_args_set {
+        return Err(AppError::Other(PI_RPC_ARGS_MESSAGE.to_string()));
+    }
+    Ok(())
+}
+
+/// Append the process's stderr tail to a transport `AppError`, the way the
+/// pre-pool one-shot flow did. Typed errors (`SessionDrift`) keep their variant:
+/// the UI distinguishes a history mismatch from a spawn/transport failure.
+fn with_stderr_tail(err: AppError, runtime: &PiRuntime) -> AppError {
+    match err {
+        AppError::Other(message) => {
+            let detail = runtime_guard::truncate_output(&runtime.stderr_text(30), 30);
+            if detail.trim().is_empty() {
+                AppError::Other(message)
+            } else {
+                AppError::Other(format!("{message}\nstderr:\n{detail}"))
+            }
+        }
+        other => other,
+    }
+}
+
 /// Spawn one `pi --mode rpc` process, register it under `session_id` and start
 /// its writer and reader tasks. Session-file verification is the caller's job: a
 /// warm spare is probed but is not bound to a chat yet.
@@ -1203,55 +1232,57 @@ async fn spawn_pi(
     let mut command = pi_command(&binary);
     let permission_extension = plan.prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
 
-    if let Ok(extra) = std::env::var("PI_RPC_ARGS") {
-        command.args(extra.split_whitespace());
-    } else {
-        command.arg("--mode").arg("rpc");
-        match &plan.bootstrap {
-            Bootstrap::Create {
-                session_id,
-                session_dir,
-            } => {
-                std::fs::create_dir_all(session_dir)?;
-                command.arg("--session-id").arg(session_id);
-                command.arg("--session-dir").arg(session_dir);
-            }
-            Bootstrap::Attach { path } => {
-                command.arg("--session").arg(path);
-            }
+    // The pooled contract owns the session flags (`--session-id`/`--session-dir`
+    // or `--session`). A replacement argument list cannot provide them, so the
+    // chat would start without a session file and fail much later on the
+    // handshake. Refuse it up front instead of pretending it works.
+    check_rpc_args(std::env::var_os("PI_RPC_ARGS").is_some())?;
+
+    command.arg("--mode").arg("rpc");
+    match &plan.bootstrap {
+        Bootstrap::Create {
+            session_id,
+            session_dir,
+        } => {
+            std::fs::create_dir_all(session_dir)?;
+            command.arg("--session-id").arg(session_id);
+            command.arg("--session-dir").arg(session_dir);
         }
-        // Only RPC + MCP: --no-builtin-tools and --no-extensions remove bash/edit/write
-        // and third-party extensions. --no-context-files keeps AGENTS.md/CLAUDE.md out.
-        command
-            .arg("--no-builtin-tools")
-            .arg("--thinking")
-            .arg(&plan.thinking_level);
-        if plan.working_dir.as_ref().is_some_and(|path| path.is_dir()) && plan.builtin.any_files() {
-            // Read-only tool set: no write, edit, or bash.
-            command.arg("--tools").arg("read,grep,find,ls");
+        Bootstrap::Attach { path } => {
+            command.arg("--session").arg(path);
         }
-        command
-            .arg("--no-extensions")
-            .arg("-e")
-            .arg(&permission_extension)
-            .arg("--no-skills")
-            .arg("--no-prompt-templates");
-        if let Some(prompts_dir) = &plan.prepared.prompts_dir {
-            // --no-prompt-templates disables defaults, then --prompt-template enables only ours.
-            command.arg("--prompt-template").arg(prompts_dir);
-        }
-        command
-            .arg("--no-context-files")
-            .arg("--no-approve")
-            .arg("--agent-dir")
-            .arg(&plan.prepared.agent_dir)
-            .arg("--provider")
-            .arg(&plan.prepared.provider)
-            .arg("--model")
-            .arg(&plan.prepared.pi_model_id)
-            .arg("--system-prompt")
-            .arg(&plan.system_text);
     }
+    // Only RPC + MCP: --no-builtin-tools and --no-extensions remove bash/edit/write
+    // and third-party extensions. --no-context-files keeps AGENTS.md/CLAUDE.md out.
+    command
+        .arg("--no-builtin-tools")
+        .arg("--thinking")
+        .arg(&plan.thinking_level);
+    if plan.working_dir.as_ref().is_some_and(|path| path.is_dir()) && plan.builtin.any_files() {
+        // Read-only tool set: no write, edit, or bash.
+        command.arg("--tools").arg("read,grep,find,ls");
+    }
+    command
+        .arg("--no-extensions")
+        .arg("-e")
+        .arg(&permission_extension)
+        .arg("--no-skills")
+        .arg("--no-prompt-templates");
+    if let Some(prompts_dir) = &plan.prepared.prompts_dir {
+        // --no-prompt-templates disables defaults, then --prompt-template enables only ours.
+        command.arg("--prompt-template").arg(prompts_dir);
+    }
+    command
+        .arg("--no-context-files")
+        .arg("--no-approve")
+        .arg("--agent-dir")
+        .arg(&plan.prepared.agent_dir)
+        .arg("--provider")
+        .arg(&plan.prepared.provider)
+        .arg("--model")
+        .arg(&plan.prepared.pi_model_id)
+        .arg("--system-prompt")
+        .arg(&plan.system_text);
 
     command
         .current_dir(&plan.prepared.work_dir)
@@ -1271,6 +1302,7 @@ async fn spawn_pi(
     }
 
     let mut child = command.spawn()?;
+    let stderr = child.stderr.take();
     let stdin = child
         .stdin
         .take()
@@ -1279,24 +1311,6 @@ async fn spawn_pi(
         .stdout
         .take()
         .ok_or_else(|| AppError::Other("Could not open pi stdout".into()))?;
-
-    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
-    if let Some(stderr) = child.stderr.take() {
-        let session = session_id.to_string();
-        let buffer = stderr_tail.clone();
-        tauri::async_runtime::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                eprintln!("[pi:{session}] {line}");
-                let mut tail = buffer.lock().unwrap();
-                tail.push(line);
-                if tail.len() > 40 {
-                    let overflow = tail.len() - 40;
-                    tail.drain(0..overflow);
-                }
-            }
-        });
-    }
 
     let runtime = pool.register(
         session_id,
@@ -1308,6 +1322,27 @@ async fn spawn_pi(
             session_id.to_string(),
         ),
     );
+    // The pump shares the runtime's buffer, so a later transport failure can
+    // quote what pi wrote. The OS pipe buffers anything it emits between the
+    // spawn and this point, so nothing is lost.
+    let stderr_tail = runtime.stderr_buffer();
+    if let Some(stderr) = stderr {
+        let session = session_id.to_string();
+        let buffer = stderr_tail.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                eprintln!("[pi:{session}] {line}");
+                let mut tail = lock(&buffer);
+                tail.push(line);
+                if tail.len() > 40 {
+                    let overflow = tail.len() - 40;
+                    tail.drain(0..overflow);
+                }
+            }
+        });
+    }
+
     pi_pool::spawn_writer(&runtime);
     spawn_reader(
         ReaderContext {
@@ -1357,6 +1392,9 @@ async fn bind_reported_session(
     attach: Option<&Path>,
 ) -> Result<(), AppError> {
     if let Err(err) = bind_reported_session_inner(db, pool, session_id, runtime, attach).await {
+        // Read the tail before the kill: the pump may stop writing once the
+        // process is asked to exit.
+        let err = with_stderr_tail(err, runtime);
         pool.drop_session(session_id);
         return Err(err);
     }
@@ -1480,11 +1518,18 @@ fn first_kept_entry_id(value: &Value) -> Option<String> {
 
 /// Start the single warm spare for a settled chat. The spare gets its own empty
 /// pi session; it is only advertised once it answers `get_state`.
+///
+/// Only a chat that resolves a real project folder may warm a spare: the
+/// per-chat fallback workspace is private to that chat, so a spare keyed to it
+/// could never be adopted (and could be orphaned by deleting the chat). Such a
+/// chat simply pays a cold start next time.
 async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<(), AppError> {
     let plan = session_turn_plan(db, session_id)?;
+    let Some(working_dir) = plan.working_dir.clone().filter(|path| path.is_dir()) else {
+        return Ok(());
+    };
     let prepared = prepare_turn(app, db, &plan)?;
     let revision = prepared.revision;
-    let working_dir = prepared.prepared.work_dir.clone();
 
     let state = app.state::<AppState>();
     let pool = state.pool.clone();
@@ -1510,6 +1555,7 @@ async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<
             Ok(())
         }
         Err(err) => {
+            let err = with_stderr_tail(err, &runtime);
             pool.drop_session(&spare_id);
             Err(err)
         }
@@ -1618,7 +1664,7 @@ fn settle_pool(pool: &PiPool, runtime: &Arc<PiRuntime>, assistant_message_id: &s
 }
 
 fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
-    let tail = tail.lock().unwrap();
+    let tail = lock(tail);
     tail.iter()
         .skip(mark)
         .cloned()
@@ -1926,7 +1972,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         emit(&context.app, &session_id, PiEvent::Error { message });
                         // The prompt never ran, so nothing streamed on this turn:
                         // only stderr written from here on could be a diagnostic.
-                        buffers.stderr_mark = context.stderr_tail.lock().unwrap().len();
+                        buffers.stderr_mark = lock(&context.stderr_tail).len();
                         let settled = std::mem::take(&mut buffers);
                         if let Some(turn) = &turn {
                             settling = Some(turn.assistant_message_id.clone());
@@ -1949,7 +1995,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         } else {
                             // Everything stderr wrote before this point belongs
                             // to an earlier turn.
-                            buffers.stderr_mark = context.stderr_tail.lock().unwrap().len();
+                            buffers.stderr_mark = lock(&context.stderr_tail).len();
                         }
                     }
                 }
@@ -2073,17 +2119,18 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
         Err(_) => eprintln!("[g-harness] get_entries timed out"),
     }
 
-    settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
-
     let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
-    if !buffers.failed && buffers.text.trim().is_empty() {
+    // The process is alive: an empty answer is "pi finished the turn without
+    // text", never "pi exited". A user-stopped turn is already explained by the
+    // stop itself, so unrelated stderr must not turn it into an error.
+    if !buffers.failed && !stopped && buffers.text.trim().is_empty() {
         let detail = runtime_guard::truncate_output(
             &stderr_since(&context.stderr_tail, buffers.stderr_mark),
             30,
         );
         if !detail.trim().is_empty() {
             buffers.failed = true;
-            let message = format!("pi exited without a response. stderr:\n{detail}");
+            let message = format!("pi finished the turn without producing text. stderr:\n{detail}");
             buffers.last_error = Some(message.clone());
             emit(&context.app, &session_id, PiEvent::Error { message });
         }
@@ -2124,9 +2171,15 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
                 message: format!("assistant message was not saved: {err}"),
             },
         );
+        // The turn is over either way; releasing `busy` only now keeps a new
+        // prompt from starting while this turn's row is still being written.
+        settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
         return;
     }
 
+    // Order matters: the assistant row is written and `done` is emitted before
+    // the chat is released. Otherwise `send_prompt` could start the next turn as
+    // soon as `busy` clears and then receive the previous turn's `done`.
     emit(
         &context.app,
         &session_id,
@@ -2136,6 +2189,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
         },
     );
     context.bridge.clear_if(&session_id, &turn.cancel);
+    settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
 
     // The turn is closed; a warm spare may now be started for the next chat.
     maybe_warm_spare(&context, &session_id).await;
@@ -2155,9 +2209,9 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
         30,
     );
     let message = if detail.trim().is_empty() {
-        "pi exited without a response and without stderr diagnostics.".to_string()
+        "pi exited before finishing the turn.".to_string()
     } else {
-        format!("pi exited without a response. stderr:\n{detail}")
+        format!("pi exited before finishing the turn. stderr:\n{detail}")
     };
     emit(
         &context.app,
@@ -2211,6 +2265,11 @@ impl PiBridge {
     pub async fn send(&self, ctx: GenerationContext, db: Arc<Db>) -> Result<(), AppError> {
         let app = ctx.app.clone();
         let pool = app.state::<AppState>().pool.clone();
+        // Serialise process setup per chat. Without this, two overlapping
+        // `send`/`compact` calls can both spawn: the second `register` displaces
+        // the first process and orphans the turn that was just claimed on it.
+        let setup = self.setup_lock(&ctx.session_id);
+        let _setup = setup.lock().await;
         // A prompt must never reach a process that is still streaming: pi would
         // reject it and the in-flight turn would be overwritten. The owner slot
         // below is the authoritative guard; this early check keeps the error
@@ -2256,10 +2315,11 @@ impl PiBridge {
         });
         if let Err(err) = pool.write(&ctx.session_id, &payload) {
             // The prompt never reached the process: give the turn back so it is
-            // not left registered and the chat is not left busy.
+            // not left registered and the chat is not left busy. pi's own stderr
+            // explains why the pipe is gone.
             self.finish_turn(runtime.owner_id());
             pool.mark_settled(&ctx.session_id, &ctx.assistant_message_id);
-            return Err(err);
+            return Err(with_stderr_tail(err, &runtime));
         }
         Ok(())
     }
@@ -2274,6 +2334,10 @@ impl PiBridge {
         db: &Db,
         app: &AppHandle,
     ) -> Result<(), AppError> {
+        // Same per-chat setup lock as `send`: waking the process for `/compact`
+        // must not race a prompt starting it.
+        let setup = self.setup_lock(session_id);
+        let _setup = setup.lock().await;
         let plan = session_turn_plan(db, session_id)?;
         let prepared = prepare_turn(app, db, &plan)?;
         let runtime = ensure_runtime(app, db, session_id, prepared).await?;
@@ -2400,7 +2464,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 eprintln!("[pi-btw:{session_id}] {line}");
-                let mut tail = buffer.lock().unwrap();
+                let mut tail = lock(&buffer);
                 tail.push(line);
                 if tail.len() > 40 {
                     let overflow = tail.len() - 40;
@@ -2447,7 +2511,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     let _ = child.start_kill();
 
-    let stderr_text = stderr_tail.lock().unwrap().join("\n");
+    let stderr_text = lock(&stderr_tail).join("\n");
     let answer = answer?;
     if answer.trim().is_empty() {
         let detail = runtime_guard::truncate_output(&stderr_text, 30);
@@ -3125,7 +3189,7 @@ mod tests {
                 "s1".to_string(),
             ),
         );
-        let _ = runtime.child.lock().unwrap().start_kill();
+        let _ = lock(&runtime.child).start_kill();
         for _ in 0..200 {
             if !pool.is_alive("s1") {
                 break;
@@ -3170,7 +3234,7 @@ mod tests {
                 "s1".to_string(),
             ),
         );
-        let _ = runtime.child.lock().unwrap().start_kill();
+        let _ = lock(&runtime.child).start_kill();
         for _ in 0..200 {
             if !pool.is_alive("s1") {
                 break;
@@ -3270,9 +3334,22 @@ mod tests {
             "gpt-4.1-mini",
             "sk-live-secret",
         );
+        let provider = &value["providers"]["openai_m"];
+        // pi interpolates `$NAME` from its environment; a bare name would be
+        // sent verbatim as the bearer token and every remote provider would 401.
+        assert_eq!(provider["apiKey"], "$PI_LLM_API_KEY");
         let text = serde_json::to_string(&value).expect("json");
-        assert!(text.contains("PI_LLM_API_KEY"));
         assert!(!text.contains("sk-live-secret"));
+        assert!(!text.contains("\"apiKey\":\"PI_LLM_API_KEY\""));
+    }
+
+    #[test]
+    fn the_custom_argument_escape_hatch_is_refused() {
+        assert!(check_rpc_args(false).is_ok());
+        let error = check_rpc_args(true).expect_err("the pooled contract owns the session flags");
+        let message = error.to_string();
+        assert!(message.contains("PI_RPC_ARGS"), "{message}");
+        assert!(message.contains("session flags"), "{message}");
     }
 
     #[test]

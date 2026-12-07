@@ -68,8 +68,11 @@ Notes:
   the chat is deleted, it goes idle, or the app exits. `agent_settled` ends a *turn*, not the
   process.
 
-`PI_RPC_ARGS` replaces the whole argument list for debugging (it must include `--mode rpc`).
-`PI_MODEL_ID`, `PI_MODEL_ENDPOINT`, and `PI_MODEL_API` are also passed in the environment.
+`PI_RPC_ARGS` is **refused**: the pooled contract owns the session flags (`--session-id` +
+`--session-dir`, or `--session`) and the agent dir. A replacement argument list cannot supply
+them, so the chat would start without a session file. Set `PI_BIN` instead to run a different
+`pi` binary. `PI_MODEL_ID`, `PI_MODEL_ENDPOINT`, and `PI_MODEL_API` are also passed in the
+environment.
 
 ## Process lifetime
 
@@ -82,11 +85,13 @@ Notes:
   the default; a busy process is never evicted.
 - **`warmSpare`.** Opt-in, OFF by default: it is enabled only when the `pi_warm_spare` app
   setting (SQLite `app_settings`; there is no UI switch in this slice) is exactly `1` or `true`.
-  After a turn settles, the app may start one spare process for that chat's working directory
-  and revision, and a new chat that asks for the same `(working_dir, ConfigRevision)` key adopts
-  it (`switch_session` when the chat already has a session file, otherwise the spare's empty
-  session) instead of paying a cold start. The key covers every spawn-time input: model,
-  thinking level, execution mode, MCP config, rules, goal, skills, and project folders.
+  After a turn settles, the app may start one spare process for that chat's **project working
+  directory** and revision. A chat without a project runs in a private fallback workspace and
+  never warms a spare, because no other chat could adopt a process keyed to it. A new chat that
+  asks for the same `(working_dir, ConfigRevision)` key adopts the spare (`switch_session` when
+  the chat already has a session file, otherwise the spare's empty session) instead of paying a
+  cold start. The key covers every spawn-time input: model, thinking level, execution mode, MCP
+  config, rules, goal, skills, and project folders.
   There is at most one spare for the whole app in this slice (per-`working_dir` keying is
   deferred): a spare that does not match a chat is killed, never silently reused, and the
   chat starts normally.
@@ -97,14 +102,16 @@ Notes:
   replaced, its assistant row is closed as `error` with an explicit reason before the kill —
   the UI is never left on a stream that cannot finish.
 - **Unload.** Deleting a chat, changing the model, a revision restart, the idle sweep, and app
-  exit all end the process. `Drop for PiRuntime` plus `kill_on_drop(true)` guarantee that no
-  `pi` process outlives the app.
+  exit all end the process. On app exit `lib.rs` calls `PiPool::drop_all()` from the
+  `RunEvent::Exit` hook, so every tracked child is killed before the process exits; `Drop for
+  PiRuntime` plus `kill_on_drop(true)` cover the remaining teardown paths.
 
 ## models.json
 
 For every session, `<agent-dir>/models.json` is generated from the active `ModelConnection` in
-SQLite. `apiKey` holds the *name* of the environment variable that carries the secret into the
-child process (`PI_LLM_API_KEY`); the secret itself never lands on disk.
+SQLite. `apiKey` holds an *environment reference*, not the key: `pi` interpolates `$NAME` and
+`${NAME}` from the child environment (`dist/core/resolve-config-value.js`) and treats every other
+value as a literal. The reference is `"$PI_LLM_API_KEY"`; the secret itself never lands on disk.
 
 ```json
 {
@@ -113,7 +120,7 @@ child process (`PI_LLM_API_KEY`); the secret itself never lands on disk.
     "openai_model_cloud_openai": {
       "baseUrl": "https://api.openai.com/v1",
       "api": "openai-responses",
-      "apiKey": "PI_LLM_API_KEY",
+      "apiKey": "$PI_LLM_API_KEY",
       "models": [
         {
           "id": "gpt-4.1-mini",
@@ -260,9 +267,10 @@ missing key or a missing `pi` is an explicit error before launch.
 3. waits for `agent_settled {aborted:true}` and emits `done {stopped:true}`;
 4. leaves the process running and idle, ready for the next prompt. `abort` never kills `pi`.
 
-On app exit the pool drops its last handle: `pi`'s stdin closes (EOF) and a child that has not
-exited is terminated. A revision change, chat deletion, or the idle sweep kills the process on
-purpose, and `Drop for PiRuntime` makes an orphan impossible even if a task is cancelled.
+On app exit the `RunEvent::Exit` hook calls `PiPool::drop_all()`: every tracked child is asked to
+exit before the event loop returns, so no `pi` process outlives the app even if a reader task is
+still alive. A revision change, chat deletion, or the idle sweep kills the process on purpose;
+`Drop for PiRuntime` plus `kill_on_drop(true)` cover teardown paths that never reach the hook.
 
 ## History consistency
 
@@ -285,11 +293,14 @@ On a cold start the bridge verifies the binding *before* the first prompt:
    still appears in `get_entries`.
    `messageCount` is never used: compaction lowers it.
 
-A chat created before the stateful RPC switch, or one whose session file disappeared, has
-history in SQLite but no `pi` session to attach to. It is a hard error, not an empty context:
-«Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат;
-история доступна для чтения и через search_sessions». A chat with zero messages may start a
-fresh session and clear the stale path.
+A chat created before the stateful RPC switch, or one whose session file disappeared *after a
+turn settled*, has history in SQLite but no `pi` session to attach to. It is a hard error, not an
+empty context: «Сессия создана до перехода на stateful RPC или файл сессии отсутствует —
+создайте новый чат; история доступна для чтения и через search_sessions». "Settled" means at
+least one assistant row with `status = done` (`Db::has_settled_turn`). `pi` creates its session
+file lazily, so a chat whose first turn died before any entry reached disk (SQLite has the user
+row and an `error`/`streaming` assistant row, but no file) starts a fresh session and replaces
+the stale path instead of being bricked.
 
 Message text is never compared with SQLite. `pi` stores a transformed prompt (`/skill:`,
 attachment metadata, local-analysis suffixes), and the app appends stderr to errored messages,
@@ -327,8 +338,9 @@ Skills enter the context as metadata only (name and description).
   CSV/XLSX. Full ingestion is out of scope for the MVP.
 - The actual answer depends on the chosen LLM endpoint and MCP servers; without a key or `pi`
   the operation stops with an explicit error.
-- `PI_RPC_ARGS` is a debugging escape hatch; when used, the caller is responsible for
-  `--mode rpc`, isolation, and the MCP config. It also bypasses the session flags, so the chat
-  will not persist history until it is removed.
-- `warmSpare` keeps at most one extra process alive. It is an optimisation: while it is off, a
-  new chat in the same directory pays a normal cold start.
+- `PI_RPC_ARGS` is refused: the pooled contract owns the session flags and the agent dir, so a
+  replacement argument list would start a chat without a session file. Use `PI_BIN` to run a
+  different `pi` binary.
+- `warmSpare` keeps at most one extra process alive and only for a chat with a real project
+  folder. It is an optimisation: while it is off, or for project-less chats, a new chat pays a
+  normal cold start.
