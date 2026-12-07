@@ -1449,10 +1449,28 @@ fn check_rpc_args(extra_args_set: bool) -> Result<(), AppError> {
 /// Append the process's stderr tail to a transport `AppError`, the way the
 /// pre-pool one-shot flow did. Typed errors (`SessionDrift`) keep their variant:
 /// the UI distinguishes a history mismatch from a spawn/transport failure.
-fn with_stderr_tail(err: AppError, runtime: &PiRuntime) -> AppError {
+///
+/// The tail is raw child output, so it is masked with `policy` before it joins
+/// the message: a provider or an MCP server can echo a token, an email or a
+/// phone there, and the UI renders this message as text. A caller that has a
+/// turn passes its policy; a spawn/bind failure happens before a turn exists and
+/// passes [`masking::MaskingPolicy::default`].
+fn with_stderr_tail(
+    err: AppError,
+    runtime: &PiRuntime,
+    policy: &masking::MaskingPolicy,
+) -> AppError {
+    append_masked_stderr(err, &runtime.stderr_text(30), policy)
+}
+
+/// The pure half of [`with_stderr_tail`]: mask, bound and append the tail.
+/// Masking runs before the truncation so a secret sitting on the cut is hidden
+/// instead of half-shown; the bound keeps a chatty process from flooding the
+/// error with its whole log.
+fn append_masked_stderr(err: AppError, tail: &str, policy: &masking::MaskingPolicy) -> AppError {
     match err {
         AppError::Other(message) => {
-            let detail = runtime_guard::truncate_output(&runtime.stderr_text(30), 30);
+            let detail = runtime_guard::truncate_output(&masking::mask_with(tail, policy).text, 30);
             if detail.trim().is_empty() {
                 AppError::Other(message)
             } else {
@@ -1644,8 +1662,9 @@ async fn bind_reported_session(
 ) -> Result<(), AppError> {
     if let Err(err) = bind_reported_session_inner(db, pool, session_id, runtime, attach).await {
         // Read the tail before the kill: the pump may stop writing once the
-        // process is asked to exit.
-        let err = with_stderr_tail(err, runtime);
+        // process is asked to exit. Binding runs before any turn exists, so the
+        // tail is masked with the built-in default policy.
+        let err = with_stderr_tail(err, runtime, &masking::MaskingPolicy::default());
         pool.drop_session(session_id);
         return Err(err);
     }
@@ -1807,7 +1826,9 @@ async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<
             Ok(())
         }
         Err(err) => {
-            let err = with_stderr_tail(err, &runtime);
+            // A spare is probed before it is adopted by any chat, so there is no
+            // turn policy to use: the built-in default masks the tail.
+            let err = with_stderr_tail(err, &runtime, &masking::MaskingPolicy::default());
             pool.discard_spare(&spare_id);
             Err(err)
         }
@@ -2733,10 +2754,10 @@ impl PiBridge {
         if let Err(err) = pool.write(&ctx.session_id, &payload) {
             // The prompt never reached the process: give the turn back so it is
             // not left registered and the chat is not left busy. pi's own stderr
-            // explains why the pipe is gone.
+            // explains why the pipe is gone, masked with this turn's policy.
             self.finish_turn(runtime.owner_id());
             pool.mark_settled(&ctx.session_id, &ctx.assistant_message_id);
-            return Err(with_stderr_tail(err, &runtime));
+            return Err(with_stderr_tail(err, &runtime, &masking));
         }
         Ok(())
     }
@@ -3727,6 +3748,47 @@ mod tests {
             default_masked.contains("77012345678901"),
             "{default_masked}"
         );
+    }
+
+    #[test]
+    fn stderr_tail_is_masked_in_the_transport_error() {
+        // The tail is raw child output and the UI renders the AppError text
+        // as-is: a provider or an MCP server can echo a token there, so a
+        // transport failure must not carry `password=hunter2` to the screen.
+        let err = append_masked_stderr(
+            AppError::Other("the prompt never reached pi".to_string()),
+            "fatal: password=hunter2 for a.sokolova@corp.local",
+            &masking::MaskingPolicy::default(),
+        );
+        let message = err.to_string();
+        assert!(message.contains("the prompt never reached pi"), "{message}");
+        assert!(message.contains("stderr:"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(!message.contains("a.sokolova@corp.local"), "{message}");
+        assert!(message.contains("password: ••••••"), "{message}");
+
+        // A turn policy is honoured, not replaced by the default: with email
+        // off the address survives while the secret is still masked.
+        let project = masking::MaskingPolicy {
+            email: false,
+            ..masking::MaskingPolicy::default()
+        };
+        let kept = append_masked_stderr(
+            AppError::Other("transport failed".to_string()),
+            "contact a.sokolova@corp.local password=hunter2",
+            &project,
+        )
+        .to_string();
+        assert!(kept.contains("a.sokolova@corp.local"), "{kept}");
+        assert!(!kept.contains("hunter2"), "{kept}");
+
+        // A typed error keeps its variant and never gains a tail.
+        let drift = append_masked_stderr(
+            AppError::SessionDrift("history mismatch".into()),
+            "password=hunter2",
+            &masking::MaskingPolicy::default(),
+        );
+        assert!(matches!(drift, AppError::SessionDrift(_)), "{drift:?}");
     }
 
     #[test]

@@ -100,7 +100,12 @@ fn rules() -> &'static Vec<MaskRule> {
             // The `+7`/`8` prefix is mandatory: without it any ten-digit run
             // (an order number, an article code) would be masked and its original
             // lost from the persisted transcript. `(^|[^\d\r\n])` keeps the match
-            // anchored outside longer digit runs, `\b` keeps the tail in place.
+            // anchored outside longer digit runs, and `\b` is the digit guard on
+            // the tail: after the last digit a word boundary can only exist when
+            // the next character is not a word character, so another digit cannot
+            // follow. That is the `(?!\d)` invariant; the `regex` crate has no
+            // look-around, and `\b` is its non-consuming equivalent here. A phone
+            // shape cut out of `812040012345` would lose the account number.
             MaskRule {
                 name: "phone",
                 category: MaskCategory::Phone,
@@ -308,6 +313,27 @@ mod tests {
         assert!(masked.text.contains("8120400123"), "{}", masked.text);
         assert_eq!(masked.count, 0);
         // A prefixed number is still a phone.
+        let prefixed = mask("call +7 999 123 45 67 now");
+        assert!(
+            !prefixed.text.contains("999 123 45 67"),
+            "{}",
+            prefixed.text
+        );
+        assert!(prefixed.rules.contains(&"phone"));
+    }
+
+    #[test]
+    fn an_eleven_digit_account_number_survives() {
+        // A run that starts with `8` and is longer than a phone is an account
+        // number: the rule must not eat its first eleven digits and leave the
+        // rest, or the original number is lost from the persisted transcript.
+        let masked = mask("account 812040012345 debited");
+        assert!(masked.text.contains("812040012345"), "{}", masked.text);
+        assert!(!masked.text.contains("•••"), "{}", masked.text);
+        assert_eq!(masked.count, 0, "{}", masked.text);
+
+        // The prefixed form is still a phone: the guard only rejects a match
+        // that would stop in the middle of a longer digit run.
         let prefixed = mask("call +7 999 123 45 67 now");
         assert!(
             !prefixed.text.contains("999 123 45 67"),
