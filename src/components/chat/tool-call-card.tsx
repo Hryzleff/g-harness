@@ -22,7 +22,7 @@ function formatDuration(ms?: number | null): string {
   return ms < 1000 ? `${ms} мс` : `${(ms / 1000).toFixed(1)} с`;
 }
 
-function statusBadge(status: string) {
+export function ToolStatusBadge({ status }: { status: string }) {
   switch (status) {
     case "running":
       return (
@@ -106,7 +106,7 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
-              {statusBadge(call.status)}
+              <ToolStatusBadge status={call.status} />
               {call.durationMs ? (
                 <span className="hidden font-mono text-[9.5px] text-muted-foreground/60 sm:inline">
                   {formatDuration(call.durationMs)}

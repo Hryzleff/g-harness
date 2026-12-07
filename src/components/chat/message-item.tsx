@@ -16,10 +16,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/reui/collapsible";
+import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
 import { useApp } from "@/lib/store";
 import type { ChatMessage } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
 import { Markdown } from "./markdown";
+import { ReadGroupCard } from "./read-group-card";
 import { ToolCallCard } from "./tool-call-card";
 
 export function MessageItem({
@@ -175,9 +177,13 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </Collapsible>
         ) : null}
 
-        {message.toolCalls.map((call) => (
-          <ToolCallCard key={call.id} call={call} />
-        ))}
+        {groupToolCalls(message.toolCalls.map(toToolItem)).map((group) =>
+          group.kind === "read-group" ? (
+            <ReadGroupCard key={`read-group-${group.items[0].toolCall.id}`} items={group.items} />
+          ) : (
+            <ToolCallCard key={group.item.toolCall.id} call={group.item.toolCall} />
+          ),
+        )}
 
         {showBody ? <Markdown content={content} /> : null}
 
