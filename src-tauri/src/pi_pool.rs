@@ -65,9 +65,28 @@ pub fn config_revision(inputs: &RevisionInputs<'_>) -> ConfigRevision {
     ConfigRevision(hasher.finish())
 }
 
+/// Reduce a chat id to a single safe path component: ASCII alphanumerics plus
+/// `-` and `_`, everything else becomes `-`. Keeps `..` and separators out of
+/// per-chat directories.
+pub fn safe_session_key(session_id: &str) -> String {
+    session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 /// Directory holding pi session files for one chat: `<runtime>/pi/<id>/sessions`.
 pub fn session_dir(runtime_dir: &Path, session_id: &str) -> PathBuf {
-    runtime_dir.join("pi").join(session_id).join("sessions")
+    runtime_dir
+        .join("pi")
+        .join(safe_session_key(session_id))
+        .join("sessions")
 }
 
 /// How the pi process should be started for a chat.
@@ -85,25 +104,33 @@ pub enum Bootstrap {
 const LEGACY_SESSION_MESSAGE: &str = "Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат; история доступна для чтения и через search_sessions";
 
 /// Decide how to bootstrap pi: create a fresh session, or attach to the stored
-/// session file. There are no silent fallbacks — a chat that has history but no
-/// reachable session file is an error, not an empty context.
+/// session file. A chat with history but no reachable session file is an error,
+/// not an empty context; a chat with no history may start over with a fresh
+/// session (the caller clears the stale path). An empty or whitespace-only
+/// stored path is treated as absent.
 pub fn bootstrap_plan(
     runtime_dir: &Path,
     session_id: &str,
     stored_session_path: Option<&str>,
     message_count: i64,
 ) -> Result<Bootstrap, AppError> {
-    match stored_session_path {
-        Some(path) if Path::new(path).is_file() => Ok(Bootstrap::Attach {
-            path: PathBuf::from(path),
-        }),
-        Some(_) => Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string())),
-        None if message_count > 0 => Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string())),
-        None => Ok(Bootstrap::Create {
-            session_id: session_id.to_string(),
-            session_dir: session_dir(runtime_dir, session_id),
-        }),
+    let stored = stored_session_path.filter(|path| !path.trim().is_empty());
+    if let Some(path) = stored {
+        if Path::new(path).is_file() {
+            return Ok(Bootstrap::Attach {
+                path: PathBuf::from(path),
+            });
+        }
+        if message_count > 0 {
+            return Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string()));
+        }
+    } else if message_count > 0 {
+        return Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string()));
     }
+    Ok(Bootstrap::Create {
+        session_id: session_id.to_string(),
+        session_dir: session_dir(runtime_dir, session_id),
+    })
 }
 
 /// Default idle window after which a pooled pi process is evicted.
@@ -190,17 +217,32 @@ impl PoolState {
 
     /// Sessions idle for at least `idle` and not reported busy, sorted so the
     /// caller evicts in a deterministic order.
-    pub fn expired(&self, now: Instant, idle: Duration, busy: &dyn Fn(&str) -> bool) -> Vec<String> {
+    pub fn expired(
+        &self,
+        now: Instant,
+        idle: Duration,
+        busy: &dyn Fn(&str) -> bool,
+    ) -> Vec<String> {
         let mut victims: Vec<String> = self
             .entries
             .iter()
-            .filter(|(id, entry)| {
-                now.duration_since(entry.last_used) >= idle && !busy(id.as_str())
-            })
+            .filter(|(id, entry)| now.duration_since(entry.last_used) >= idle && !busy(id.as_str()))
             .map(|(id, _)| id.clone())
             .collect();
         victims.sort();
         victims
+    }
+}
+
+#[cfg(test)]
+impl PoolState {
+    /// Backdate `session_id`'s last use by `by`, for idle tests that must not
+    /// construct an `Instant` in the past themselves. If the platform cannot
+    /// represent that instant, the timestamp is left unchanged.
+    pub(crate) fn age(&mut self, session_id: &str, by: std::time::Duration) {
+        if let Some(entry) = self.entries.get_mut(session_id) {
+            entry.last_used = entry.last_used.checked_sub(by).unwrap_or(entry.last_used);
+        }
     }
 }
 
@@ -364,6 +406,11 @@ mod tests {
                 session_dir: runtime.join("pi").join("s1").join("sessions"),
             }
         );
+        // The chat id is sanitized so it cannot escape `<runtime>/pi`.
+        assert_eq!(
+            session_dir(runtime, "../evil/id"),
+            runtime.join("pi").join("---evil-id").join("sessions")
+        );
     }
 
     #[test]
@@ -375,6 +422,7 @@ mod tests {
         let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(file.to_str().unwrap()), 3)
             .expect("attach");
         assert_eq!(plan, Bootstrap::Attach { path: file });
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
@@ -387,9 +435,44 @@ mod tests {
 
     #[test]
     fn bootstrap_fails_when_stored_path_is_gone() {
-        let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some("C:/gone/session.jsonl"), 1)
+        // A path under a fresh temp subdir that is never created.
+        let gone = std::env::temp_dir()
+            .join(format!("gh-gone-{}", uuid::Uuid::new_v4()))
+            .join("session.jsonl");
+        let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), 1)
             .expect_err("missing");
         assert!(err.to_string().contains("создайте новый чат"));
+    }
+
+    #[test]
+    fn stale_session_path_without_history_starts_a_fresh_session() {
+        let gone = std::env::temp_dir()
+            .join(format!("gh-gone-{}", uuid::Uuid::new_v4()))
+            .join("session.jsonl");
+        let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), 0)
+            .expect("create");
+        assert_eq!(
+            plan,
+            Bootstrap::Create {
+                session_id: "s1".into(),
+                session_dir: Path::new("C:/rt").join("pi").join("s1").join("sessions"),
+            }
+        );
+    }
+
+    #[test]
+    fn blank_stored_path_is_treated_as_absent() {
+        let runtime = Path::new("C:/rt");
+        let plan = bootstrap_plan(runtime, "s1", Some("  "), 0).expect("create");
+        assert_eq!(
+            plan,
+            Bootstrap::Create {
+                session_id: "s1".into(),
+                session_dir: runtime.join("pi").join("s1").join("sessions"),
+            }
+        );
+        let err = bootstrap_plan(runtime, "s1", Some(""), 3).expect_err("legacy");
+        assert_eq!(err.to_string(), LEGACY_SESSION_MESSAGE);
     }
 
     #[test]
@@ -411,15 +494,20 @@ mod tests {
             state.decide("s1", ConfigRevision(7), false),
             Reuse::Restart(RestartReason::ProcessExited)
         );
-        assert_eq!(state.decide("s2", ConfigRevision(7), true), Reuse::Start(StartReason::Cold));
+        assert_eq!(
+            state.decide("s2", ConfigRevision(7), true),
+            Reuse::Start(StartReason::Cold)
+        );
     }
 
     #[test]
     fn idle_expiry_skips_busy_sessions() {
         let mut state = PoolState::default();
         let now = Instant::now();
-        state.touch("idle", ConfigRevision(1), now - Duration::from_secs(1000));
-        state.touch("busy", ConfigRevision(1), now - Duration::from_secs(1000));
+        state.touch("idle", ConfigRevision(1), now);
+        state.touch("busy", ConfigRevision(1), now);
+        state.age("idle", Duration::from_secs(1000));
+        state.age("busy", Duration::from_secs(1000));
         let victims = state.expired(now, Duration::from_secs(900), &|id| id == "busy");
         assert_eq!(victims, vec!["idle".to_string()]);
     }
@@ -429,7 +517,12 @@ mod tests {
         let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
         let seen = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         assert_eq!(
-            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), Some("a"), &seen),
+            drift_verdict(
+                expected,
+                Some("C:/rt/pi/s1/sessions/x.jsonl"),
+                Some("a"),
+                &seen
+            ),
             DriftVerdict::Consistent
         );
         assert!(matches!(
@@ -437,7 +530,12 @@ mod tests {
             DriftVerdict::Drifted(_)
         ));
         assert!(matches!(
-            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), Some("zzz"), &seen),
+            drift_verdict(
+                expected,
+                Some("C:/rt/pi/s1/sessions/x.jsonl"),
+                Some("zzz"),
+                &seen
+            ),
             DriftVerdict::Drifted(_)
         ));
     }
