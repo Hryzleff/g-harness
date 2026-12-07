@@ -68,6 +68,8 @@ impl Db {
                 preview     TEXT NOT NULL DEFAULT '',
                 mcp_ids     TEXT NOT NULL DEFAULT '[]',
                 goal        TEXT,
+                pi_session_path TEXT,
+                pi_leaf_id  TEXT,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             );
@@ -246,6 +248,12 @@ impl Db {
                 "ALTER TABLE sessions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'smart'",
                 [],
             )?;
+        }
+        if !column_exists(&conn, "sessions", "pi_session_path") {
+            conn.execute("ALTER TABLE sessions ADD COLUMN pi_session_path TEXT", [])?;
+        }
+        if !column_exists(&conn, "sessions", "pi_leaf_id") {
+            conn.execute("ALTER TABLE sessions ADD COLUMN pi_leaf_id TEXT", [])?;
         }
         if !column_exists(&conn, "model_connections", "models_json") {
             conn.execute(
@@ -501,6 +509,64 @@ impl Db {
             params![id, goal, now_iso()],
         )?;
         Ok(())
+    }
+
+    pub fn set_pi_session(
+        &self,
+        session_id: &str,
+        session_path: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET pi_session_path = ?2, updated_at = ?3 WHERE id = ?1",
+            params![session_id, session_path, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn pi_session_path(&self, session_id: &str) -> Result<Option<String>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let path = conn
+            .query_row(
+                "SELECT pi_session_path FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(path)
+    }
+
+    pub fn set_pi_leaf(&self, session_id: &str, leaf_id: Option<&str>) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET pi_leaf_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![session_id, leaf_id, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn pi_leaf_id(&self, session_id: &str) -> Result<Option<String>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let leaf = conn
+            .query_row(
+                "SELECT pi_leaf_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(leaf)
+    }
+
+    pub fn message_count(&self, session_id: &str) -> Result<i64, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let count = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
     }
 
     /// Stores the prompt composition measured at the start of a pi run.
@@ -1904,5 +1970,36 @@ mod tests {
         assert_eq!(side.session_id, session.id);
         assert_eq!(db.side_questions(&session.id).expect("side list").len(), 1);
         assert_eq!(db.messages(&session.id).expect("messages").len(), 0);
+    }
+
+    #[test]
+    fn stores_pi_session_path_and_leaf() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "t",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        assert_eq!(db.message_count(&session.id).expect("count"), 0);
+        assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
+        db.set_pi_session(&session.id, Some("C:/rt/s.jsonl"))
+            .expect("path");
+        db.set_pi_leaf(&session.id, Some("a0b1c2d3")).expect("leaf");
+        assert_eq!(
+            db.pi_session_path(&session.id).expect("path").as_deref(),
+            Some("C:/rt/s.jsonl")
+        );
+        assert_eq!(
+            db.pi_leaf_id(&session.id).expect("leaf").as_deref(),
+            Some("a0b1c2d3")
+        );
+        db.set_pi_leaf(&session.id, None).expect("clear");
+        assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
     }
 }
