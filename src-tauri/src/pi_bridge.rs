@@ -913,7 +913,8 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
         prepared.agent_dir.join("mcp.json"),
         serde_json::to_string_pretty(&mcp)?,
     )?;
-    // The key goes to models.json apiKey and to the provider env var.
+    // The key goes only to the child env: models.json holds the env-var name,
+    // never the secret itself.
     command.env("PI_LLM_API_KEY", &prepared.api_key);
     command.env("PI_HARNESS_EXECUTION_MODE", &ctx.execution_mode);
     if let Some(env) = &prepared.api_key_env {
@@ -2128,6 +2129,20 @@ mod tests {
             "Local",
             "qwen",
             "ollama",
+        );
+        let provider = &value["providers"]["local_m"];
+        assert_eq!(provider["apiKey"], "ollama");
+    }
+
+    #[test]
+    fn models_json_treats_an_empty_key_as_the_local_placeholder() {
+        let value = models_json(
+            "local_m",
+            "http://127.0.0.1:11434/v1",
+            "openai-completions",
+            "Local",
+            "qwen",
+            "",
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
