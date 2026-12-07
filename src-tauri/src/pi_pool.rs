@@ -652,6 +652,7 @@ impl PiRuntime {
 }
 
 /// `CREATE_NO_WINDOW`: a child of a GUI app must not flash a console window.
+#[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Creation flags of the tree-kill helper. `std::process::Command` offers no
