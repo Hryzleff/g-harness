@@ -2606,6 +2606,16 @@ impl PiBridge {
             )));
         }
         let plan = TurnPlan::from_context(&ctx);
+        // Read the attachments before any process work: a broken image has to
+        // fail the turn without spawning or touching a warm process. Images
+        // become rpc image blocks; the rest keep their metadata block.
+        let images = prompt_images(&ctx.attachments)?;
+        let text_attachments: Vec<Attachment> = ctx
+            .attachments
+            .iter()
+            .filter(|attachment| image_mime(&attachment.name).is_none())
+            .cloned()
+            .collect();
         let prepared = prepare_turn(&app, &db, &plan)?;
         let head_lines = prepared.head_lines;
         let tail_lines = prepared.tail_lines;
@@ -2637,8 +2647,8 @@ impl PiBridge {
         let payload = json!({
             "id": runtime.next_request_id("prompt"),
             "type": "prompt",
-            "message": prompt_with_attachments(&ctx.prompt, &ctx.attachments),
-            "images": []
+            "message": prompt_with_attachments(&ctx.prompt, &text_attachments),
+            "images": images
         });
         if let Err(err) = pool.write(&ctx.session_id, &payload) {
             // The prompt never reached the process: give the turn back so it is
@@ -2998,6 +3008,98 @@ async fn write_json_line(
     stdin.write_all(&line).await?;
     stdin.flush().await?;
     Ok(())
+}
+
+/// Upper bound for one attached image. Bytes travel inline as base64, so a
+/// larger file would blow up the rpc line (and the model context) long before
+/// the provider ever sees it.
+pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// One entry of the pi `prompt.images` payload: `{type,data,mimeType}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    /// Base64 of the file bytes.
+    pub data: String,
+    pub mime_type: String,
+}
+
+impl serde::Serialize for PromptImage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut block = serializer.serialize_struct("PromptImage", 3)?;
+        block.serialize_field("type", "image")?;
+        block.serialize_field("data", &self.data)?;
+        block.serialize_field("mimeType", &self.mime_type)?;
+        block.end()
+    }
+}
+
+/// MIME type of a supported image extension, case-insensitive. `None` means the
+/// attachment keeps the text path: the extension decides, never the front-end's
+/// `kind`, so a CSV renamed to `kind: "image"` is still not sent as an image.
+pub fn image_mime(name: &str) -> Option<&'static str> {
+    let extension = Path::new(name).extension()?.to_str()?;
+    match extension.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// Rejects an image over `max` bytes. Split from the file read so the limit is
+/// testable without writing a 10 MiB file.
+fn check_image_size(len: u64, max: u64) -> Result<(), AppError> {
+    if len > max {
+        return Err(AppError::Other(format!(
+            "attached image is {len} bytes, over the {max}-byte limit"
+        )));
+    }
+    Ok(())
+}
+
+/// Reads every supported image attachment into an rpc image block. A missing,
+/// unreadable or oversized image is an explicit error: a turn that silently
+/// dropped the image would answer about something the model never saw.
+pub fn prompt_images(attachments: &[Attachment]) -> Result<Vec<PromptImage>, AppError> {
+    use base64::Engine as _;
+
+    let mut images = Vec::new();
+    for attachment in attachments {
+        let Some(mime_type) = image_mime(&attachment.name) else {
+            continue;
+        };
+        let path = Path::new(&attachment.path);
+        let read_error = |error: &std::io::Error| {
+            AppError::Other(format!(
+                "attached image \"{}\" cannot be read at \"{}\": {error}",
+                attachment.name, attachment.path
+            ))
+        };
+        let metadata = std::fs::metadata(path).map_err(|error| read_error(&error))?;
+        let too_large = |len: u64| {
+            AppError::Other(format!(
+                "attached image \"{}\" is {len} bytes; the limit is {MAX_IMAGE_BYTES} bytes",
+                attachment.name
+            ))
+        };
+        check_image_size(metadata.len(), MAX_IMAGE_BYTES).map_err(|_| too_large(metadata.len()))?;
+        let bytes = std::fs::read(path).map_err(|error| read_error(&error))?;
+        // The limit was checked on the metadata, but the file can change between
+        // the two calls; the bytes actually sent are what the limit must cover.
+        check_image_size(bytes.len() as u64, MAX_IMAGE_BYTES)
+            .map_err(|_| too_large(bytes.len() as u64))?;
+        images.push(PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            mime_type: mime_type.to_string(),
+        });
+    }
+    Ok(images)
 }
 
 fn prompt_with_attachments(prompt: &str, attachments: &[Attachment]) -> String {
@@ -3363,6 +3465,73 @@ mod tests {
         let prompt = prompt_with_attachments("Summarize", &attachments);
         assert!(prompt.contains("Summarize"));
         assert!(prompt.contains("sales.csv"));
+    }
+
+    #[test]
+    fn only_supported_image_extensions_become_prompt_images() {
+        assert_eq!(image_mime("a.PNG"), Some("image/png"));
+        assert_eq!(image_mime("b.jpg"), Some("image/jpeg"));
+        assert_eq!(image_mime("c.JPEG"), Some("image/jpeg"));
+        assert_eq!(image_mime("d.webp"), Some("image/webp"));
+        assert_eq!(image_mime("e.gif"), Some("image/gif"));
+        assert_eq!(image_mime("f.csv"), None);
+        assert_eq!(image_mime("no-extension"), None);
+    }
+
+    #[test]
+    fn a_missing_image_file_is_an_error_not_an_empty_list() {
+        let attachment = Attachment {
+            name: "x.png".into(),
+            path: "C:/does/not/exist.png".into(),
+            size: 1,
+            kind: "image".into(),
+        };
+        assert!(prompt_images(&[attachment]).is_err());
+    }
+
+    #[test]
+    fn an_oversized_image_is_rejected_by_the_size_limit() {
+        // Faking a >10 MiB file on disk would make the test slow; the limit is
+        // asserted through the same unit `prompt_images` calls.
+        assert!(check_image_size(MAX_IMAGE_BYTES, MAX_IMAGE_BYTES).is_ok());
+        assert!(check_image_size(MAX_IMAGE_BYTES + 1, MAX_IMAGE_BYTES).is_err());
+    }
+
+    #[test]
+    fn an_image_file_becomes_a_base64_block() {
+        let dir = std::env::temp_dir().join(format!("gh-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("shot.PNG");
+        let bytes: &[u8] = b"\x89PNG\r\n\x1a\nnot-really-a-png";
+        std::fs::write(&path, bytes).expect("write");
+        let attachment = Attachment {
+            name: "shot.PNG".into(),
+            path: path.display().to_string(),
+            size: bytes.len() as u64,
+            kind: "image".into(),
+        };
+        let images = prompt_images(&[attachment]).expect("images");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&images[0].data)
+            .expect("base64");
+        assert_eq!(decoded, bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_image_attachments_are_not_prompt_images() {
+        let attachment = Attachment {
+            name: "sales.csv".into(),
+            path: "C:/tmp/sales.csv".into(),
+            size: 42,
+            kind: "csv".into(),
+        };
+        // The file does not exist, yet a non-image attachment is simply skipped:
+        // only images are read, broken or not.
+        assert_eq!(prompt_images(&[attachment]).expect("images").len(), 0);
     }
 
     #[test]

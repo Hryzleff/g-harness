@@ -24,6 +24,7 @@ panic = "abort"
 strip = true
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4.45", features = ["serde"] }
 csv = "1.4.0"
 regex = "1.13.2"
