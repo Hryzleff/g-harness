@@ -1,5 +1,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -137,13 +138,19 @@ pub fn bootstrap_plan(
 pub const DEFAULT_IDLE_SECS: u64 = 900;
 
 /// Idle window for the pool: [`DEFAULT_IDLE_SECS`] unless `PI_POOL_IDLE_SECS`
-/// parses as a `u64`. An unparsable override is ignored, never fatal.
+/// parses as a positive `u64`. An unparsable override is ignored, never fatal.
+/// `0` is treated as unset as well: "evict everything on the next sweep" is not
+/// a useful idle window, and an operator writing `0` almost certainly meant
+/// "use the default".
 pub fn idle_timeout() -> Duration {
-    let secs = std::env::var("PI_POOL_IDLE_SECS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_IDLE_SECS);
-    Duration::from_secs(secs)
+    let raw = std::env::var("PI_POOL_IDLE_SECS").ok();
+    Duration::from_secs(idle_secs(raw.as_deref()))
+}
+
+fn idle_secs(raw: Option<&str>) -> u64 {
+    raw.and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(DEFAULT_IDLE_SECS)
 }
 
 /// Why a process is started with no previous process to reuse.
@@ -236,12 +243,17 @@ impl PoolState {
 
 #[cfg(test)]
 impl PoolState {
-    /// Backdate `session_id`'s last use by `by`, for idle tests that must not
-    /// construct an `Instant` in the past themselves. If the platform cannot
-    /// represent that instant, the timestamp is left unchanged.
-    pub(crate) fn age(&mut self, session_id: &str, by: std::time::Duration) {
-        if let Some(entry) = self.entries.get_mut(session_id) {
-            entry.last_used = entry.last_used.checked_sub(by).unwrap_or(entry.last_used);
+    /// Backdate `session_id`'s last use to `now - by`, for idle tests that must
+    /// not build a past `Instant` with the panicking `-` operator themselves.
+    /// If the clock cannot represent that instant the entry keeps its current
+    /// timestamp, so the test's assertion on the victim list fails loudly
+    /// instead of the test panicking.
+    pub(crate) fn age(&mut self, session_id: &str, by: Duration, now: Instant) {
+        let Some(entry) = self.entries.get_mut(session_id) else {
+            return;
+        };
+        if let Some(aged) = now.checked_sub(by) {
+            entry.last_used = aged;
         }
     }
 }
@@ -255,14 +267,45 @@ pub enum DriftVerdict {
     Drifted(String),
 }
 
+/// Compare the pi-reported session file with the expected one the way the
+/// platform would, not byte by byte. `Path::components` already treats `/` and
+/// `\` as the same separator on Windows; on top of that, Windows paths are
+/// compared case-insensitively, because `pi` may echo a different case than
+/// `app_data_dir().join(...)` produced. Any real difference — or a missing
+/// actual path — still reports drift.
+fn same_session_path(expected: &Path, actual: &Path) -> bool {
+    let mut left = expected.components();
+    let mut right = actual.components();
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(left), Some(right)) if path_part_eq(left.as_os_str(), right.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn path_part_eq(left: &OsStr, right: &OsStr) -> bool {
+    left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn path_part_eq(left: &OsStr, right: &OsStr) -> bool {
+    left == right
+}
+
 pub fn drift_verdict(
     expected_session_file: &Path,
     actual_session_file: Option<&str>,
     stored_leaf: Option<&str>,
     seen_entry_ids: &[String],
 ) -> DriftVerdict {
-    let expected = expected_session_file.to_string_lossy();
-    if actual_session_file != Some(expected.as_ref()) {
+    let same = match actual_session_file {
+        Some(actual) => same_session_path(expected_session_file, Path::new(actual)),
+        None => false,
+    };
+    if !same {
         return DriftVerdict::Drifted(format!(
             "pi session file mismatch: expected {}, got {:?}",
             expected_session_file.display(),
@@ -506,10 +549,31 @@ mod tests {
         let now = Instant::now();
         state.touch("idle", ConfigRevision(1), now);
         state.touch("busy", ConfigRevision(1), now);
-        state.age("idle", Duration::from_secs(1000));
-        state.age("busy", Duration::from_secs(1000));
+        state.age("idle", Duration::from_secs(1000), now);
+        state.age("busy", Duration::from_secs(1000), now);
         let victims = state.expired(now, Duration::from_secs(900), &|id| id == "busy");
         assert_eq!(victims, vec!["idle".to_string()]);
+    }
+
+    #[test]
+    fn expired_sessions_come_out_sorted_for_deterministic_eviction() {
+        let mut state = PoolState::default();
+        let now = Instant::now();
+        for id in ["idle", "aaa", "busy"] {
+            state.touch(id, ConfigRevision(1), now);
+            state.age(id, Duration::from_secs(1000), now);
+        }
+        let victims = state.expired(now, Duration::from_secs(900), &|id| id == "busy");
+        assert_eq!(victims, vec!["aaa".to_string(), "idle".to_string()]);
+    }
+
+    #[test]
+    fn idle_override_falls_back_to_default_when_unset_zero_or_invalid() {
+        assert_eq!(idle_secs(None), DEFAULT_IDLE_SECS);
+        assert_eq!(idle_secs(Some(" 42 ")), 42);
+        assert_eq!(idle_secs(Some("0")), DEFAULT_IDLE_SECS);
+        assert_eq!(idle_secs(Some("-5")), DEFAULT_IDLE_SECS);
+        assert_eq!(idle_secs(Some("soon")), DEFAULT_IDLE_SECS);
     }
 
     #[test]
@@ -547,5 +611,37 @@ mod tests {
             drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), None, &[]),
             DriftVerdict::Consistent
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drift_compares_session_paths_like_windows_does() {
+        let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
+        let seen = vec!["a".to_string()];
+        // Same file, echoed by pi with backslashes and a different letter case.
+        assert_eq!(
+            drift_verdict(
+                expected,
+                Some("c:\\RT\\pi\\s1\\sessions\\x.jsonl"),
+                Some("a"),
+                &seen
+            ),
+            DriftVerdict::Consistent
+        );
+        // A different file in the same directory is still drift.
+        assert!(matches!(
+            drift_verdict(
+                expected,
+                Some("C:/rt/pi/s1/sessions/y.jsonl"),
+                Some("a"),
+                &seen
+            ),
+            DriftVerdict::Drifted(_)
+        ));
+        // A missing reported path stays fail-closed.
+        assert!(matches!(
+            drift_verdict(expected, None, Some("a"), &seen),
+            DriftVerdict::Drifted(_)
+        ));
     }
 }
