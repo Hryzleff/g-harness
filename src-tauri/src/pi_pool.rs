@@ -3,10 +3,13 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin};
+use tokio::sync::oneshot;
 
 use crate::error::AppError;
 
@@ -220,6 +223,16 @@ impl PoolState {
         );
     }
 
+    /// Refresh a *tracked* entry's last use, without creating one. Used by
+    /// [`PiPool::write`]: a concurrent `drop_session` may already have removed
+    /// the entry, and resurrecting it would leave the pool thinking a process
+    /// exists when its runtime is gone.
+    pub fn refresh(&mut self, session_id: &str, now: Instant) {
+        if let Some(entry) = self.entries.get_mut(session_id) {
+            entry.last_used = now;
+        }
+    }
+
     /// Drop any bookkeeping for `session_id` (evicted, exited, or closed).
     pub fn forget(&mut self, session_id: &str) {
         self.entries.remove(session_id);
@@ -337,18 +350,125 @@ pub struct RuntimeState {
     pub current_assistant: Option<String>,
 }
 
+/// How long a `get_state`/`get_entries`/`compact` style request may wait for its
+/// `response` before the turn fails with an explicit error.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Correlates outgoing commands with their `response` lines by `id`. The
+/// reader task owns the only stdout handle, so a request leaves a sender here
+/// and the reader resolves it when the matching line arrives; an unmatched
+/// response is dropped instead of failing the reader.
+#[derive(Default)]
+pub struct ResponseRouter {
+    pending: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
+}
+
+impl ResponseRouter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register interest in the response to `id` before the command is queued.
+    pub fn expect(&self, id: &str) -> oneshot::Receiver<serde_json::Value> {
+        let (sender, receiver) = oneshot::channel();
+        lock(&self.pending).insert(id.to_string(), sender);
+        receiver
+    }
+
+    /// Hand `value` to the waiter for `id`. Returns whether somebody was
+    /// waiting; a response to an unknown id is ignored, not a panic.
+    pub fn resolve(&self, id: &str, value: serde_json::Value) -> bool {
+        let Some(sender) = lock(&self.pending).remove(id) else {
+            return false;
+        };
+        sender.send(value).is_ok()
+    }
+
+    /// Drop every waiter, waking them with a closed channel. Called when the
+    /// process stops speaking so pending requests fail instead of timing out.
+    pub fn fail_all(&self) {
+        lock(&self.pending).clear();
+    }
+}
+
 /// One live `pi --mode rpc` process plus the channels the surrounding tasks talk
 /// to it over. The process outlives a single turn: it stays registered until it
 /// exits, the configuration changes, the chat is closed or it goes idle.
+///
+/// Teardown is process-safe: dropping the last handle asks the child to exit
+/// before the [`Child`] itself is dropped, and the spawn site sets
+/// `kill_on_drop(true)`, so an app quit, a test or a refactor cannot leave a
+/// `pi` process running behind the pool.
 pub struct PiRuntime {
     pub child: Mutex<Child>,
-    pub stdin: Mutex<ChildStdin>,
+    /// The pipe is locked across `.await` by the writer task, hence the async
+    /// mutex. Nothing else writes to it: every command goes through `pending`.
+    pub stdin: tokio::sync::Mutex<ChildStdin>,
     /// JSONL lines queued by [`PiPool::write`], drained front to back by the
     /// writer task. A plain `Vec` is enough: the queue is per process, and the
     /// writer is the only consumer.
     pub pending: Mutex<Vec<String>>,
+    pub responses: ResponseRouter,
     pub state: Arc<Mutex<RuntimeState>>,
     pub session_dir: PathBuf,
+    request_seq: AtomicU64,
+}
+
+impl PiRuntime {
+    pub fn new(
+        child: Child,
+        stdin: ChildStdin,
+        revision: ConfigRevision,
+        session_dir: PathBuf,
+    ) -> Self {
+        Self {
+            child: Mutex::new(child),
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending: Mutex::new(Vec::new()),
+            responses: ResponseRouter::new(),
+            state: Arc::new(Mutex::new(RuntimeState {
+                revision,
+                busy: false,
+                session_file: None,
+                current_assistant: None,
+            })),
+            session_dir,
+            request_seq: AtomicU64::new(0),
+        }
+    }
+
+    /// A process-unique request id (`prompt-1`, `stats-2`, …). Responses are
+    /// correlated on this id, so two tasks may have requests in flight.
+    pub fn next_request_id(&self, prefix: &str) -> String {
+        let seq = self.request_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("{prefix}-{seq}")
+    }
+
+    /// Register a waiter for `id`; queue the command yourself afterwards.
+    pub fn request_handle(&self, id: &str) -> oneshot::Receiver<serde_json::Value> {
+        self.responses.expect(id)
+    }
+
+    /// Queue one JSONL line for the writer task. Deliberately synchronous: it
+    /// only touches the in-memory queue, never the pipe.
+    pub fn enqueue(&self, payload: &serde_json::Value) -> Result<(), AppError> {
+        let mut line = serde_json::to_string(payload)?;
+        line.push('\n');
+        lock(&self.pending).push(line);
+        Ok(())
+    }
+}
+
+impl Drop for PiRuntime {
+    fn drop(&mut self) {
+        // Recover from a poisoned lock instead of skipping the kill: a panic in
+        // `try_wait` must not turn into an orphaned process on app teardown.
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = child.start_kill();
+    }
 }
 
 /// Lock a pool mutex, ignoring poisoning. A task that panicked while holding one
@@ -367,11 +487,87 @@ fn not_running(session_id: &str) -> AppError {
     ))
 }
 
+/// Drive the runtime's stdin from its queue. Spawned once per process, holds
+/// only a weak reference so it stops when the pool forgets the session.
+pub fn spawn_writer(runtime: &Arc<PiRuntime>) -> tokio::task::JoinHandle<()> {
+    let weak = Arc::downgrade(runtime);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let Some(runtime) = weak.upgrade() else {
+                break;
+            };
+            let lines: Vec<String> = {
+                let mut pending = lock(&runtime.pending);
+                if pending.is_empty() {
+                    continue;
+                }
+                std::mem::take(&mut *pending)
+            };
+            let mut stdin = runtime.stdin.lock().await;
+            for line in lines {
+                if stdin.write_all(line.as_bytes()).await.is_err() {
+                    return;
+                }
+                if stdin.flush().await.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+}
+
+/// Send one command and await the `response` with the same `id`. The payload
+/// may carry its own `id`; otherwise one is generated. A 10 s timeout turns a
+/// silent process into an explicit error instead of a hung turn.
+pub async fn request(
+    runtime: &Arc<PiRuntime>,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    let id = match payload.get("id").and_then(serde_json::Value::as_str) {
+        Some(id) => id.to_string(),
+        None => {
+            let id = runtime.next_request_id("req");
+            payload["id"] = serde_json::Value::String(id.clone());
+            id
+        }
+    };
+    let receiver = runtime.request_handle(&id);
+    runtime.enqueue(&payload)?;
+    match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(_)) => Err(AppError::Other(format!("pi stopped before answering {id}"))),
+        Err(_) => Err(AppError::Other(format!(
+            "pi did not answer {id} within {} s",
+            REQUEST_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// Evict idle processes for as long as the app runs. Started lazily on the
+/// first spawned runtime (a pool with no processes has nothing to reap), so
+/// `setup` does not have to own the sweep.
+pub fn ensure_reaper(pool: &Arc<PiPool>) {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let pool = pool.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                pool.reap_idle();
+            }
+        });
+    });
+}
+
 /// The live processes, one per chat, and the pool bookkeeping that decides when
 /// one is evicted. `deferStart` is implicit: nothing is spawned until a runtime
 /// is registered, so a chat that never sends a prompt costs no process.
 #[derive(Default)]
 pub struct PiPool {
+    /// Never acquire `state` while holding this guard: the lock order is
+    /// `state` -> `runtimes` -> per-runtime mutexes. `reap_idle` copies the
+    /// victims out and releases `state` before touching this map.
     runtimes: Mutex<HashMap<String, Arc<PiRuntime>>>,
     state: Mutex<PoolState>,
 }
@@ -381,19 +577,28 @@ impl PiPool {
         Self::default()
     }
 
-    /// Take ownership of the process for `session_id`. A runtime displaced by a
-    /// replaced one is killed first: one live process per chat, always.
-    pub fn register(&self, session_id: &str, runtime: PiRuntime) {
+    /// Take ownership of the process for `session_id` and hand back the shared
+    /// handle the writer/reader tasks use. A runtime displaced by a replaced one
+    /// is killed first: one live process per chat, always.
+    pub fn register(&self, session_id: &str, runtime: PiRuntime) -> Arc<PiRuntime> {
         let revision = lock(&runtime.state).revision;
-        let displaced = lock(&self.runtimes).insert(session_id.to_string(), Arc::new(runtime));
+        let runtime = Arc::new(runtime);
+        let displaced = lock(&self.runtimes).insert(session_id.to_string(), runtime.clone());
         if let Some(displaced) = displaced {
             let _ = lock(&displaced.child).start_kill();
         }
         lock(&self.state).touch(session_id, revision, Instant::now());
+        runtime
     }
 
     pub fn get(&self, session_id: &str) -> Option<Arc<PiRuntime>> {
         lock(&self.runtimes).get(session_id).cloned()
+    }
+
+    /// Decide the fate of the process slot for `session_id`: reuse the live
+    /// process, start one, or replace it (exited or config changed).
+    pub fn decide(&self, session_id: &str, revision: ConfigRevision, alive: bool) -> Reuse {
+        lock(&self.state).decide(session_id, revision, alive)
     }
 
     /// A tracked runtime whose process has not exited. A process that died on its
@@ -416,6 +621,34 @@ impl PiPool {
         busy
     }
 
+    /// Mark the chat's process as serving a turn for `assistant_message_id`.
+    pub fn mark_busy(&self, session_id: &str, assistant_message_id: &str) {
+        if let Some(runtime) = self.get(session_id) {
+            let mut state = lock(&runtime.state);
+            state.busy = true;
+            state.current_assistant = Some(assistant_message_id.to_string());
+        }
+    }
+
+    /// The turn is over: the process stays alive but is idle again. The idle
+    /// clock starts here, not at the prompt, so a long turn is not reaped the
+    /// moment it settles.
+    pub fn mark_settled(&self, session_id: &str) {
+        if let Some(runtime) = self.get(session_id) {
+            let mut state = lock(&runtime.state);
+            state.busy = false;
+            state.current_assistant = None;
+        }
+        lock(&self.state).refresh(session_id, Instant::now());
+    }
+
+    /// Remember the pi session file the live process reported.
+    pub fn set_session_file(&self, session_id: &str, path: Option<PathBuf>) {
+        if let Some(runtime) = self.get(session_id) {
+            lock(&runtime.state).session_file = path;
+        }
+    }
+
     /// Evict the chat's process now: remove the entry, ask the process to exit
     /// and drop the bookkeeping. Evicting a chat that has no process is a no-op,
     /// so callers may fire this on `delete_session` without checking first.
@@ -431,15 +664,21 @@ impl PiPool {
     /// middle of a turn.
     pub fn reap_idle(&self) {
         let now = Instant::now();
-        let victims = {
-            let state = lock(&self.state);
-            // Safe against self-deadlock: `is_busy` reads the runtime map and the
-            // per-runtime state, never `self.state` again.
-            state.expired(now, idle_timeout(), &|id| self.is_busy(id))
-        };
-        for session_id in victims {
-            self.drop_session(&session_id);
+        // Snapshot under `state` and release it before touching `runtimes` or
+        // any per-runtime lock; nothing here nests the two pool mutexes.
+        let expired = { lock(&self.state).expired(now, idle_timeout(), &|_| false) };
+        for session_id in expired {
+            self.drop_session_if_idle(&session_id);
         }
+    }
+
+    /// Evict an idle victim, re-checking `busy` immediately before the kill so
+    /// a turn that started between the snapshot and this call is not cut off.
+    fn drop_session_if_idle(&self, session_id: &str) {
+        if self.is_busy(session_id) {
+            return;
+        }
+        self.drop_session(session_id);
     }
 
     /// Queue one JSONL command for `session_id`.
@@ -457,13 +696,18 @@ impl PiPool {
         if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
             return Err(not_running(session_id));
         }
-        let mut line = serde_json::to_string(payload)?;
-        line.push('\n');
-        let revision = lock(&runtime.state).revision;
-        lock(&runtime.pending).push(line);
+        runtime.enqueue(payload)?;
         // A queued command is a use: refresh `last_used` so an actively driven
-        // chat is not reaped for idleness right after a long turn.
-        lock(&self.state).touch(session_id, revision, Instant::now());
+        // chat is not reaped for idleness right after a long turn. Re-read the
+        // registration first: a concurrent `drop_session` may have removed it,
+        // and `refresh` never recreates the entry, so this cannot resurrect
+        // bookkeeping without a process.
+        let still_registered = self
+            .get(session_id)
+            .is_some_and(|current| Arc::ptr_eq(&current, &runtime));
+        if still_registered {
+            lock(&self.state).refresh(session_id, Instant::now());
+        }
         Ok(())
     }
 
@@ -788,6 +1032,88 @@ mod tests {
             message,
             "pi is not running for session s1; start a prompt first"
         );
+    }
+
+    #[tokio::test]
+    async fn resolves_a_pending_response_by_id() {
+        let router = ResponseRouter::new();
+        let receiver = router.expect("a");
+        assert!(router.resolve("a", serde_json::json!({"ok": true})));
+        assert_eq!(
+            receiver.await.expect("response"),
+            serde_json::json!({"ok": true})
+        );
+        // A reply with no waiting request is dropped, not a panic.
+        assert!(!router.resolve("missing", serde_json::json!({"ok": false})));
+    }
+
+    #[cfg(windows)]
+    fn ping_runtime(revision: ConfigRevision) -> PiRuntime {
+        use std::process::Stdio;
+        let mut child = tokio::process::Command::new("cmd")
+            .arg("/C")
+            .arg("ping")
+            .arg("-n")
+            .arg("10")
+            .arg("127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn ping");
+        let stdin = child.stdin.take().expect("stdin");
+        PiRuntime::new(
+            child,
+            stdin,
+            revision,
+            PathBuf::from("C:/rt/pi/s1/sessions"),
+        )
+    }
+
+    /// Poll `try_wait` so a `start_kill` that is still in flight on Windows is
+    /// not mistaken for a live process.
+    #[cfg(windows)]
+    async fn wait_for_exit(runtime: &Arc<PiRuntime>) -> bool {
+        for _ in 0..200 {
+            if matches!(lock(&runtime.child).try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_registered_child_accepts_writes_and_is_killed_on_replace_and_drop() {
+        let pool = PiPool::new();
+        pool.register("s1", ping_runtime(ConfigRevision(1)));
+        assert!(pool.is_alive("s1"), "the long-lived child must be alive");
+
+        pool.write("s1", &serde_json::json!({"type": "abort"}))
+            .expect("write queues on a live child");
+        let first = pool.get("s1").expect("runtime");
+        {
+            let pending = lock(&first.pending);
+            assert_eq!(pending.len(), 1, "exactly one line is queued");
+            assert!(pending[0].ends_with('\n'), "JSONL ends with a newline");
+        }
+
+        // Replacing the runtime kills the process it displaced.
+        pool.register("s1", ping_runtime(ConfigRevision(1)));
+        assert!(
+            wait_for_exit(&first).await,
+            "the displaced child must stop, not leak"
+        );
+        assert!(
+            pool.is_alive("s1"),
+            "the replacement keeps the session alive"
+        );
+
+        pool.drop_session("s1");
+        assert!(pool.get("s1").is_none(), "drop removes the registration");
+        assert!(!pool.is_alive("s1"), "drop kills the child");
     }
 
     #[cfg(windows)]

@@ -10,6 +10,7 @@ use crate::masking;
 use crate::mcp_registry;
 use crate::models::*;
 use crate::pi_bridge::{self, GenerationContext};
+use crate::pi_pool;
 use crate::slash;
 use crate::AppState;
 
@@ -133,16 +134,32 @@ pub fn get_context_preview(
     build_context_preview(&state.db, &input)
 }
 
-/// Manual `/compact`: forwards pi's native command to the active run.
+/// How this chat's pi session has to be (re)opened. A chat with history but no
+/// reachable session file cannot be resumed and must not be silently restarted.
+fn bootstrap_for_session(
+    state: &AppState,
+    session_id: &str,
+) -> Result<pi_pool::Bootstrap, AppError> {
+    pi_pool::bootstrap_plan(
+        &state.runtime_dir,
+        session_id,
+        state.db.pi_session_path(session_id)?.as_deref(),
+        state.db.message_count(session_id)?,
+    )
+}
+
+/// Manual `/compact`: forwards pi's native command to the pooled process,
+/// waking it first when the chat has no live process.
 #[tauri::command]
 pub async fn compact_session_context(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
-    state.bridge.compact(&session_id).await?;
-    let _ = state
-        .db
-        .log_audit(Some(&session_id), None, "context_compaction_requested", "");
+    let db = state.db.clone();
+    bootstrap_for_session(&state, &session_id)?;
+    state.bridge.compact(&session_id, &db, &app).await?;
+    let _ = db.log_audit(Some(&session_id), None, "context_compaction_requested", "");
     Ok(())
 }
 
@@ -220,7 +237,8 @@ pub fn toggle_pin(
 
 #[tauri::command]
 pub fn delete_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    state.bridge.cancel(&session_id);
+    state.bridge.clear(&session_id);
+    state.pool.drop_session(&session_id);
     state.db.delete_session(&session_id)
 }
 
@@ -236,6 +254,12 @@ pub fn set_session_model(
         return Err(AppError::Other(
             "Selected model is not part of this connection".into(),
         ));
+    }
+    let current = state.db.get_session(&session_id)?;
+    // The model is baked into the spawn-time configuration; a changed one is a
+    // new revision, so the warm process can no longer serve this chat.
+    if current.connection_id != connection_id || current.model_id != model_id {
+        state.pool.drop_session(&session_id);
     }
     state
         .db
@@ -712,7 +736,7 @@ pub async fn run_side_question(
 }
 
 #[tauri::command]
-pub fn send_prompt(
+pub async fn send_prompt(
     app: AppHandle,
     state: State<'_, AppState>,
     input: SendPromptInput,
@@ -736,6 +760,9 @@ pub fn send_prompt(
     }
     // Fail before saving messages or spawning pi when the runtime is not ready.
     pi_bridge::validate_ready(&db, &session.connection_id, &session.model_id)?;
+    // A legacy chat whose pi session file is gone cannot be resumed; refuse
+    // before anything is written.
+    bootstrap_for_session(&state, &session.id)?;
     let builtin_policy = builtin::policy(&db)?;
 
     let project = match session.project_id.as_deref() {
@@ -787,7 +814,7 @@ pub fn send_prompt(
     }
     let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
 
-    state.bridge.cancel(&session.id);
+    state.bridge.cancel(&state.pool, &session.id).await;
 
     let user_message =
         db.insert_message(&session.id, "user", &text, None, &input.attachments, "done")?;
@@ -878,24 +905,37 @@ pub fn send_prompt(
     }
 
     let cancel = state.bridge.register(&session.id);
-    pi_bridge::spawn_generation(GenerationContext {
-        app,
-        session_id: session.id.clone(),
-        assistant_message_id: assistant.id.clone(),
-        connection_id: session.connection_id.clone(),
-        model_id: session.model_id.clone(),
-        thinking_level: session.thinking_level.clone(),
-        execution_mode: session.execution_mode.clone(),
-        prompt: generated_prompt,
-        attachments: input.attachments,
-        servers,
-        cancel,
-        system_addendum,
-        working_dir,
-        project_folders,
-        goal: session.goal.clone(),
-        builtin: builtin_policy,
-    });
+    let outcome = state
+        .bridge
+        .send(
+            GenerationContext {
+                app,
+                session_id: session.id.clone(),
+                assistant_message_id: assistant.id.clone(),
+                connection_id: session.connection_id.clone(),
+                model_id: session.model_id.clone(),
+                thinking_level: session.thinking_level.clone(),
+                execution_mode: session.execution_mode.clone(),
+                prompt: generated_prompt,
+                attachments: input.attachments,
+                servers,
+                cancel,
+                system_addendum,
+                working_dir,
+                project_folders,
+                project_id: project_id.clone(),
+                goal: session.goal.clone(),
+                builtin: builtin_policy,
+            },
+            db.clone(),
+        )
+        .await;
+    if let Err(err) = outcome {
+        // The command rejects so the UI shows the reason; the placeholder row
+        // must not stay "streaming" in the database.
+        let _ = db.update_message(&assistant.id, &err.to_string(), None, "error");
+        return Err(err);
+    }
 
     Ok(SendPromptResult {
         user_message,
@@ -906,8 +946,11 @@ pub fn send_prompt(
 }
 
 #[tauri::command]
-pub fn cancel_generation(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    state.bridge.cancel(&session_id);
+pub async fn cancel_generation(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), AppError> {
+    state.bridge.cancel(&state.pool, &session_id).await;
     Ok(())
 }
 
@@ -925,8 +968,7 @@ pub async fn respond_tool_approval(
     }
     state
         .bridge
-        .respond_confirmation(&session_id, &approval_id, approved)
-        .await
+        .respond_confirmation(&state.pool, &session_id, &approval_id, approved)
 }
 
 fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
@@ -1339,6 +1381,67 @@ fn derive_title(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::{Db, NewSession};
+    use crate::pi_bridge::PiBridge;
+    use std::sync::Arc;
+
+    fn test_state(db: Db) -> AppState {
+        AppState {
+            db: Arc::new(db),
+            bridge: Arc::new(PiBridge::default()),
+            pool: Arc::new(pi_pool::PiPool::new()),
+            config_dir: std::path::PathBuf::from("C:/rt"),
+            runtime_dir: std::path::PathBuf::from("C:/rt"),
+        }
+    }
+
+    fn local_session(db: &Db) -> Session {
+        let connection = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Local".into(),
+                provider: "ollama".into(),
+                protocol: "openai-completions".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_key: None,
+                models: vec!["test-model".into()],
+                default_model_id: Some("test-model".into()),
+                context_window: Some(1_000_000),
+            })
+            .expect("connection");
+        db.insert_session(&NewSession {
+            title: "Compact",
+            connection_id: &connection.id,
+            model_id: "test-model",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id: None,
+        })
+        .expect("session")
+    }
+
+    #[test]
+    fn compact_without_a_session_requires_an_existing_context() {
+        let db = Db::open_in_memory().expect("db");
+        let session = local_session(&db);
+        assert_eq!(db.message_count(&session.id).expect("count"), 0);
+        let state = test_state(db);
+        let plan = bootstrap_for_session(&state, &session.id).expect("bootstrap");
+        assert!(matches!(plan, pi_pool::Bootstrap::Create { .. }));
+    }
+
+    #[test]
+    fn compact_is_refused_for_a_legacy_session_without_history_file() {
+        let db = Db::open_in_memory().expect("db");
+        let session = local_session(&db);
+        db.insert_message(&session.id, "user", "hello", None, &[], "done")
+            .expect("message");
+        assert_eq!(db.message_count(&session.id).expect("count"), 1);
+        assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
+        let state = test_state(db);
+        let error = bootstrap_for_session(&state, &session.id).expect_err("legacy");
+        assert!(error.to_string().contains("создайте новый чат"), "{error}");
+    }
 
     #[test]
     fn context_stats_fall_back_to_a_prompt_estimate() {

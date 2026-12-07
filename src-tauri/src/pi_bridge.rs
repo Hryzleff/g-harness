@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,26 +8,54 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::{ChildStdout, Command};
 
 use crate::builtin::{self, BuiltinPolicy};
+use crate::customizations;
 use crate::db::{now_iso, Db};
 use crate::error::AppError;
 use crate::masking;
 use crate::mcp_registry;
 use crate::models::*;
+use crate::pi_pool::{
+    self, bootstrap_plan, config_revision, drift_verdict, request, session_dir, Bootstrap,
+    ConfigRevision, DriftVerdict, PiPool, PiRuntime, Reuse, RevisionInputs,
+};
 use crate::runtime_guard;
 use crate::security;
 use crate::slash;
 use crate::AppState;
 
+/// The per-turn state the long-lived reader task needs in order to attribute
+/// events: which assistant message is streaming, how to cancel it, and the
+/// tool/usage settings frozen when the turn started.
+#[derive(Clone)]
+struct TurnContext {
+    assistant_message_id: String,
+    /// The process this turn runs on; a replaced process must not close it.
+    owner: std::sync::Weak<PiRuntime>,
+    cancel: Arc<AtomicBool>,
+    context_window: Option<u64>,
+    head_lines: usize,
+    tail_lines: usize,
+    servers: Vec<McpServer>,
+}
+
+impl TurnContext {
+    fn belongs_to(&self, runtime: &Arc<PiRuntime>) -> bool {
+        std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(runtime))
+    }
+}
+
 #[derive(Default)]
 pub struct PiBridge {
-    children: Mutex<HashMap<String, Child>>,
-    stdin: Mutex<HashMap<String, tokio::process::ChildStdin>>,
+    /// Generation flag per session; the reader uses it to tell "stopped by the
+    /// user" from "finished on its own" and to avoid clearing a newer turn.
     cancellation: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Approval id -> session id for tool confirmations still waiting for the UI.
     approvals: Mutex<HashMap<String, String>>,
+    /// Session id -> the turn currently streaming on its pooled process.
+    turns: Mutex<HashMap<String, Arc<TurnContext>>>,
 }
 
 impl PiBridge {
@@ -40,30 +68,27 @@ impl PiBridge {
         flag
     }
 
-    pub fn store_child(&self, session_id: &str, child: Child) {
-        if let Some(mut old) = self
-            .children
+    fn begin_turn(&self, session_id: &str, turn: Arc<TurnContext>) {
+        self.turns
             .lock()
             .unwrap()
-            .insert(session_id.to_string(), child)
-        {
-            let _ = old.start_kill();
+            .insert(session_id.to_string(), turn);
+    }
+
+    fn current_turn(&self, session_id: &str) -> Option<Arc<TurnContext>> {
+        self.turns.lock().unwrap().get(session_id).cloned()
+    }
+
+    /// Consumes the turn only when it is still the one that just settled.
+    fn finish_turn(&self, session_id: &str, assistant_message_id: &str) -> bool {
+        let mut turns = self.turns.lock().unwrap();
+        match turns.get(session_id) {
+            Some(turn) if turn.assistant_message_id == assistant_message_id => {
+                turns.remove(session_id);
+                true
+            }
+            _ => false,
         }
-    }
-
-    pub fn take_child(&self, session_id: &str) -> Option<Child> {
-        self.children.lock().unwrap().remove(session_id)
-    }
-
-    pub fn store_stdin(&self, session_id: &str, stdin: tokio::process::ChildStdin) {
-        self.stdin
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string(), stdin);
-    }
-
-    pub fn take_stdin(&self, session_id: &str) -> Option<tokio::process::ChildStdin> {
-        self.stdin.lock().unwrap().remove(session_id)
     }
 
     pub fn register_approval(&self, session_id: &str, approval_id: &str) {
@@ -92,56 +117,45 @@ impl PiBridge {
         }
     }
 
-    pub async fn respond_confirmation(
+    /// Ask the live process to abort the current turn. The process is not
+    /// killed: it answers with `agent_settled { aborted: true }` and stays warm.
+    /// `abort` is acknowledged only once pi is idle again, so awaiting it hands
+    /// the process over cleanly to a follow-up prompt. A session with no
+    /// process is already stopped, so that case is a no-op.
+    pub async fn cancel(&self, pool: &PiPool, session_id: &str) {
+        if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        let Some(runtime) = pool.get(session_id) else {
+            return;
+        };
+        // Best effort: a process that died instead of acknowledging the abort is
+        // already stopped, and the reader task reports that as the turn's end.
+        if let Err(err) = request(&runtime, json!({ "type": "abort" })).await {
+            eprintln!("[g-harness] abort was not acknowledged by pi: {err}");
+        }
+    }
+
+    pub fn respond_confirmation(
         &self,
+        pool: &PiPool,
         session_id: &str,
         approval_id: &str,
         confirmed: bool,
     ) -> Result<(), AppError> {
-        let mut stdin = self
-            .take_stdin(session_id)
-            .ok_or_else(|| AppError::Other("Tool approval has no active pi stdin".into()))?;
-        let payload = json!({
-            "type": "extension_ui_response",
-            "id": approval_id,
-            "confirmed": confirmed
-        });
-        let result = write_json_line(&mut stdin, &payload).await;
-        self.store_stdin(session_id, stdin);
-        result
-    }
-
-    pub fn cancel(&self, session_id: &str) {
-        if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
-            flag.store(true, Ordering::SeqCst);
-        }
-        // RPC stops gracefully via abort; SIGKILL would cut off the final events.
-        if let Some(mut stdin) = self.take_stdin(session_id) {
-            tauri::async_runtime::spawn(async move {
-                let _ = stdin.write_all(b"{\"type\":\"abort\"}\n").await;
-                let _ = stdin.flush().await;
-            });
-        } else if let Some(mut child) = self.take_child(session_id) {
-            let _ = child.start_kill();
-        }
-    }
-
-    /// Sends pi's native `compact` command into an active run.
-    pub async fn compact(&self, session_id: &str) -> Result<(), AppError> {
-        let mut stdin = self.take_stdin(session_id).ok_or_else(|| {
-            AppError::Other(
-                "No active pi context to compact. pi runs are stateless between turns.".into(),
-            )
-        })?;
-        let result = write_json_line(&mut stdin, &json!({ "type": "compact" })).await;
-        self.store_stdin(session_id, stdin);
-        result
+        pool.write(
+            session_id,
+            &json!({
+                "type": "extension_ui_response",
+                "id": approval_id,
+                "confirmed": confirmed
+            }),
+        )
     }
 
     pub fn clear(&self, session_id: &str) {
-        self.children.lock().unwrap().remove(session_id);
-        self.stdin.lock().unwrap().remove(session_id);
         self.cancellation.lock().unwrap().remove(session_id);
+        self.turns.lock().unwrap().remove(session_id);
         self.clear_approvals(session_id);
     }
 
@@ -159,8 +173,7 @@ impl PiBridge {
             }
         };
         if is_current {
-            self.children.lock().unwrap().remove(session_id);
-            self.stdin.lock().unwrap().remove(session_id);
+            self.turns.lock().unwrap().remove(session_id);
             self.clear_approvals(session_id);
         }
     }
@@ -183,6 +196,8 @@ pub struct GenerationContext {
     pub system_addendum: String,
     pub working_dir: Option<std::path::PathBuf>,
     pub project_folders: Vec<String>,
+    /// The project whose skills feed the config revision, if any.
+    pub project_id: Option<String>,
     /// `/goal` is injected into the top layer of the system prompt.
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
@@ -376,49 +391,230 @@ fn emit(app: &AppHandle, session_id: &str, event: PiEvent) {
     );
 }
 
-pub fn spawn_generation(ctx: GenerationContext) {
-    let app = ctx.app.clone();
-    let session_id = ctx.session_id.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let db = state.db.clone();
-        let bridge = state.bridge.clone();
+/// Everything needed to (re)spawn a process for a chat: the session row plus the
+/// composer state the turn carries. Two callers fill it in — `send` from the
+/// generation context, `compact` straight from SQLite.
+pub struct TurnPlan {
+    pub session_id: String,
+    pub connection_id: String,
+    pub model_id: String,
+    pub thinking_level: String,
+    pub execution_mode: String,
+    pub project_id: Option<String>,
+    pub servers: Vec<McpServer>,
+    pub system_addendum: String,
+    pub working_dir: Option<PathBuf>,
+    pub project_folders: Vec<String>,
+    pub goal: Option<String>,
+    pub builtin: BuiltinPolicy,
+}
 
-        let outcome = run_pi(ctx.clone(), db.clone()).await;
-
-        match outcome {
-            Ok(stopped) => {
-                emit(
-                    &app,
-                    &session_id,
-                    PiEvent::Done {
-                        message_id: ctx.assistant_message_id.clone(),
-                        stopped,
-                    },
-                );
-            }
-            Err(err) => {
-                emit(
-                    &app,
-                    &session_id,
-                    PiEvent::Error {
-                        message: err.to_string(),
-                    },
-                );
-                let _ =
-                    db.update_message(&ctx.assistant_message_id, &err.to_string(), None, "error");
-                emit(
-                    &app,
-                    &session_id,
-                    PiEvent::Done {
-                        message_id: ctx.assistant_message_id.clone(),
-                        stopped: true,
-                    },
-                );
-            }
+impl TurnPlan {
+    fn from_context(ctx: &GenerationContext) -> Self {
+        Self {
+            session_id: ctx.session_id.clone(),
+            connection_id: ctx.connection_id.clone(),
+            model_id: ctx.model_id.clone(),
+            thinking_level: ctx.thinking_level.clone(),
+            execution_mode: ctx.execution_mode.clone(),
+            project_id: ctx.project_id.clone(),
+            servers: ctx.servers.clone(),
+            system_addendum: ctx.system_addendum.clone(),
+            working_dir: ctx.working_dir.clone(),
+            project_folders: ctx.project_folders.clone(),
+            goal: ctx.goal.clone(),
+            builtin: ctx.builtin.clone(),
         }
-        bridge.clear_if(&session_id, &ctx.cancel);
+    }
+}
+
+/// Rebuild the spawn plan of an existing chat from SQLite, so `/compact` can
+/// wake a cold process without a composer turn behind it.
+fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
+    let session = db.get_session(session_id)?;
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let (system_addendum, working_dir) = match &project {
+        Some(project) => {
+            let snapshot = customizations::build(db, &project.id)?;
+            (snapshot.system_prompt, snapshot.working_dir)
+        }
+        None => (String::new(), None),
+    };
+    let mut mcp_ids = session.mcp_ids.clone();
+    if mcp_ids.is_empty() {
+        if let Some(project) = &project {
+            mcp_ids = project.mcp_ids.clone();
+        }
+    }
+    Ok(TurnPlan {
+        session_id: session.id.clone(),
+        connection_id: session.connection_id.clone(),
+        model_id: session.model_id.clone(),
+        thinking_level: session.thinking_level.clone(),
+        execution_mode: session.execution_mode.clone(),
+        project_id: session.project_id.clone(),
+        servers: mcp_registry::active_servers(db, &mcp_ids)?,
+        system_addendum,
+        working_dir,
+        project_folders: project.map(|project| project.folders).unwrap_or_default(),
+        goal: session.goal.clone(),
+        builtin: builtin::policy(db)?,
+    })
+}
+
+/// Active skills are part of the process configuration: their names, sizes, and
+/// order change the system prompt, so they change the revision. `Skill` carries
+/// no path before the S5 slice, hence id/description/instructions sizes.
+fn skills_fingerprint(db: &Db, project_id: Option<&str>) -> Result<String, AppError> {
+    let project = match project_id {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let mut items: Vec<String> = crate::skills::discover(project.as_ref())
+        .into_iter()
+        .filter(|skill| skill.enabled)
+        .map(|skill| {
+            format!(
+                "{}|{}|{}|{}",
+                skill.id,
+                skill.name,
+                skill.token_estimate,
+                skill.instructions.len()
+            )
+        })
+        .collect();
+    items.sort();
+    Ok(items.join("\n"))
+}
+
+/// Spawn-time material: the agent directory files, the MCP config, the revision
+/// fingerprint and the way this chat's pi session has to be bootstrapped.
+struct PreparedTurn {
+    model: ModelConnection,
+    prepared: PreparedAgent,
+    system_text: String,
+    revision: ConfigRevision,
+    bootstrap: Bootstrap,
+    head_lines: usize,
+    tail_lines: usize,
+    /// Spawn flags kept next to the prepared files they belong to.
+    thinking_level: String,
+    execution_mode: String,
+    working_dir: Option<PathBuf>,
+    builtin: BuiltinPolicy,
+}
+
+impl PreparedTurn {
+    fn session_dir(&self, runtime_dir: &Path, session_id: &str) -> PathBuf {
+        match &self.bootstrap {
+            Bootstrap::Create { session_dir, .. } => session_dir.clone(),
+            Bootstrap::Attach { path } => path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| session_dir(runtime_dir, session_id)),
+        }
+    }
+}
+
+/// Everything `run_pi` used to do before the process produced its first token:
+/// validate, write the per-session agent files, fingerprint the configuration
+/// and decide how to bootstrap the pi session.
+fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTurn, AppError> {
+    validate_ready(db, &plan.connection_id, &plan.model_id)?;
+    let model = db
+        .model_connection_with_key(&plan.connection_id)
+        .map_err(|_| AppError::Other("Model connection not found".into()))?;
+    let head_lines = db
+        .get_setting("truncate_head_lines")?
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(80);
+    let tail_lines = db
+        .get_setting("truncate_tail_lines")?
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(120);
+    let system_text = build_system_text(
+        &plan.servers,
+        &plan.system_addendum,
+        plan.goal.as_deref(),
+        &plan.builtin,
+        &plan.execution_mode,
+    );
+    let prepared = prepare_agent(
+        app,
+        &plan.session_id,
+        &model,
+        &plan.model_id,
+        plan.working_dir.as_deref(),
+        &plan.project_folders,
+        &system_text,
+    )?;
+    let state = app.state::<AppState>();
+    let db_path = state.config_dir.join("g-harness.db");
+    let reserve_tokens = compaction_reserve_tokens(
+        &prepared.agent_dir,
+        &prepared.work_dir,
+        &prepared.provider,
+        &prepared.pi_model_id,
+    );
+    let (system_tokens, skills_tokens, tools_tokens) =
+        estimate_prompt_components(&system_text, &plan.system_addendum);
+    db.update_usage_context(
+        &plan.session_id,
+        model.context_window,
+        reserve_tokens,
+        system_tokens,
+        skills_tokens,
+        tools_tokens,
+    )?;
+    let permission_extension = prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
+    std::fs::write(&permission_extension, PERMISSION_EXTENSION)?;
+    let mcp = mcp_registry::build_pi_mcp_config(
+        &plan.servers,
+        &db_path,
+        plan.builtin.enabled(builtin::SEARCH_SESSIONS),
+    )?;
+    std::fs::write(
+        prepared.agent_dir.join("mcp.json"),
+        serde_json::to_string_pretty(&mcp)?,
+    )?;
+
+    let builtin_ids = plan.builtin.ids();
+    let mcp_json = serde_json::to_string(&mcp)?;
+    let skills = skills_fingerprint(db, plan.project_id.as_deref())?;
+    let revision = config_revision(&RevisionInputs {
+        model_id: &plan.model_id,
+        thinking_level: &plan.thinking_level,
+        execution_mode: &plan.execution_mode,
+        goal: plan.goal.as_deref(),
+        builtin_ids: &builtin_ids,
+        project_folders: &plan.project_folders,
+        mcp_json: &mcp_json,
+        rules_text: &plan.system_addendum,
+        skills_fingerprint: &skills,
     });
+    let bootstrap = bootstrap_plan(
+        &state.runtime_dir,
+        &plan.session_id,
+        db.pi_session_path(&plan.session_id)?.as_deref(),
+        db.message_count(&plan.session_id)?,
+    )?;
+
+    Ok(PreparedTurn {
+        model,
+        prepared,
+        system_text,
+        revision,
+        bootstrap,
+        head_lines,
+        tail_lines,
+        thinking_level: plan.thinking_level.clone(),
+        execution_mode: plan.execution_mode.clone(),
+        working_dir: plan.working_dir.clone(),
+        builtin: plan.builtin.clone(),
+    })
 }
 
 const SYSTEM_CONTRACT: &str = include_str!("../system.md");
@@ -801,73 +997,59 @@ fn prepare_agent(
     })
 }
 
-async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
-    validate_ready(&db, &ctx.connection_id, &ctx.model_id)?;
-    let model = db
-        .model_connection_with_key(&ctx.connection_id)
-        .map_err(|_| AppError::Other("Model connection not found".into()))?;
-    let head_lines = db
-        .get_setting("truncate_head_lines")?
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(80);
-    let tail_lines = db
-        .get_setting("truncate_tail_lines")?
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(120);
-    let system_text = build_system_text(
-        &ctx.servers,
-        &ctx.system_addendum,
-        ctx.goal.as_deref(),
-        &ctx.builtin,
-        &ctx.execution_mode,
-    );
+/// The live process for `session_id`, spawned or reused. Reuse needs the same
+/// revision and a running child; anything else drops the old process and
+/// bootstraps a fresh one. On a cold start the pi session file and leaf cursor
+/// are verified before the turn may begin.
+async fn ensure_runtime(
+    app: &AppHandle,
+    db: &Db,
+    session_id: &str,
+    plan: PreparedTurn,
+) -> Result<Arc<PiRuntime>, AppError> {
+    let state = app.state::<AppState>();
+    let pool = state.pool.clone();
+    let bridge = state.bridge.clone();
 
-    let prepared = prepare_agent(
-        &ctx.app,
-        &ctx.session_id,
-        &model,
-        &ctx.model_id,
-        ctx.working_dir.as_deref(),
-        &ctx.project_folders,
-        &system_text,
-    )?;
-    let bridge = ctx.app.state::<AppState>().bridge.clone();
-    let db_path = ctx.app.state::<AppState>().config_dir.join("g-harness.db");
-    let reserve_tokens = compaction_reserve_tokens(
-        &prepared.agent_dir,
-        &prepared.work_dir,
-        &prepared.provider,
-        &prepared.pi_model_id,
-    );
-    let (system_tokens, skills_tokens, tools_tokens) =
-        estimate_prompt_components(&system_text, &ctx.system_addendum);
-    db.update_usage_context(
-        &ctx.session_id,
-        model.context_window,
-        reserve_tokens,
-        system_tokens,
-        skills_tokens,
-        tools_tokens,
-    )?;
-    let permission_extension = prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
-    std::fs::write(&permission_extension, PERMISSION_EXTENSION)?;
+    let alive = pool.is_alive(session_id);
+    match pool.decide(session_id, plan.revision, alive) {
+        Reuse::Reuse => match pool.get(session_id) {
+            Some(runtime) => return Ok(runtime),
+            // `is_alive` was true, so the entry vanished underneath us.
+            None => pool.drop_session(session_id),
+        },
+        _ => pool.drop_session(session_id),
+    }
+    pi_pool::ensure_reaper(&pool);
 
     let binary = binary_path().ok_or_else(|| AppError::Other("pi binary not found".into()))?;
     let mut command = pi_command(&binary);
+    let permission_extension = plan.prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
 
     if let Ok(extra) = std::env::var("PI_RPC_ARGS") {
         command.args(extra.split_whitespace());
     } else {
+        command.arg("--mode").arg("rpc");
+        match &plan.bootstrap {
+            Bootstrap::Create {
+                session_id,
+                session_dir,
+            } => {
+                std::fs::create_dir_all(session_dir)?;
+                command.arg("--session-id").arg(session_id);
+                command.arg("--session-dir").arg(session_dir);
+            }
+            Bootstrap::Attach { path } => {
+                command.arg("--session").arg(path);
+            }
+        }
         // Only RPC + MCP: --no-builtin-tools and --no-extensions remove bash/edit/write
         // and third-party extensions. --no-context-files keeps AGENTS.md/CLAUDE.md out.
         command
-            .arg("--mode")
-            .arg("rpc")
-            .arg("--no-session")
             .arg("--no-builtin-tools")
             .arg("--thinking")
-            .arg(&ctx.thinking_level);
-        if ctx.working_dir.as_ref().is_some_and(|path| path.is_dir()) && ctx.builtin.any_files() {
+            .arg(&plan.thinking_level);
+        if plan.working_dir.as_ref().is_some_and(|path| path.is_dir()) && plan.builtin.any_files() {
             // Read-only tool set: no write, edit, or bash.
             command.arg("--tools").arg("read,grep,find,ls");
         }
@@ -877,7 +1059,7 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
             .arg(&permission_extension)
             .arg("--no-skills")
             .arg("--no-prompt-templates");
-        if let Some(prompts_dir) = &prepared.prompts_dir {
+        if let Some(prompts_dir) = &plan.prepared.prompts_dir {
             // --no-prompt-templates disables defaults, then --prompt-template enables only ours.
             command.arg("--prompt-template").arg(prompts_dir);
         }
@@ -885,44 +1067,34 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
             .arg("--no-context-files")
             .arg("--no-approve")
             .arg("--agent-dir")
-            .arg(&prepared.agent_dir)
+            .arg(&plan.prepared.agent_dir)
             .arg("--provider")
-            .arg(&prepared.provider)
+            .arg(&plan.prepared.provider)
             .arg("--model")
-            .arg(&prepared.pi_model_id)
+            .arg(&plan.prepared.pi_model_id)
             .arg("--system-prompt")
-            .arg(&system_text);
+            .arg(&plan.system_text);
     }
 
     command
-        .current_dir(&prepared.work_dir)
-        .env("PI_MODEL_ID", &prepared.pi_model_id)
-        .env("PI_MODEL_ENDPOINT", &model.base_url)
-        .env("PI_MODEL_API", prepared.api)
+        .current_dir(&plan.prepared.work_dir)
+        .env("PI_MODEL_ID", &plan.prepared.pi_model_id)
+        .env("PI_MODEL_ENDPOINT", &plan.model.base_url)
+        .env("PI_MODEL_API", plan.prepared.api)
+        .env("PI_LLM_API_KEY", &plan.prepared.api_key)
+        .env("PI_HARNESS_EXECUTION_MODE", &plan.execution_mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    let mcp = mcp_registry::build_pi_mcp_config(
-        &ctx.servers,
-        &db_path,
-        ctx.builtin.enabled(builtin::SEARCH_SESSIONS),
-    )?;
-    std::fs::write(
-        prepared.agent_dir.join("mcp.json"),
-        serde_json::to_string_pretty(&mcp)?,
-    )?;
     // The key goes only to the child env: models.json holds the env-var name,
     // never the secret itself.
-    command.env("PI_LLM_API_KEY", &prepared.api_key);
-    command.env("PI_HARNESS_EXECUTION_MODE", &ctx.execution_mode);
-    if let Some(env) = &prepared.api_key_env {
-        command.env(env, &prepared.api_key);
+    if let Some(env) = &plan.prepared.api_key_env {
+        command.env(env, &plan.prepared.api_key);
     }
 
     let mut child = command.spawn()?;
-    let mut stdin = child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| AppError::Other("Could not open pi stdin".into()))?;
@@ -930,16 +1102,15 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
         .stdout
         .take()
         .ok_or_else(|| AppError::Other("Could not open pi stdout".into()))?;
-    let stderr = child.stderr.take();
 
     let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
-    if let Some(stderr) = stderr {
-        let session_id = ctx.session_id.clone();
+    if let Some(stderr) = child.stderr.take() {
+        let session = session_id.to_string();
         let buffer = stderr_tail.clone();
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                eprintln!("[pi:{session_id}] {line}");
+                eprintln!("[pi:{session}] {line}");
                 let mut tail = buffer.lock().unwrap();
                 tail.push(line);
                 if tail.len() > 40 {
@@ -950,386 +1121,579 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
         });
     }
 
-    let payload = json!({
-        "id": "prompt-1",
-        "type": "prompt",
-        "message": prompt_with_attachments(&ctx.prompt, &ctx.attachments)
-    });
-    write_json_line(&mut stdin, &payload).await?;
-    // The model object is the only place pi exposes the real context window.
-    write_json_line(&mut stdin, &json!({ "id": "state-1", "type": "get_state" })).await?;
-    bridge.store_stdin(&ctx.session_id, stdin);
-    bridge.store_child(&ctx.session_id, child);
+    let runtime = pool.register(
+        session_id,
+        PiRuntime::new(
+            child,
+            stdin,
+            plan.revision,
+            plan.session_dir(&state.runtime_dir, session_id),
+        ),
+    );
+    pi_pool::spawn_writer(&runtime);
+    spawn_reader(
+        ReaderContext {
+            app: app.clone(),
+            db: state.db.clone(),
+            bridge,
+            pool: pool.clone(),
+            session_id: session_id.to_string(),
+            runtime: runtime.clone(),
+            stderr_tail,
+        },
+        stdout,
+    );
 
-    let mut reader = BufReader::new(stdout).lines();
-    let mut text = String::new();
-    let mut thinking = String::new();
-    let mut failed = false;
-    let mut aborted = false;
-    let mut last_error: Option<String> = None;
-    let mut context_window = model.context_window;
-    let mut usage_recorded = false;
-
-    while let Some(line) = reader.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    // Cold start: pin the pi session file and prove the stored leaf still
+    // belongs to it before a single token is requested.
+    let state_value = match request(
+        &runtime,
+        json!({ "id": runtime.next_request_id("state"), "type": "get_state" }),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(err) => {
+            pool.drop_session(session_id);
+            return Err(err);
         }
-        let value = match serde_json::from_str::<Value>(trimmed) {
+    };
+    let reported = state_value
+        .pointer("/data/sessionFile")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(reported) = reported else {
+        pool.drop_session(session_id);
+        return Err(AppError::Other(format!(
+            "pi did not report a session file for {session_id}"
+        )));
+    };
+    db.set_pi_session(session_id, Some(&reported))?;
+    pool.set_session_file(session_id, Some(PathBuf::from(&reported)));
+    if let Some(window) = state_context_window(&state_value) {
+        if let Err(err) = db.set_usage_context_window(session_id, window) {
+            eprintln!("[g-harness] context window was not saved: {err}");
+        }
+    }
+    if let Some(leaf) = db.pi_leaf_id(session_id)? {
+        let entries = match request(
+            &runtime,
+            json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
+        )
+        .await
+        {
             Ok(value) => value,
-            Err(_) => {
-                text.push_str(trimmed);
-                text.push('\n');
-                emit(
-                    &ctx.app,
-                    &ctx.session_id,
-                    PiEvent::TextDelta {
-                        delta: format!("{trimmed}\n"),
-                    },
-                );
-                continue;
+            Err(err) => {
+                pool.drop_session(session_id);
+                return Err(err);
             }
         };
+        let expected = match &plan.bootstrap {
+            Bootstrap::Attach { path } => path.clone(),
+            Bootstrap::Create { .. } => PathBuf::from(&reported),
+        };
+        if let DriftVerdict::Drifted(message) = drift_verdict(
+            &expected,
+            Some(&reported),
+            Some(&leaf),
+            &entry_ids(&entries),
+        ) {
+            pool.drop_session(session_id);
+            return Err(AppError::Other(message));
+        }
+    }
 
-        match value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
-            "message_update" => {
-                let Some(event) = value.get("assistantMessageEvent") else {
+    Ok(runtime)
+}
+
+/// Ids of every entry pi reports; the stored leaf must be one of them.
+fn entry_ids(response: &Value) -> Vec<String> {
+    response
+        .pointer("/data/entries")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Everything the reader task needs for the whole life of one process.
+#[derive(Clone)]
+struct ReaderContext {
+    app: AppHandle,
+    db: Arc<Db>,
+    bridge: Arc<PiBridge>,
+    pool: Arc<PiPool>,
+    session_id: String,
+    runtime: Arc<PiRuntime>,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
+}
+
+/// Per-turn accumulation. Reset on every settle so the next turn starts clean
+/// while the process stays alive.
+#[derive(Default)]
+struct TurnBuffers {
+    text: String,
+    thinking: String,
+    failed: bool,
+    last_error: Option<String>,
+    usage_recorded: bool,
+    /// stderr lines emitted before this turn started are not its diagnostics.
+    stderr_mark: usize,
+}
+
+/// Clear the busy flag only while this process still owns the chat: a
+/// replacement process has its own state and must not be marked idle.
+fn settle_pool(context: &ReaderContext) {
+    if let Some(runtime) = context.pool.get(&context.session_id) {
+        if Arc::ptr_eq(&runtime, &context.runtime) {
+            context.pool.mark_settled(&context.session_id);
+        }
+    }
+}
+
+fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
+    let tail = tail.lock().unwrap();
+    tail.iter()
+        .skip(mark)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Owns stdout for the life of the process. Events are forwarded to the single
+/// `pi://event` channel; `response` lines are routed to their waiting request.
+fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
+    tauri::async_runtime::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        let mut buffers = TurnBuffers::default();
+
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let value = match serde_json::from_str::<Value>(trimmed) {
+                Ok(value) => value,
+                Err(_) => {
+                    // Non-JSON stdout is model text, not a protocol line.
+                    buffers.text.push_str(trimmed);
+                    buffers.text.push('\n');
+                    emit(
+                        &context.app,
+                        &context.session_id,
+                        PiEvent::TextDelta {
+                            delta: format!("{trimmed}\n"),
+                        },
+                    );
                     continue;
-                };
-                match event
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                {
-                    "text_delta" => {
-                        let delta = event
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let masked = masking::mask(delta);
-                        let delta = masked.text;
-                        if !delta.is_empty() {
-                            text.push_str(&delta);
-                            emit(&ctx.app, &ctx.session_id, PiEvent::TextDelta { delta });
+                }
+            };
+
+            let kind = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if kind == "response" {
+                if let Some(id) = value.get("id").and_then(Value::as_str) {
+                    context.runtime.responses.resolve(id, value.clone());
+                }
+            }
+
+            match kind {
+                "message_update" => {
+                    let Some(event) = value.get("assistantMessageEvent") else {
+                        continue;
+                    };
+                    match event
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                    {
+                        "text_delta" => {
+                            let delta = event
+                                .get("delta")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let delta = masking::mask(delta).text;
+                            if !delta.is_empty() {
+                                buffers.text.push_str(&delta);
+                                emit(
+                                    &context.app,
+                                    &context.session_id,
+                                    PiEvent::TextDelta { delta },
+                                );
+                            }
+                        }
+                        "thinking_delta" => {
+                            let delta = event
+                                .get("delta")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let delta = masking::mask(delta).text;
+                            if !delta.is_empty() {
+                                buffers.thinking.push_str(&delta);
+                                emit(
+                                    &context.app,
+                                    &context.session_id,
+                                    PiEvent::ThinkingDelta { delta },
+                                );
+                            }
+                        }
+                        "error" => {
+                            let message = event
+                                .get("error")
+                                .or_else(|| event.get("reason"))
+                                .map(value_to_string)
+                                .unwrap_or_else(|| "Model provider error".to_string());
+                            buffers.failed = true;
+                            buffers.last_error = Some(message.clone());
+                            emit(
+                                &context.app,
+                                &context.session_id,
+                                PiEvent::Error { message },
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                // The permission extension asks the host before a tool executes; the
+                // answer returns through respond_tool_approval on the same stdin.
+                "extension_ui_request" => {
+                    let method = value
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if method != "confirm" {
+                        continue;
+                    }
+                    let Some(approval_id) = value.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    context
+                        .bridge
+                        .register_approval(&context.session_id, approval_id);
+                    let title = value
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Tool approval required")
+                        .to_string();
+                    let message = value
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    emit(
+                        &context.app,
+                        &context.session_id,
+                        PiEvent::ToolApprovalRequest {
+                            approval_id: approval_id.to_string(),
+                            title: masking::mask(&title).text,
+                            message: masking::mask(message).text,
+                        },
+                    );
+                }
+                "tool_execution_start" => {
+                    let turn = context.bridge.current_turn(&context.session_id);
+                    let call = tool_call_from_execution(
+                        &value,
+                        turn.as_ref()
+                            .map(|turn| turn.servers.as_slice())
+                            .unwrap_or_default(),
+                    );
+                    if let Some(turn) = &turn {
+                        if let Err(err) = context.db.insert_tool_call(
+                            &turn.assistant_message_id,
+                            &context.session_id,
+                            &call,
+                        ) {
+                            eprintln!("[g-harness] tool_call was not saved: {err}");
                         }
                     }
-                    "thinking_delta" => {
-                        let delta = event
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let masked = masking::mask(delta);
-                        let delta = masked.text;
-                        if !delta.is_empty() {
-                            thinking.push_str(&delta);
-                            emit(&ctx.app, &ctx.session_id, PiEvent::ThinkingDelta { delta });
+                    emit(
+                        &context.app,
+                        &context.session_id,
+                        PiEvent::ToolCallStart { tool_call: call },
+                    );
+                }
+                "tool_execution_end" => {
+                    let turn = context.bridge.current_turn(&context.session_id);
+                    let call_id = value
+                        .get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let (result, status, duration) = tool_result_from_execution(
+                        &value,
+                        turn.as_ref().map(|turn| turn.head_lines).unwrap_or(80),
+                        turn.as_ref().map(|turn| turn.tail_lines).unwrap_or(120),
+                    );
+                    if !call_id.is_empty() {
+                        if let Err(err) = context
+                            .db
+                            .finish_tool_call(&call_id, &result, &status, duration)
+                        {
+                            eprintln!("[g-harness] tool_call result was not saved: {err}");
                         }
                     }
-                    "error" => {
-                        let message = event
-                            .get("error")
-                            .or_else(|| event.get("reason"))
-                            .map(value_to_string)
-                            .unwrap_or_else(|| "Model provider error".to_string());
-                        failed = true;
-                        last_error = Some(message.clone());
-                        emit(&ctx.app, &ctx.session_id, PiEvent::Error { message });
-                    }
-                    _ => {}
+                    emit(
+                        &context.app,
+                        &context.session_id,
+                        PiEvent::ToolCallResult {
+                            tool_call_id: call_id,
+                            result,
+                            status,
+                            duration_ms: duration,
+                        },
+                    );
                 }
-            }
-            // The permission extension asks the host before a tool executes; the
-            // answer returns through respond_tool_approval on the same stdin.
-            "extension_ui_request" => {
-                let method = value
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if method != "confirm" {
-                    continue;
-                }
-                let Some(approval_id) = value.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                bridge.register_approval(&ctx.session_id, approval_id);
-                let title = value
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Tool approval required")
-                    .to_string();
-                let message = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                emit(
-                    &ctx.app,
-                    &ctx.session_id,
-                    PiEvent::ToolApprovalRequest {
-                        approval_id: approval_id.to_string(),
-                        title: masking::mask(&title).text,
-                        message: masking::mask(message).text,
-                    },
-                );
-            }
-            "tool_execution_start" => {
-                let call = tool_call_from_execution(&value, &ctx.servers);
-                if let Err(err) =
-                    db.insert_tool_call(&ctx.assistant_message_id, &ctx.session_id, &call)
-                {
-                    eprintln!("[g-harness] tool_call was not saved: {err}");
-                }
-                emit(
-                    &ctx.app,
-                    &ctx.session_id,
-                    PiEvent::ToolCallStart { tool_call: call },
-                );
-            }
-            "tool_execution_end" => {
-                let call_id = value
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let (result, status, duration) =
-                    tool_result_from_execution(&value, head_lines, tail_lines);
-                if !call_id.is_empty() {
-                    if let Err(err) = db.finish_tool_call(&call_id, &result, &status, duration) {
-                        eprintln!("[g-harness] tool_call result was not saved: {err}");
-                    }
-                }
-                emit(
-                    &ctx.app,
-                    &ctx.session_id,
-                    PiEvent::ToolCallResult {
-                        tool_call_id: call_id,
-                        result,
-                        status,
-                        duration_ms: duration,
-                    },
-                );
-            }
-            "message_end" => {
-                if let Some(message) = value.get("message") {
+                "message_end" => {
+                    let Some(message) = value.get("message") else {
+                        continue;
+                    };
                     let role = message
                         .get("role")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    if role == "assistant" {
-                        apply_authoritative_message(message, &mut text, &mut thinking);
-                        if let Some(usage) = usage_from_message(message) {
-                            usage_recorded = true;
-                            if let Err(err) = db.record_usage(&ctx.session_id, &usage) {
-                                eprintln!("[g-harness] usage was not saved: {err}");
-                            }
+                    if role != "assistant" {
+                        continue;
+                    }
+                    apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
+                    let turn = context.bridge.current_turn(&context.session_id);
+                    if let Some(usage) = usage_from_message(message) {
+                        buffers.usage_recorded = true;
+                        if let Err(err) = context.db.record_usage(&context.session_id, &usage) {
+                            eprintln!("[g-harness] usage was not saved: {err}");
+                        }
+                        emit(
+                            &context.app,
+                            &context.session_id,
+                            PiEvent::UsageUpdated {
+                                context_tokens: usage.context_tokens,
+                                context_window: turn.as_ref().and_then(|turn| turn.context_window),
+                            },
+                        );
+                    }
+                    match message
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                    {
+                        "error" => {
+                            let message = message
+                                .get("errorMessage")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Model provider returned an error");
+                            buffers.failed = true;
+                            buffers.last_error = Some(message.to_string());
                             emit(
-                                &ctx.app,
-                                &ctx.session_id,
-                                PiEvent::UsageUpdated {
-                                    context_tokens: usage.context_tokens,
-                                    context_window,
+                                &context.app,
+                                &context.session_id,
+                                PiEvent::Error {
+                                    message: message.to_string(),
                                 },
                             );
                         }
-                        match message
-                            .get("stopReason")
+                        "aborted" => {
+                            // The settle that follows carries the same verdict.
+                        }
+                        _ => {}
+                    }
+                }
+                "agent_settled" => {
+                    let aborted = value
+                        .get("aborted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    // The reader must keep draining stdout, so the settle work
+                    // (stats, entries, finalization) runs beside it and awaits
+                    // its responses through the router.
+                    let settled = std::mem::take(&mut buffers);
+                    let turn = context.bridge.current_turn(&context.session_id);
+                    spawn_settle(context.clone(), aborted, settled, turn);
+                }
+                "response" => {
+                    let command = value
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let success = value
+                        .get("success")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if command == "prompt" && !success {
+                        let message = value
+                            .get("error")
                             .and_then(Value::as_str)
-                            .unwrap_or_default()
-                        {
-                            "error" => {
-                                let message = message
-                                    .get("errorMessage")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("Model provider returned an error");
-                                failed = true;
-                                last_error = Some(message.to_string());
-                                emit(
-                                    &ctx.app,
-                                    &ctx.session_id,
-                                    PiEvent::Error {
-                                        message: message.to_string(),
-                                    },
-                                );
-                            }
-                            "aborted" => aborted = true,
-                            _ => {}
-                        }
+                            .unwrap_or("pi rejected the request")
+                            .to_string();
+                        buffers.failed = true;
+                        buffers.last_error = Some(message.clone());
+                        emit(
+                            &context.app,
+                            &context.session_id,
+                            PiEvent::Error { message },
+                        );
+                        let settled = std::mem::take(&mut buffers);
+                        let turn = context.bridge.current_turn(&context.session_id);
+                        spawn_settle(context.clone(), false, settled, turn);
+                        continue;
                     }
-                }
-            }
-            "agent_settled" => {
-                aborted = value
-                    .get("aborted")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                // A final stats request catches window changes that happened after get_state.
-                let request_sent = if let Some(mut stdin) = bridge.take_stdin(&ctx.session_id) {
-                    let sent = write_json_line(
-                        &mut stdin,
-                        &json!({ "id": "stats-1", "type": "get_session_stats" }),
-                    )
-                    .await
-                    .is_ok();
-                    bridge.store_stdin(&ctx.session_id, stdin);
-                    sent
-                } else {
-                    false
-                };
-                if request_sent {
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-                    loop {
-                        let remaining =
-                            deadline.saturating_duration_since(tokio::time::Instant::now());
-                        if remaining.is_zero() {
-                            break;
-                        }
-                        let Ok(Ok(Some(line))) =
-                            tokio::time::timeout(remaining, reader.next_line()).await
-                        else {
-                            break;
-                        };
-                        let Ok(response) = serde_json::from_str::<Value>(line.trim()) else {
-                            continue;
-                        };
-                        let command = response
-                            .get("command")
+                    if command == "prompt" {
+                        let disposition = value
+                            .get("data")
+                            .and_then(|data| data.get("disposition"))
                             .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let window = match command {
-                            "get_state" => state_context_window(&response),
-                            "get_session_stats" => stats_context_window(&response),
-                            _ => None,
-                        };
-                        if let Some(window) = window {
-                            let _ = db.set_usage_context_window(&ctx.session_id, window);
-                        }
-                        if command == "get_session_stats" {
-                            if !usage_recorded {
-                                if let Some(usage) = usage_from_stats(&response) {
-                                    if let Err(err) = db.record_usage(&ctx.session_id, &usage) {
-                                        eprintln!("[g-harness] usage was not saved: {err}");
-                                    }
-                                    emit(
-                                        &ctx.app,
-                                        &ctx.session_id,
-                                        PiEvent::UsageUpdated {
-                                            context_tokens: usage.context_tokens,
-                                            context_window: window.or(context_window),
-                                        },
-                                    );
-                                }
-                            }
-                            break;
+                            .unwrap_or("started");
+                        if disposition == "handled" {
+                            let settled = std::mem::take(&mut buffers);
+                            let turn = context.bridge.current_turn(&context.session_id);
+                            spawn_settle(context.clone(), false, settled, turn);
+                        } else {
+                            // Everything stderr wrote before this point belongs
+                            // to an earlier turn.
+                            buffers.stderr_mark = context.stderr_tail.lock().unwrap().len();
                         }
                     }
                 }
-                break;
-            }
-            "response" => {
-                let command = value
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let success = value
-                    .get("success")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if command == "get_state" && success {
-                    if let Some(window) = state_context_window(&value) {
-                        context_window = Some(window);
-                        if let Err(err) = db.set_usage_context_window(&ctx.session_id, window) {
-                            eprintln!("[g-harness] context window was not saved: {err}");
-                        }
-                    }
-                }
-                if command == "prompt" && !success {
+                "extension_error" => {
                     let message = value
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("pi rejected the request");
-                    failed = true;
-                    last_error = Some(message.to_string());
+                        .unwrap_or("pi extension error");
                     emit(
-                        &ctx.app,
-                        &ctx.session_id,
+                        &context.app,
+                        &context.session_id,
                         PiEvent::Error {
                             message: message.to_string(),
                         },
                     );
-                    break;
                 }
-                if command == "prompt" {
-                    let disposition = value
-                        .get("data")
-                        .and_then(|data| data.get("disposition"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("started");
-                    if disposition == "handled" {
-                        break;
+                _ => {}
+            }
+        }
+
+        // stdout closed: the process is gone.
+        context.runtime.responses.fail_all();
+        handle_exit(context, buffers);
+    });
+}
+
+fn spawn_settle(
+    context: ReaderContext,
+    aborted: bool,
+    buffers: TurnBuffers,
+    turn: Option<Arc<TurnContext>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        finalize_turn(context, aborted, buffers, turn).await;
+    });
+}
+
+/// Close the turn the old `run_pi` closed at the end of its reader loop: stats,
+/// leaf cursor, assistant message and `done`. The process keeps running.
+async fn finalize_turn(
+    context: ReaderContext,
+    aborted: bool,
+    mut buffers: TurnBuffers,
+    turn: Option<Arc<TurnContext>>,
+) {
+    let Some(turn) = turn else {
+        settle_pool(&context);
+        return;
+    };
+    if !turn.belongs_to(&context.runtime) {
+        // Another process already owns this chat; nothing to close here.
+        return;
+    }
+
+    // A final stats request catches window changes that happened after the turn.
+    let stats = tokio::time::timeout(
+        Duration::from_secs(2),
+        request(
+            &context.runtime,
+            json!({ "id": context.runtime.next_request_id("stats"), "type": "get_session_stats" }),
+        ),
+    )
+    .await;
+    match stats {
+        Ok(Ok(response)) => {
+            if response.get("command").and_then(Value::as_str) == Some("get_session_stats") {
+                let window = stats_context_window(&response);
+                if let Some(window) = window {
+                    if let Err(err) = context
+                        .db
+                        .set_usage_context_window(&context.session_id, window)
+                    {
+                        eprintln!("[g-harness] context window was not saved: {err}");
+                    }
+                }
+                if !buffers.usage_recorded {
+                    if let Some(usage) = usage_from_stats(&response) {
+                        if let Err(err) = context.db.record_usage(&context.session_id, &usage) {
+                            eprintln!("[g-harness] usage was not saved: {err}");
+                        }
+                        emit(
+                            &context.app,
+                            &context.session_id,
+                            PiEvent::UsageUpdated {
+                                context_tokens: usage.context_tokens,
+                                context_window: window.or(turn.context_window),
+                            },
+                        );
                     }
                 }
             }
-            "extension_error" => {
-                let message = value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pi extension error");
-                emit(
-                    &ctx.app,
-                    &ctx.session_id,
-                    PiEvent::Error {
-                        message: message.to_string(),
-                    },
-                );
-            }
-            _ => {}
         }
+        Ok(Err(err)) => eprintln!("[g-harness] get_session_stats failed: {err}"),
+        Err(_) => eprintln!("[g-harness] get_session_stats timed out"),
     }
 
-    // Closing stdin lets pi stop gracefully before the 2s kill fallback.
-    bridge.take_stdin(&ctx.session_id);
-    let mut child = bridge.take_child(&ctx.session_id);
-    let exit = if let Some(child) = child.as_mut() {
-        match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-            Ok(Ok(status)) => Some(status),
-            _ => {
-                let _ = child.start_kill();
-                None
+    // The leaf after this turn is the anchor the next cold start verifies.
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        request(
+            &context.runtime,
+            json!({ "id": context.runtime.next_request_id("entries"), "type": "get_entries" }),
+        ),
+    )
+    .await
+    {
+        Ok(Ok(response)) => {
+            if let Some(leaf) = response.pointer("/data/leafId").and_then(Value::as_str) {
+                if let Err(err) = context.db.set_pi_leaf(&context.session_id, Some(leaf)) {
+                    eprintln!("[g-harness] pi leaf was not saved: {err}");
+                }
             }
         }
-    } else {
-        None
-    };
-    let stderr_text = stderr_tail.lock().unwrap().join("\n");
-    if !failed && text.trim().is_empty() {
-        let detail = runtime_guard::truncate_output(&stderr_text, 30);
-        let process_failed = exit
-            .as_ref()
-            .map(|status| !status.success())
-            .unwrap_or(false);
-        if process_failed || !detail.trim().is_empty() {
-            failed = true;
-            let message = if detail.trim().is_empty() {
-                "pi exited without a response and without stderr diagnostics.".to_string()
-            } else {
-                format!("pi exited without a response. stderr:\n{detail}")
-            };
-            last_error = Some(message.clone());
+        Ok(Err(err)) => eprintln!("[g-harness] get_entries failed: {err}"),
+        Err(_) => eprintln!("[g-harness] get_entries timed out"),
+    }
+
+    settle_pool(&context);
+
+    let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
+    if !buffers.failed && buffers.text.trim().is_empty() {
+        let detail = runtime_guard::truncate_output(
+            &stderr_since(&context.stderr_tail, buffers.stderr_mark),
+            30,
+        );
+        if !detail.trim().is_empty() {
+            buffers.failed = true;
+            let message = format!("pi exited without a response. stderr:\n{detail}");
+            buffers.last_error = Some(message.clone());
             emit(
-                &ctx.app,
-                &ctx.session_id,
-                PiEvent::Error {
-                    message: message.clone(),
-                },
+                &context.app,
+                &context.session_id,
+                PiEvent::Error { message },
             );
         }
     }
 
-    let stopped = aborted || ctx.cancel.load(Ordering::SeqCst);
-    let status = if failed {
+    let status = if buffers.failed {
         "error"
     } else if stopped {
         "stopped"
@@ -1337,25 +1701,155 @@ async fn run_pi(ctx: GenerationContext, db: Arc<Db>) -> Result<bool, AppError> {
         "done"
     };
     if status == "error" {
-        let detail = last_error.unwrap_or_else(|| "Model provider error".to_string());
-        if text.trim().is_empty() {
-            text = detail;
-        } else if !text.contains(&detail) {
-            text.push_str("\n\n");
-            text.push_str(&detail);
+        let detail = buffers
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "Model provider error".to_string());
+        if buffers.text.trim().is_empty() {
+            buffers.text = detail;
+        } else if !buffers.text.contains(&detail) {
+            buffers.text.push_str("\n\n");
+            buffers.text.push_str(&detail);
         }
     }
-    db.update_message(
-        &ctx.assistant_message_id,
-        &text,
-        if thinking.is_empty() {
-            None
-        } else {
-            Some(&thinking)
+    let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
+    if let Err(err) =
+        context
+            .db
+            .update_message(&turn.assistant_message_id, &buffers.text, thinking, status)
+    {
+        eprintln!("[g-harness] assistant message was not saved: {err}");
+    }
+
+    emit(
+        &context.app,
+        &context.session_id,
+        PiEvent::Done {
+            message_id: turn.assistant_message_id.clone(),
+            stopped,
         },
-        status,
-    )?;
-    Ok(stopped)
+    );
+    context
+        .bridge
+        .finish_turn(&context.session_id, &turn.assistant_message_id);
+    context.bridge.clear_if(&context.session_id, &turn.cancel);
+}
+
+/// The process died in the middle of a turn: fail that turn explicitly instead
+/// of leaving the assistant message streaming forever.
+fn handle_exit(context: ReaderContext, buffers: TurnBuffers) {
+    let Some(turn) = context.bridge.current_turn(&context.session_id) else {
+        settle_pool(&context);
+        return;
+    };
+    if !turn.belongs_to(&context.runtime) {
+        // A replacement process owns the chat now; this turn is not ours.
+        return;
+    }
+    let detail = runtime_guard::truncate_output(
+        &stderr_since(&context.stderr_tail, buffers.stderr_mark),
+        30,
+    );
+    let message = if detail.trim().is_empty() {
+        "pi exited without a response and without stderr diagnostics.".to_string()
+    } else {
+        format!("pi exited without a response. stderr:\n{detail}")
+    };
+    emit(
+        &context.app,
+        &context.session_id,
+        PiEvent::Error {
+            message: message.clone(),
+        },
+    );
+    let mut text = buffers.text;
+    if text.trim().is_empty() {
+        text = message.clone();
+    } else if !text.contains(&message) {
+        text.push_str("\n\n");
+        text.push_str(&message);
+    }
+    let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
+    if let Err(err) =
+        context
+            .db
+            .update_message(&turn.assistant_message_id, &text, thinking, "error")
+    {
+        eprintln!("[g-harness] assistant message was not saved: {err}");
+    }
+    emit(
+        &context.app,
+        &context.session_id,
+        PiEvent::Done {
+            message_id: turn.assistant_message_id.clone(),
+            stopped: true,
+        },
+    );
+    context
+        .bridge
+        .finish_turn(&context.session_id, &turn.assistant_message_id);
+    context.bridge.clear_if(&context.session_id, &turn.cancel);
+    settle_pool(&context);
+}
+
+impl PiBridge {
+    /// Start one turn on the chat's pooled process, spawning it first when
+    /// needed. Returns once the prompt is queued: the reader task owns the rest
+    /// of the turn and emits `done` when pi settles.
+    pub async fn send(&self, ctx: GenerationContext, db: Arc<Db>) -> Result<(), AppError> {
+        let app = ctx.app.clone();
+        let plan = TurnPlan::from_context(&ctx);
+        let prepared = prepare_turn(&app, &db, &plan)?;
+        let head_lines = prepared.head_lines;
+        let tail_lines = prepared.tail_lines;
+        let context_window = prepared.model.context_window;
+        let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
+        let pool = app.state::<AppState>().pool.clone();
+
+        self.begin_turn(
+            &ctx.session_id,
+            Arc::new(TurnContext {
+                assistant_message_id: ctx.assistant_message_id.clone(),
+                owner: Arc::downgrade(&runtime),
+                cancel: ctx.cancel.clone(),
+                context_window,
+                head_lines,
+                tail_lines,
+                servers: ctx.servers.clone(),
+            }),
+        );
+        pool.mark_busy(&ctx.session_id, &ctx.assistant_message_id);
+        let payload = json!({
+            "id": runtime.next_request_id("prompt"),
+            "type": "prompt",
+            "message": prompt_with_attachments(&ctx.prompt, &ctx.attachments),
+            "images": []
+        });
+        if let Err(err) = pool.write(&ctx.session_id, &payload) {
+            self.finish_turn(&ctx.session_id, &ctx.assistant_message_id);
+            pool.mark_settled(&ctx.session_id);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// pi's native `/compact` on the chat's process, waking it when cold. The
+    /// summary lands in the pi session file, so SQLite needs no special case.
+    pub async fn compact(
+        &self,
+        session_id: &str,
+        db: &Db,
+        app: &AppHandle,
+    ) -> Result<(), AppError> {
+        let plan = session_turn_plan(db, session_id)?;
+        let prepared = prepare_turn(app, db, &plan)?;
+        let runtime = ensure_runtime(app, db, session_id, prepared).await?;
+        let pool = app.state::<AppState>().pool.clone();
+        pool.write(
+            session_id,
+            &json!({ "id": runtime.next_request_id("compact"), "type": "compact" }),
+        )
+    }
 }
 
 /// `/btw` uses a one-shot pi process and never touches the main history.
