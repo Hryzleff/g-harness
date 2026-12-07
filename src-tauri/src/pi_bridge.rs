@@ -19,7 +19,7 @@ use crate::mcp_registry;
 use crate::models::*;
 use crate::pi_pool::{
     self, bootstrap_plan, config_revision, drift_verdict, request, session_dir, Bootstrap,
-    ConfigRevision, DriftVerdict, PiPool, PiRuntime, RestartReason, Reuse, RevisionInputs,
+    ConfigRevision, DriftVerdict, OwnerId, PiPool, PiRuntime, RestartReason, Reuse, RevisionInputs,
     SpareKey,
 };
 use crate::runtime_guard;
@@ -32,20 +32,18 @@ use crate::AppState;
 /// tool/usage settings frozen when the turn started.
 #[derive(Clone)]
 struct TurnContext {
+    /// The chat the turn serves, used only to clear state on chat deletion.
+    session_id: String,
     assistant_message_id: String,
-    /// The process this turn runs on; a replaced process must not close it.
-    owner: std::sync::Weak<PiRuntime>,
+    /// The process that owns this turn. Lookups go through this id, never the
+    /// chat id: a replaced process serves the same chat but must not be able to
+    /// finalize (or inherit) a turn it did not start.
+    owner: OwnerId,
     cancel: Arc<AtomicBool>,
     context_window: Option<u64>,
     head_lines: usize,
     tail_lines: usize,
     servers: Vec<McpServer>,
-}
-
-impl TurnContext {
-    fn belongs_to(&self, runtime: &Arc<PiRuntime>) -> bool {
-        std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(runtime))
-    }
 }
 
 #[derive(Default)]
@@ -55,8 +53,9 @@ pub struct PiBridge {
     cancellation: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Approval id -> session id for tool confirmations still waiting for the UI.
     approvals: Mutex<HashMap<String, String>>,
-    /// Session id -> the turn currently streaming on its pooled process.
-    turns: Mutex<HashMap<String, Arc<TurnContext>>>,
+    /// Owner process -> the turn streaming on it. Keyed by process identity, so
+    /// a turn can only ever be resolved by the runtime that owns it.
+    turns: Mutex<HashMap<OwnerId, Arc<TurnContext>>>,
 }
 
 impl PiBridge {
@@ -69,27 +68,26 @@ impl PiBridge {
         flag
     }
 
-    fn begin_turn(&self, session_id: &str, turn: Arc<TurnContext>) {
-        self.turns
-            .lock()
-            .unwrap()
-            .insert(session_id.to_string(), turn);
+    fn begin_turn(&self, turn: Arc<TurnContext>) {
+        self.turns.lock().unwrap().insert(turn.owner, turn);
     }
 
-    fn current_turn(&self, session_id: &str) -> Option<Arc<TurnContext>> {
-        self.turns.lock().unwrap().get(session_id).cloned()
+    /// The turn owned by `owner`, if it is still streaming.
+    fn turn_for_owner(&self, owner: OwnerId) -> Option<Arc<TurnContext>> {
+        self.turns.lock().unwrap().get(&owner).cloned()
     }
 
-    /// Consumes the turn only when it is still the one that just settled.
-    fn finish_turn(&self, session_id: &str, assistant_message_id: &str) -> bool {
-        let mut turns = self.turns.lock().unwrap();
-        match turns.get(session_id) {
-            Some(turn) if turn.assistant_message_id == assistant_message_id => {
-                turns.remove(session_id);
-                true
-            }
-            _ => false,
-        }
+    /// The turn owned by this exact process; a replacement process has a
+    /// different id and therefore sees no turn.
+    fn turn_for(&self, runtime: &Arc<PiRuntime>) -> Option<Arc<TurnContext>> {
+        self.turn_for_owner(runtime.owner_id())
+    }
+
+    /// Atomically claim the turn owned by `owner`: exactly one caller wins and
+    /// gets the context, everybody else gets `None`. Used by both the settle
+    /// path and the process-exit path so a turn can never be finalized twice.
+    fn finish_turn(&self, owner: OwnerId) -> Option<Arc<TurnContext>> {
+        self.turns.lock().unwrap().remove(&owner)
     }
 
     pub fn register_approval(&self, session_id: &str, approval_id: &str) {
@@ -122,19 +120,19 @@ impl PiBridge {
     /// killed: it answers with `agent_settled { aborted: true }` and stays warm.
     /// `abort` is acknowledged only once pi is idle again, so awaiting it hands
     /// the process over cleanly to a follow-up prompt. A session with no
-    /// process is already stopped, so that case is a no-op.
-    pub async fn cancel(&self, pool: &PiPool, session_id: &str) {
+    /// process is already stopped, so that case is a no-op. A process that does
+    /// not acknowledge the abort (including the 10 s timeout) is an error: the
+    /// caller must not send a prompt into an agent that may still be streaming.
+    pub async fn cancel(&self, pool: &PiPool, session_id: &str) -> Result<(), AppError> {
         if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
             flag.store(true, Ordering::SeqCst);
         }
         let Some(runtime) = pool.get(session_id) else {
-            return;
+            return Ok(());
         };
-        // Best effort: a process that died instead of acknowledging the abort is
-        // already stopped, and the reader task reports that as the turn's end.
-        if let Err(err) = request(&runtime, json!({ "type": "abort" })).await {
-            eprintln!("[g-harness] abort was not acknowledged by pi: {err}");
-        }
+        request(&runtime, json!({ "type": "abort" }))
+            .await
+            .map(|_| ())
     }
 
     pub fn respond_confirmation(
@@ -156,7 +154,10 @@ impl PiBridge {
 
     pub fn clear(&self, session_id: &str) {
         self.cancellation.lock().unwrap().remove(session_id);
-        self.turns.lock().unwrap().remove(session_id);
+        self.turns
+            .lock()
+            .unwrap()
+            .retain(|_, turn| turn.session_id != session_id);
         self.clear_approvals(session_id);
     }
 
@@ -174,7 +175,10 @@ impl PiBridge {
             }
         };
         if is_current {
-            self.turns.lock().unwrap().remove(session_id);
+            self.turns
+                .lock()
+                .unwrap()
+                .retain(|_, turn| turn.session_id != session_id);
             self.clear_approvals(session_id);
         }
     }
@@ -192,23 +196,27 @@ impl PiBridge {
         session_id: &str,
         reason: &str,
     ) {
-        let Some(turn) = self.current_turn(session_id) else {
+        // Only the process registered for this chat can own a turn it started;
+        // a turn that belongs to a newer process is not touched.
+        let Some(runtime) = pool.get(session_id) else {
             return;
         };
-        // Only close the turn that runs on the process being dropped; a newer
-        // process may already own the chat.
-        let owns = match (pool.get(session_id), turn.owner.upgrade()) {
-            (Some(runtime), Some(owner)) => {
-                std::ptr::eq(Arc::as_ptr(&owner), Arc::as_ptr(&runtime))
-            }
-            _ => false,
-        };
-        if !owns {
+        let Some(turn) = self.finish_turn(runtime.owner_id()) else {
             return;
-        }
+        };
         let message = format!("Turn interrupted: {reason}.");
         if let Err(err) = db.update_message(&turn.assistant_message_id, &message, None, "error") {
-            eprintln!("[g-harness] interrupted message was not saved: {err}");
+            // The row could not be closed: report that instead of a `Done` for a
+            // message the UI could never read back.
+            emit(
+                app,
+                session_id,
+                PiEvent::Error {
+                    message: format!("Interrupted message was not saved: {err}"),
+                },
+            );
+            self.clear_approvals(session_id);
+            return;
         }
         emit(
             app,
@@ -218,7 +226,6 @@ impl PiBridge {
                 stopped: true,
             },
         );
-        self.finish_turn(session_id, &turn.assistant_message_id);
         self.clear_approvals(session_id);
     }
 }
@@ -1089,12 +1096,8 @@ async fn ensure_runtime(
 
     let attach = attach_path(&plan.bootstrap);
     let runtime = spawn_pi(app, session_id, plan).await?;
-    if let Err(err) =
-        bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await
-    {
-        pool.drop_session(session_id);
-        return Err(err);
-    }
+    // Binding drops the runtime itself when the session file or leaf check fails.
+    bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await?;
     Ok(runtime)
 }
 
@@ -1276,9 +1279,24 @@ async fn probe_session(runtime: &Arc<PiRuntime>) -> Result<(Value, String), AppE
 }
 
 /// Pin the reported session file and prove the stored leaf still belongs to it.
-/// `attach` is the file the chat expected to reuse, when it had one. The caller
-/// drops the runtime on error.
+/// `attach` is the file the chat expected to reuse, when it had one. On any
+/// error the runtime is dropped here: a process that could not prove its session
+/// file or leaf must not stay registered as a warm, usable process.
 async fn bind_reported_session(
+    db: &Db,
+    pool: &PiPool,
+    session_id: &str,
+    runtime: &Arc<PiRuntime>,
+    attach: Option<&Path>,
+) -> Result<(), AppError> {
+    if let Err(err) = bind_reported_session_inner(db, pool, session_id, runtime, attach).await {
+        pool.drop_session(session_id);
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn bind_reported_session_inner(
     db: &Db,
     pool: &PiPool,
     session_id: &str,
@@ -1359,12 +1377,7 @@ async fn adopt_spare(
     }
 
     pool.rebind(&spare_id, session_id);
-    if let Err(err) =
-        bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await
-    {
-        pool.drop_session(session_id);
-        return Err(err);
-    }
+    bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await?;
     Ok(Some(runtime))
 }
 
@@ -1489,13 +1502,15 @@ struct TurnBuffers {
     stderr_mark: usize,
 }
 
-/// Clear the busy flag only while this process still owns the chat: a
-/// replacement process has its own state and must not be marked idle.
-fn settle_pool(pool: &PiPool, runtime: &Arc<PiRuntime>) {
+/// Clear the busy flag only while this process still owns the chat and the
+/// turn being closed is still the one the pool considers current: a
+/// replacement process, or a turn that started while an older one settled, must
+/// not be marked idle by this call.
+fn settle_pool(pool: &PiPool, runtime: &Arc<PiRuntime>, assistant_message_id: &str) {
     let session_id = runtime.chat_id();
     if let Some(current) = pool.get(&session_id) {
         if Arc::ptr_eq(&current, runtime) {
-            pool.mark_settled(&session_id);
+            pool.mark_settled(&session_id, assistant_message_id);
         }
     }
 }
@@ -1520,6 +1535,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         let mut buffers = TurnBuffers::default();
+        // The assistant message a settle task was spawned for. Until that turn
+        // is claimed, the reader must not race it with the process-exit path.
+        let mut settling: Option<String> = None;
 
         loop {
             let line = match lines.next_line().await {
@@ -1531,6 +1549,11 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                 return;
             };
             let session_id = runtime.chat_id();
+            // Events belong to the turn of *this* process. A process whose turn
+            // was replaced (model switch, revision restart, exit) has none here,
+            // so its trailing output is dropped instead of landing on the chat's
+            // current turn.
+            let turn = context.bridge.turn_for(&runtime);
 
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -1542,13 +1565,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // Non-JSON stdout is model text, not a protocol line.
                     buffers.text.push_str(trimmed);
                     buffers.text.push('\n');
-                    emit(
-                        &context.app,
-                        &session_id,
-                        PiEvent::TextDelta {
-                            delta: format!("{trimmed}\n"),
-                        },
-                    );
+                    if turn.is_some() {
+                        emit(
+                            &context.app,
+                            &session_id,
+                            PiEvent::TextDelta {
+                                delta: format!("{trimmed}\n"),
+                            },
+                        );
+                    }
                     continue;
                 }
             };
@@ -1581,7 +1606,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             let delta = masking::mask(delta).text;
                             if !delta.is_empty() {
                                 buffers.text.push_str(&delta);
-                                emit(&context.app, &session_id, PiEvent::TextDelta { delta });
+                                if turn.is_some() {
+                                    emit(&context.app, &session_id, PiEvent::TextDelta { delta });
+                                }
                             }
                         }
                         "thinking_delta" => {
@@ -1592,7 +1619,13 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             let delta = masking::mask(delta).text;
                             if !delta.is_empty() {
                                 buffers.thinking.push_str(&delta);
-                                emit(&context.app, &session_id, PiEvent::ThinkingDelta { delta });
+                                if turn.is_some() {
+                                    emit(
+                                        &context.app,
+                                        &session_id,
+                                        PiEvent::ThinkingDelta { delta },
+                                    );
+                                }
                             }
                         }
                         "error" => {
@@ -1603,7 +1636,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .unwrap_or_else(|| "Model provider error".to_string());
                             buffers.failed = true;
                             buffers.last_error = Some(message.clone());
-                            emit(&context.app, &session_id, PiEvent::Error { message });
+                            if turn.is_some() {
+                                emit(&context.app, &session_id, PiEvent::Error { message });
+                            }
                         }
                         _ => {}
                     }
@@ -1621,6 +1656,11 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     let Some(approval_id) = value.get("id").and_then(Value::as_str) else {
                         continue;
                     };
+                    if turn.is_none() {
+                        // Not this process's turn: never register an approval a
+                        // newer run could answer through.
+                        continue;
+                    }
                     context.bridge.register_approval(&session_id, approval_id);
                     let title = value
                         .get("title")
@@ -1642,21 +1682,20 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     );
                 }
                 "tool_execution_start" => {
-                    let turn = context.bridge.current_turn(&session_id);
-                    let call = tool_call_from_execution(
-                        &value,
-                        turn.as_ref()
-                            .map(|turn| turn.servers.as_slice())
-                            .unwrap_or_default(),
-                    );
-                    if let Some(turn) = &turn {
-                        if let Err(err) = context.db.insert_tool_call(
-                            &turn.assistant_message_id,
-                            &session_id,
-                            &call,
-                        ) {
-                            eprintln!("[g-harness] tool_call was not saved: {err}");
-                        }
+                    let Some(turn) = &turn else {
+                        // No owning turn: there is no assistant row for the call
+                        // and no UI stream to start it on.
+                        continue;
+                    };
+                    let call = tool_call_from_execution(&value, &turn.servers);
+                    if let Err(err) =
+                        context
+                            .db
+                            .insert_tool_call(&turn.assistant_message_id, &session_id, &call)
+                    {
+                        // Do not announce a tool call the transcript does not have.
+                        eprintln!("[g-harness] tool_call was not saved: {err}");
+                        continue;
                     }
                     emit(
                         &context.app,
@@ -1665,17 +1704,16 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     );
                 }
                 "tool_execution_end" => {
-                    let turn = context.bridge.current_turn(&session_id);
+                    let Some(turn) = &turn else {
+                        continue;
+                    };
                     let call_id = value
                         .get("toolCallId")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    let (result, status, duration) = tool_result_from_execution(
-                        &value,
-                        turn.as_ref().map(|turn| turn.head_lines).unwrap_or(80),
-                        turn.as_ref().map(|turn| turn.tail_lines).unwrap_or(120),
-                    );
+                    let (result, status, duration) =
+                        tool_result_from_execution(&value, turn.head_lines, turn.tail_lines);
                     if !call_id.is_empty() {
                         if let Err(err) = context
                             .db
@@ -1707,7 +1745,11 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         continue;
                     }
                     apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
-                    let turn = context.bridge.current_turn(&session_id);
+                    let Some(turn) = &turn else {
+                        // A replaced process may still flush its last message; it
+                        // has no assistant row to update.
+                        continue;
+                    };
                     if let Some(usage) = usage_from_message(message) {
                         buffers.usage_recorded = true;
                         if let Err(err) = context.db.record_usage(&session_id, &usage) {
@@ -1718,7 +1760,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             &session_id,
                             PiEvent::UsageUpdated {
                                 context_tokens: usage.context_tokens,
-                                context_window: turn.as_ref().and_then(|turn| turn.context_window),
+                                context_window: turn.context_window,
                             },
                         );
                     }
@@ -1757,8 +1799,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // (stats, entries, finalization) runs beside it and awaits
                     // its responses through the router.
                     let settled = std::mem::take(&mut buffers);
-                    let turn = context.bridge.current_turn(&session_id);
-                    spawn_settle(context.clone(), aborted, settled, turn);
+                    if let Some(turn) = &turn {
+                        settling = Some(turn.assistant_message_id.clone());
+                        spawn_settle(context.clone(), aborted, settled);
+                    }
                 }
                 "response" => {
                     let command = value
@@ -1778,9 +1822,14 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         buffers.failed = true;
                         buffers.last_error = Some(message.clone());
                         emit(&context.app, &session_id, PiEvent::Error { message });
+                        // The prompt never ran, so nothing streamed on this turn:
+                        // only stderr written from here on could be a diagnostic.
+                        buffers.stderr_mark = context.stderr_tail.lock().unwrap().len();
                         let settled = std::mem::take(&mut buffers);
-                        let turn = context.bridge.current_turn(&session_id);
-                        spawn_settle(context.clone(), false, settled, turn);
+                        if let Some(turn) = &turn {
+                            settling = Some(turn.assistant_message_id.clone());
+                            spawn_settle(context.clone(), false, settled);
+                        }
                         continue;
                     }
                     if command == "prompt" {
@@ -1791,8 +1840,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .unwrap_or("started");
                         if disposition == "handled" {
                             let settled = std::mem::take(&mut buffers);
-                            let turn = context.bridge.current_turn(&session_id);
-                            spawn_settle(context.clone(), false, settled, turn);
+                            if let Some(turn) = &turn {
+                                settling = Some(turn.assistant_message_id.clone());
+                                spawn_settle(context.clone(), false, settled);
+                            }
                         } else {
                             // Everything stderr wrote before this point belongs
                             // to an earlier turn.
@@ -1805,13 +1856,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .get("error")
                         .and_then(Value::as_str)
                         .unwrap_or("pi extension error");
-                    emit(
-                        &context.app,
-                        &session_id,
-                        PiEvent::Error {
-                            message: message.to_string(),
-                        },
-                    );
+                    if turn.is_some() {
+                        emit(
+                            &context.app,
+                            &session_id,
+                            PiEvent::Error {
+                                message: message.to_string(),
+                            },
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1821,42 +1874,42 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
         // the pool unless something dropped it, so the exit can be attributed.
         if let Some(runtime) = context.runtime.upgrade() {
             runtime.responses.fail_all();
-            handle_exit(context, runtime, buffers);
+            // A settle task already spawned for the turn still in the map owns
+            // it: it carries the finished answer and will close the turn. The
+            // exit path must not race it and overwrite that answer with "pi
+            // exited without a response".
+            let settle_owns = settling.as_deref().is_some_and(|message_id| {
+                context
+                    .bridge
+                    .turn_for(&runtime)
+                    .is_some_and(|turn| turn.assistant_message_id == message_id)
+            });
+            if !settle_owns {
+                handle_exit(context, runtime, buffers);
+            }
         }
     });
 }
 
-fn spawn_settle(
-    context: ReaderContext,
-    aborted: bool,
-    buffers: TurnBuffers,
-    turn: Option<Arc<TurnContext>>,
-) {
+fn spawn_settle(context: ReaderContext, aborted: bool, buffers: TurnBuffers) {
     tauri::async_runtime::spawn(async move {
-        finalize_turn(context, aborted, buffers, turn).await;
+        finalize_turn(context, aborted, buffers).await;
     });
 }
 
 /// Close the turn the old `run_pi` closed at the end of its reader loop: stats,
 /// leaf cursor, assistant message and `done`. The process keeps running.
-async fn finalize_turn(
-    context: ReaderContext,
-    aborted: bool,
-    mut buffers: TurnBuffers,
-    turn: Option<Arc<TurnContext>>,
-) {
+async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnBuffers) {
     let Some(runtime) = context.runtime.upgrade() else {
         return;
     };
     let session_id = runtime.chat_id();
-    let Some(turn) = turn else {
-        settle_pool(&context.pool, &runtime);
+    // Claim the turn atomically before doing any work. `handle_exit` (or an
+    // explicit `abandon_turn`) may already have won this race; then this task
+    // must not write the message and must not emit a second `Done`.
+    let Some(turn) = context.bridge.finish_turn(runtime.owner_id()) else {
         return;
     };
-    if !turn.belongs_to(&runtime) {
-        // Another process already owns this chat; nothing to close here.
-        return;
-    }
 
     // A final stats request catches window changes that happened after the turn.
     let stats = tokio::time::timeout(
@@ -1918,7 +1971,7 @@ async fn finalize_turn(
         Err(_) => eprintln!("[g-harness] get_entries timed out"),
     }
 
-    settle_pool(&context.pool, &runtime);
+    settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
 
     let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
     if !buffers.failed && buffers.text.trim().is_empty() {
@@ -1959,7 +2012,17 @@ async fn finalize_turn(
             .db
             .update_message(&turn.assistant_message_id, &buffers.text, thinking, status)
     {
-        eprintln!("[g-harness] assistant message was not saved: {err}");
+        // An unsaved message is not a finished one: report the failure instead
+        // of a `Done` the UI could never read back from the database.
+        context.bridge.clear_if(&session_id, &turn.cancel);
+        emit(
+            &context.app,
+            &session_id,
+            PiEvent::Error {
+                message: format!("assistant message was not saved: {err}"),
+            },
+        );
+        return;
     }
 
     emit(
@@ -1970,9 +2033,6 @@ async fn finalize_turn(
             stopped,
         },
     );
-    context
-        .bridge
-        .finish_turn(&session_id, &turn.assistant_message_id);
     context.bridge.clear_if(&session_id, &turn.cancel);
 
     // The turn is closed; a warm spare may now be started for the next chat.
@@ -1983,14 +2043,11 @@ async fn finalize_turn(
 /// of leaving the assistant message streaming forever.
 fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuffers) {
     let session_id = runtime.chat_id();
-    let Some(turn) = context.bridge.current_turn(&session_id) else {
-        settle_pool(&context.pool, &runtime);
+    // Claim the turn atomically: a settle task may be running beside this exit,
+    // and only one of them may close the turn.
+    let Some(turn) = context.bridge.finish_turn(runtime.owner_id()) else {
         return;
     };
-    if !turn.belongs_to(&runtime) {
-        // A replacement process owns the chat now; this turn is not ours.
-        return;
-    }
     let detail = runtime_guard::truncate_output(
         &stderr_since(&context.stderr_tail, buffers.stderr_mark),
         30,
@@ -2020,7 +2077,17 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
             .db
             .update_message(&turn.assistant_message_id, &text, thinking, "error")
     {
-        eprintln!("[g-harness] assistant message was not saved: {err}");
+        // Do not report a message as finished when its final row was not saved.
+        context.bridge.clear_if(&session_id, &turn.cancel);
+        settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
+        emit(
+            &context.app,
+            &session_id,
+            PiEvent::Error {
+                message: format!("assistant message was not saved: {err}"),
+            },
+        );
+        return;
     }
     emit(
         &context.app,
@@ -2030,11 +2097,8 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
             stopped: true,
         },
     );
-    context
-        .bridge
-        .finish_turn(&session_id, &turn.assistant_message_id);
     context.bridge.clear_if(&session_id, &turn.cancel);
-    settle_pool(&context.pool, &runtime);
+    settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
 }
 
 impl PiBridge {
@@ -2052,18 +2116,16 @@ impl PiBridge {
         let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
         let pool = app.state::<AppState>().pool.clone();
 
-        self.begin_turn(
-            &ctx.session_id,
-            Arc::new(TurnContext {
-                assistant_message_id: ctx.assistant_message_id.clone(),
-                owner: Arc::downgrade(&runtime),
-                cancel: ctx.cancel.clone(),
-                context_window,
-                head_lines,
-                tail_lines,
-                servers: ctx.servers.clone(),
-            }),
-        );
+        self.begin_turn(Arc::new(TurnContext {
+            session_id: ctx.session_id.clone(),
+            assistant_message_id: ctx.assistant_message_id.clone(),
+            owner: runtime.owner_id(),
+            cancel: ctx.cancel.clone(),
+            context_window,
+            head_lines,
+            tail_lines,
+            servers: ctx.servers.clone(),
+        }));
         pool.mark_busy(&ctx.session_id, &ctx.assistant_message_id);
         let payload = json!({
             "id": runtime.next_request_id("prompt"),
@@ -2072,8 +2134,10 @@ impl PiBridge {
             "images": []
         });
         if let Err(err) = pool.write(&ctx.session_id, &payload) {
-            self.finish_turn(&ctx.session_id, &ctx.assistant_message_id);
-            pool.mark_settled(&ctx.session_id);
+            // The prompt never reached the process: give the turn back so it is
+            // not left registered and the chat is not left busy.
+            self.finish_turn(runtime.owner_id());
+            pool.mark_settled(&ctx.session_id, &ctx.assistant_message_id);
             return Err(err);
         }
         Ok(())
@@ -2777,6 +2841,71 @@ mod tests {
             system + skills + tools,
             estimate_tokens(&system_text),
             "components must add up to the measured prompt"
+        );
+    }
+
+    fn test_turn(owner: OwnerId, session: &str, message: &str) -> Arc<TurnContext> {
+        Arc::new(TurnContext {
+            session_id: session.to_string(),
+            assistant_message_id: message.to_string(),
+            owner,
+            cancel: Arc::new(AtomicBool::new(false)),
+            context_window: None,
+            head_lines: 80,
+            tail_lines: 120,
+            servers: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_turn_is_claimed_exactly_once_by_its_owner() {
+        let bridge = PiBridge::default();
+        let owner = OwnerId::test_id(1);
+        bridge.begin_turn(test_turn(owner, "s", "m1"));
+        assert!(bridge.turn_for_owner(owner).is_some());
+        assert!(
+            bridge.finish_turn(owner).is_some(),
+            "the owning process claims the turn"
+        );
+        assert!(
+            bridge.finish_turn(owner).is_none(),
+            "a second settle or exit must lose the claim"
+        );
+        assert!(bridge.turn_for_owner(owner).is_none());
+    }
+
+    #[test]
+    fn a_replacement_process_cannot_see_or_claim_an_older_turn() {
+        let bridge = PiBridge::default();
+        let old = OwnerId::test_id(1);
+        let new = OwnerId::test_id(2);
+        bridge.begin_turn(test_turn(old, "s", "m1"));
+        assert!(
+            bridge.turn_for_owner(new).is_none(),
+            "a replacement owner sees no turn for the same chat"
+        );
+        assert!(
+            bridge.finish_turn(new).is_none(),
+            "a replacement owner cannot claim it"
+        );
+        assert!(
+            bridge.turn_for_owner(old).is_some(),
+            "the older turn stays with its own process"
+        );
+    }
+
+    #[test]
+    fn clearing_a_session_drops_only_its_turns() {
+        let bridge = PiBridge::default();
+        let first = OwnerId::test_id(1);
+        let second = OwnerId::test_id(2);
+        bridge.begin_turn(test_turn(first, "session-a", "m1"));
+        bridge.begin_turn(test_turn(second, "session-b", "m2"));
+        bridge.clear("session-a");
+        assert!(bridge.turn_for_owner(first).is_none());
+        assert!(
+            bridge.turn_for_owner(second).is_some(),
+            "another chat's turn is not touched"
         );
     }
 

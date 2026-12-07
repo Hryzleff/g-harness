@@ -367,6 +367,29 @@ pub fn drift_verdict(
     }
 }
 
+/// Identity of one live `pi` process. A turn records the owner it started on
+/// and is looked up by that id, never by the chat id: a replacement process
+/// serves the same chat but has a new owner, so trailing events from the old
+/// process cannot land on the new turn (and vice versa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OwnerId(u64);
+
+static OWNER_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl OwnerId {
+    fn next() -> Self {
+        Self(OWNER_SEQ.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
+
+#[cfg(test)]
+impl OwnerId {
+    /// A fixed id for tests that must tell two owners apart.
+    pub(crate) fn test_id(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// Everything the tasks around a process need to know about it: the spawn-time
 /// configuration it serves, whether a turn is in flight, the pi session file it
 /// reported, and the assistant message currently being streamed.
@@ -375,6 +398,9 @@ pub struct RuntimeState {
     pub busy: bool,
     pub session_file: Option<PathBuf>,
     pub current_assistant: Option<String>,
+    /// Set once the pipe is unusable: the process can never take another
+    /// command, so `write` must fail instead of queueing into the void.
+    pub dead: bool,
 }
 
 /// How long a `get_state`/`get_entries`/`compact` style request may wait for its
@@ -416,6 +442,12 @@ impl ResponseRouter {
     pub fn fail_all(&self) {
         lock(&self.pending).clear();
     }
+
+    /// Forget the waiter for `id`. Called when a request gives up (timeout), so
+    /// a late response is ignored and the map does not keep dead senders.
+    pub fn cancel(&self, id: &str) {
+        lock(&self.pending).remove(id);
+    }
 }
 
 /// One live `pi --mode rpc` process plus the channels the surrounding tasks talk
@@ -442,6 +474,8 @@ pub struct PiRuntime {
     /// temporary id and is rebound to the adopting chat, so the reader must read
     /// the id from the process rather than keep a copy of its own.
     chat: Mutex<String>,
+    /// Stable identity of this process; turn ownership is keyed on it.
+    owner: OwnerId,
     request_seq: AtomicU64,
 }
 
@@ -463,9 +497,11 @@ impl PiRuntime {
                 busy: false,
                 session_file: None,
                 current_assistant: None,
+                dead: false,
             })),
             session_dir,
             chat: Mutex::new(session_id),
+            owner: OwnerId::next(),
             request_seq: AtomicU64::new(0),
         }
     }
@@ -473,6 +509,27 @@ impl PiRuntime {
     /// The chat this process serves right now.
     pub fn chat_id(&self) -> String {
         lock(&self.chat).clone()
+    }
+
+    /// Stable identity of this process; a turn is owned by exactly one of these.
+    pub fn owner_id(&self) -> OwnerId {
+        self.owner
+    }
+
+    /// Whether the pipe failed. A dead runtime refuses new commands until the
+    /// pool replaces it, so a caller cannot believe a prompt was delivered.
+    pub fn is_dead(&self) -> bool {
+        lock(&self.state).dead
+    }
+
+    /// Record that this process can no longer accept input and ask the child to
+    /// exit, so the pool's liveness check sees the same thing `write` does.
+    fn poison(&self) {
+        {
+            let mut state = lock(&self.state);
+            state.dead = true;
+        }
+        let _ = lock(&self.child).start_kill();
     }
 
     /// Re-point the process at the chat that adopted it, without a respawn.
@@ -495,6 +552,12 @@ impl PiRuntime {
     /// Queue one JSONL line for the writer task. Deliberately synchronous: it
     /// only touches the in-memory queue, never the pipe.
     pub fn enqueue(&self, payload: &serde_json::Value) -> Result<(), AppError> {
+        if self.is_dead() {
+            return Err(AppError::Other(format!(
+                "pi stopped accepting input for session {}",
+                self.chat_id()
+            )));
+        }
         let mut line = serde_json::to_string(payload)?;
         line.push('\n');
         lock(&self.pending).push(line);
@@ -547,14 +610,24 @@ pub fn spawn_writer(runtime: &Arc<PiRuntime>) -> tokio::task::JoinHandle<()> {
                 }
                 std::mem::take(&mut *pending)
             };
-            let mut stdin = runtime.stdin.lock().await;
-            for line in lines {
-                if stdin.write_all(line.as_bytes()).await.is_err() {
-                    return;
+            let mut failed = false;
+            {
+                let mut stdin = runtime.stdin.lock().await;
+                for line in lines {
+                    if stdin.write_all(line.as_bytes()).await.is_err()
+                        || stdin.flush().await.is_err()
+                    {
+                        failed = true;
+                        break;
+                    }
                 }
-                if stdin.flush().await.is_err() {
-                    return;
-                }
+            }
+            if failed {
+                // The pipe is gone: record it on the runtime and kill the child,
+                // so later `write` calls fail loudly instead of queueing into a
+                // process that will never answer.
+                runtime.poison();
+                return;
             }
         }
     })
@@ -580,10 +653,15 @@ pub async fn request(
     match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(_)) => Err(AppError::Other(format!("pi stopped before answering {id}"))),
-        Err(_) => Err(AppError::Other(format!(
-            "pi did not answer {id} within {} s",
-            REQUEST_TIMEOUT.as_secs()
-        ))),
+        Err(_) => {
+            // Nobody will ever resolve this id: drop the sender so the router
+            // does not keep a dead entry for every timed-out request.
+            runtime.responses.cancel(&id);
+            Err(AppError::Other(format!(
+                "pi did not answer {id} within {} s",
+                REQUEST_TIMEOUT.as_secs()
+            )))
+        }
     }
 }
 
@@ -656,7 +734,7 @@ impl PiPool {
         let Some(runtime) = self.get(session_id) else {
             return false;
         };
-        let alive = matches!(lock(&runtime.child).try_wait(), Ok(None));
+        let alive = !runtime.is_dead() && matches!(lock(&runtime.child).try_wait(), Ok(None));
         alive
     }
 
@@ -680,10 +758,14 @@ impl PiPool {
 
     /// The turn is over: the process stays alive but is idle again. The idle
     /// clock starts here, not at the prompt, so a long turn is not reaped the
-    /// moment it settles.
-    pub fn mark_settled(&self, session_id: &str) {
+    /// moment it settles. An older turn that settles late must not clear the
+    /// busy flag of the turn that replaced it.
+    pub fn mark_settled(&self, session_id: &str, assistant_message_id: &str) {
         if let Some(runtime) = self.get(session_id) {
             let mut state = lock(&runtime.state);
+            if state.current_assistant.as_deref() != Some(assistant_message_id) {
+                return;
+            }
             state.busy = false;
             state.current_assistant = None;
         }
@@ -739,9 +821,10 @@ impl PiPool {
         let Some(runtime) = self.get(session_id) else {
             return Err(not_running(session_id));
         };
-        // A registered runtime whose process exited would accept the line and
-        // never answer it; surface that as the same error instead of hanging.
-        if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
+        // A registered runtime whose process exited or whose pipe failed would
+        // accept the line and never answer it; surface that as the same error
+        // instead of hanging.
+        if runtime.is_dead() || !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
             return Err(not_running(session_id));
         }
         runtime.enqueue(payload)?;
@@ -1192,6 +1275,18 @@ mod tests {
         assert!(!router.resolve("missing", serde_json::json!({"ok": false})));
     }
 
+    #[tokio::test]
+    async fn a_cancelled_waiter_is_forgotten_so_a_late_response_is_ignored() {
+        let router = ResponseRouter::new();
+        let receiver = router.expect("a");
+        router.cancel("a");
+        assert!(receiver.await.is_err(), "the waiter is woken as cancelled");
+        assert!(
+            !router.resolve("a", serde_json::json!({"ok": true})),
+            "a late response finds no waiter"
+        );
+    }
+
     #[cfg(windows)]
     fn ping_runtime(session_id: &str, revision: ConfigRevision) -> PiRuntime {
         use std::process::Stdio;
@@ -1353,6 +1448,23 @@ mod tests {
         pool.drop_spare();
         assert!(!pool.has_spare());
         assert!(!pool.is_alive("spare-2"), "drop_spare kills the process");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn settling_an_older_turn_does_not_clear_a_newer_one() {
+        let pool = PiPool::new();
+        pool.register("s1", ping_runtime("s1", ConfigRevision(1)));
+        pool.mark_busy("s1", "older");
+        pool.mark_busy("s1", "newer");
+        pool.mark_settled("s1", "older");
+        assert!(
+            pool.is_busy("s1"),
+            "a late settle of the previous turn must not mark the chat idle"
+        );
+        pool.mark_settled("s1", "newer");
+        assert!(!pool.is_busy("s1"), "the owning turn settles the chat");
+        pool.drop_session("s1");
     }
 
     #[cfg(windows)]

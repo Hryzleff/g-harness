@@ -837,7 +837,10 @@ pub async fn send_prompt(
     }
     let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
 
-    state.bridge.cancel(&state.pool, &session.id).await;
+    // Abort the previous run before anything is written. A process that does not
+    // acknowledge the abort (10 s timeout included) is a hard error: sending a
+    // prompt into an agent that may still be streaming would be a lie.
+    state.bridge.cancel(&state.pool, &session.id).await?;
 
     let user_message =
         db.insert_message(&session.id, "user", &text, None, &input.attachments, "done")?;
@@ -955,8 +958,13 @@ pub async fn send_prompt(
         .await;
     if let Err(err) = outcome {
         // The command rejects so the UI shows the reason; the placeholder row
-        // must not stay "streaming" in the database.
-        let _ = db.update_message(&assistant.id, &err.to_string(), None, "error");
+        // must not stay "streaming" in the database, and a save failure must not
+        // be swallowed as if the message had been stored.
+        if let Err(save) = db.update_message(&assistant.id, &err.to_string(), None, "error") {
+            return Err(AppError::Other(format!(
+                "{err}. The assistant message could not be saved: {save}"
+            )));
+        }
         return Err(err);
     }
 
@@ -973,8 +981,9 @@ pub async fn cancel_generation(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
-    state.bridge.cancel(&state.pool, &session_id).await;
-    Ok(())
+    // Surface an abort pi did not acknowledge instead of pretending the run is
+    // stopped: the UI must not leave the chat in a "stopping" limbo.
+    state.bridge.cancel(&state.pool, &session_id).await
 }
 
 #[tauri::command]
