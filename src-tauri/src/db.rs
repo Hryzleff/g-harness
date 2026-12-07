@@ -518,8 +518,8 @@ impl Db {
     ) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE sessions SET pi_session_path = ?2, updated_at = ?3 WHERE id = ?1",
-            params![session_id, session_path, now_iso()],
+            "UPDATE sessions SET pi_session_path = ?2 WHERE id = ?1",
+            params![session_id, session_path],
         )?;
         Ok(())
     }
@@ -540,8 +540,8 @@ impl Db {
     pub fn set_pi_leaf(&self, session_id: &str, leaf_id: Option<&str>) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE sessions SET pi_leaf_id = ?2, updated_at = ?3 WHERE id = ?1",
-            params![session_id, leaf_id, now_iso()],
+            "UPDATE sessions SET pi_leaf_id = ?2 WHERE id = ?1",
+            params![session_id, leaf_id],
         )?;
         Ok(())
     }
@@ -1987,6 +1987,21 @@ mod tests {
             })
             .expect("session");
         assert_eq!(db.message_count(&session.id).expect("count"), 0);
+        let other = db
+            .insert_session(&NewSession {
+                title: "other",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("other session");
+        db.insert_message(&session.id, "user", "hi", None, &[], "done")
+            .expect("message");
+        assert_eq!(db.message_count(&session.id).expect("count"), 1);
+        assert_eq!(db.message_count(&other.id).expect("count"), 0);
         assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
         db.set_pi_session(&session.id, Some("C:/rt/s.jsonl"))
             .expect("path");
@@ -2001,5 +2016,7 @@ mod tests {
         );
         db.set_pi_leaf(&session.id, None).expect("clear");
         assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
+        db.set_pi_session(&session.id, None).expect("clear path");
+        assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
     }
 }
