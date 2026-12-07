@@ -45,6 +45,14 @@ impl BuiltinPolicy {
     pub fn any_files(&self) -> bool {
         self.enabled(LIST_FILES) || self.enabled(GREP_PROJECT)
     }
+
+    /// Enabled tool ids in deterministic (sorted) order, for prompt snapshots
+    /// and revision fingerprints.
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.enabled.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
 }
 
 pub fn is_known(id: &str) -> bool {
@@ -126,6 +134,14 @@ mod tests {
                 .enabled
         );
         assert!(policy(&db).expect("policy").enabled(SEARCH_SESSIONS));
+        assert_eq!(
+            policy(&db).expect("policy").ids(),
+            vec![
+                GREP_PROJECT.to_string(),
+                LIST_FILES.to_string(),
+                SEARCH_SESSIONS.to_string()
+            ]
+        );
         assert!(set_enabled(&db, "unknown", true).is_err());
     }
 }

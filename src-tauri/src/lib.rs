@@ -11,6 +11,7 @@ mod mcp_registry;
 mod memory_mcp;
 mod models;
 mod pi_bridge;
+mod pi_pool;
 mod runtime_guard;
 mod security;
 mod skills;
