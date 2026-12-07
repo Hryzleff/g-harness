@@ -1429,11 +1429,22 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const files = await api.pickAttachments();
       if (!files.length) return;
+      // Only a known oversize is rejected; the dialog reports no size for most
+      // files (`size: 0`), so those go through and the backend stays the judge.
+      const oversized = files.filter((file) => api.isOversizedImage(file));
+      if (oversized.length) {
+        const limitMiB = Math.round(api.MAX_IMAGE_BYTES / 1024 / 1024);
+        toast.error("Изображение слишком большое", {
+          description: `${oversized.map((file) => file.name).join(", ")} — лимит ${limitMiB} МиБ`,
+        });
+      }
+      const usable = files.filter((file) => !api.isOversizedImage(file));
+      if (!usable.length) return;
       const existing = new Set(get().attachments.map((item) => item.path));
       set({
         attachments: [
           ...get().attachments,
-          ...files.filter((file) => !existing.has(file.path)),
+          ...usable.filter((file) => !existing.has(file.path)),
         ],
       });
     } catch (error) {

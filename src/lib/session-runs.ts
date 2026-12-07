@@ -59,9 +59,9 @@ export function approvalFor(
 function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
   switch (event.type) {
     case "text_delta":
-      return { ...working(run), text: run.text + event.delta };
+      return { ...recovered(run), text: run.text + event.delta };
     case "thinking_delta":
-      return { ...working(run), thinking: run.thinking + event.delta };
+      return { ...recovered(run), thinking: run.thinking + event.delta };
     case "tool_call_start":
     case "tool_call_result":
       // Tool activity carries no transcript text of its own, it only proves the
@@ -116,4 +116,14 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
 function working(run: SessionRun): SessionRun {
   const live = { ...run, active: true };
   return run.status === "waiting-approval" ? live : { ...live, status: "streaming" };
+}
+
+/**
+ * A delta after an `error` proves the stream is alive again: the failure badge
+ * is stale and must not survive until the next `send`. A turn that never
+ * recovers keeps `lastError`, because `done` reads it as the failure marker.
+ */
+function recovered(run: SessionRun): SessionRun {
+  const live = working(run);
+  return live.lastError === undefined ? live : { ...live, lastError: undefined };
 }

@@ -379,10 +379,13 @@ describe("a mid-turn error does not end the turn", () => {
     const row = after.messagesBySession.a[0];
     expect(row.content).toBe("first second");
     expect(after.bufferedText("a")).toBe("first second");
-    // The failure is still visible, and the sidebar keeps the failed badge.
+    // The transcript still records that this turn hit an error...
     expect(row.error).toBe("boom");
     expect(row.status).toBe("error");
-    expect(after.sessionStatus("a")).toBe("error");
+    // ...but the stream recovered (`text_delta` after `error`), so the sidebar
+    // badge must not stay red until the next send.
+    expect(after.sessionStatus("a")).toBe("idle");
+    expect(after.runStates.a.lastError).toBeUndefined();
   });
 
   it("keeps the session busy so a second send cannot wipe the live turn", async () => {

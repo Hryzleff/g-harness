@@ -327,17 +327,56 @@ function extensionOf(name: string): string {
   return parts.length > 1 ? parts.pop()!.toLowerCase() : "file";
 }
 
+/** Image extensions pi turns into native `prompt.images` blocks (`image_mime` in pi_bridge.rs). */
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif"];
+
+/** Document extensions that keep the textual attachment path. */
+const DOCUMENT_EXTENSIONS = ["csv", "xlsx", "xls", "sql", "json", "txt", "md"];
+
+/**
+ * Everything the native attachment dialog offers. Images are listed first so the
+ * S5 image path is reachable, but both groups stay selectable in one dialog.
+ */
+export const ATTACHMENT_EXTENSIONS: readonly string[] = [
+  ...IMAGE_EXTENSIONS,
+  ...DOCUMENT_EXTENSIONS,
+];
+
+/** Two named dialog tabs; `ATTACHMENT_EXTENSIONS` is their union. */
+export const ATTACHMENT_FILTERS = [
+  { name: "Изображения", extensions: [...IMAGE_EXTENSIONS] },
+  { name: "Данные и документы", extensions: [...DOCUMENT_EXTENSIONS] },
+] as const;
+
+/**
+ * Client mirror of `pi_bridge::MAX_IMAGE_BYTES`: inline base64 blows up the rpc
+ * line, so an image over 10 MiB is refused before the prompt is sent.
+ */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+export function isImageAttachment(name: string): boolean {
+  return IMAGE_EXTENSIONS.includes(extensionOf(name));
+}
+
+/**
+ * True only for an image whose size is known to exceed the backend cap. The
+ * native dialog reports paths without sizes (`size: 0`), so an unknown size is
+ * never a rejection: the Rust side stays authoritative instead of the UI
+ * silently dropping a file it cannot measure.
+ */
+export function isOversizedImage(attachment: Attachment): boolean {
+  return attachment.size > MAX_IMAGE_BYTES && isImageAttachment(attachment.name);
+}
+
 export async function pickAttachments(): Promise<Attachment[]> {
   requireTauri();
   const selection = await openDialog({
     multiple: true,
     directory: false,
-    filters: [
-      {
-        name: "Данные и документы",
-        extensions: ["csv", "xlsx", "xls", "sql", "json", "txt", "md"],
-      },
-    ],
+    filters: ATTACHMENT_FILTERS.map((filter) => ({
+      name: filter.name,
+      extensions: [...filter.extensions],
+    })),
   });
   if (!selection) return [];
   const paths = Array.isArray(selection) ? selection : [selection];

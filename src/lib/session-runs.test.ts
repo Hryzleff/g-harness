@@ -134,6 +134,43 @@ describe("session status priority", () => {
     expect(statusOf(done, "b")).toBe("idle");
   });
 
+  it("a_failed_turn_keeps_the_error_badge", () => {
+    const failed = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+    // A turn that ends in failure has no later delta to prove the stream
+    // recovered, so the closing `done` must keep the marker.
+    const done = applyPiEvent(failed, "a", { type: "done", messageId: "m1", stopped: false });
+
+    expect(done.a.lastError).toBe("boom");
+    expect(statusOf(done, "a")).toBe("error");
+  });
+
+  it("a_recovered_stream_clears_the_error_badge", () => {
+    const failed = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+    // A delta after an error proves the stream is alive again; the sidebar must
+    // stop showing the failure without waiting for the next send.
+    const recovered = applyPiEvent(failed, "a", { type: "text_delta", delta: "again" });
+
+    expect(recovered.a.lastError).toBeUndefined();
+    expect(recovered.a.status).toBe("streaming");
+    expect(recovered.a.text).toBe("again");
+
+    const done = applyPiEvent(recovered, "a", {
+      type: "done",
+      messageId: "m1",
+      stopped: false,
+    });
+    expect(done.a.lastError).toBeUndefined();
+    expect(statusOf(done, "a")).toBe("idle");
+  });
+
+  it("clears the error badge when thinking recovers the stream", () => {
+    const failed = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+    const recovered = applyPiEvent(failed, "a", { type: "thinking_delta", delta: "hm" });
+
+    expect(recovered.a.lastError).toBeUndefined();
+    expect(recovered.a.status).toBe("streaming");
+  });
+
   it("shows one failure and one live stream at the same time", () => {
     const failedA = applyPiEvent(runs, "a", { type: "error", message: "boom" });
     const doneA = applyPiEvent(failedA, "a", {
