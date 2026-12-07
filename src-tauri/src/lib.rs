@@ -13,6 +13,7 @@ mod memory_mcp;
 mod models;
 mod pi_bridge;
 mod pi_pool;
+mod proxy_env;
 mod runtime_guard;
 mod security;
 mod shell_env;
