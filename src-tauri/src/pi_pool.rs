@@ -1,5 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use crate::error::AppError;
 
 /// Separator fed before every value so neighbouring fields cannot bleed into
 /// each other (`"ab" + "c"` must not hash like `"a" + "bc"`).
@@ -58,6 +61,47 @@ pub fn config_revision(inputs: &RevisionInputs<'_>) -> ConfigRevision {
     feed(&mut hasher, inputs.rules_text);
     feed(&mut hasher, inputs.skills_fingerprint);
     ConfigRevision(hasher.finish())
+}
+
+/// Directory holding pi session files for one chat: `<runtime>/pi/<id>/sessions`.
+pub fn session_dir(runtime_dir: &Path, session_id: &str) -> PathBuf {
+    runtime_dir.join("pi").join(session_id).join("sessions")
+}
+
+/// How the pi process should be started for a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bootstrap {
+    Create {
+        session_id: String,
+        session_dir: PathBuf,
+    },
+    Attach {
+        path: PathBuf,
+    },
+}
+
+const LEGACY_SESSION_MESSAGE: &str = "Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат; история доступна для чтения и через search_sessions";
+
+/// Decide how to bootstrap pi: create a fresh session, or attach to the stored
+/// session file. There are no silent fallbacks — a chat that has history but no
+/// reachable session file is an error, not an empty context.
+pub fn bootstrap_plan(
+    runtime_dir: &Path,
+    session_id: &str,
+    stored_session_path: Option<&str>,
+    message_count: i64,
+) -> Result<Bootstrap, AppError> {
+    match stored_session_path {
+        Some(path) if Path::new(path).is_file() => Ok(Bootstrap::Attach {
+            path: PathBuf::from(path),
+        }),
+        Some(_) => Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string())),
+        None if message_count > 0 => Err(AppError::Other(LEGACY_SESSION_MESSAGE.to_string())),
+        None => Ok(Bootstrap::Create {
+            session_id: session_id.to_string(),
+            session_dir: session_dir(runtime_dir, session_id),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -172,5 +216,44 @@ mod tests {
             ..base
         };
         assert_ne!(original, config_revision(&changed_order));
+    }
+
+    #[test]
+    fn bootstrap_creates_session_when_history_is_empty() {
+        let runtime = Path::new("C:/rt");
+        let plan = bootstrap_plan(runtime, "s1", None, 0).expect("create");
+        assert_eq!(
+            plan,
+            Bootstrap::Create {
+                session_id: "s1".into(),
+                session_dir: runtime.join("pi").join("s1").join("sessions"),
+            }
+        );
+    }
+
+    #[test]
+    fn bootstrap_attaches_when_session_file_exists() {
+        let dir = std::env::temp_dir().join(format!("gh-boot-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("session.jsonl");
+        std::fs::write(&file, "{\"type\":\"session\"}\n").expect("file");
+        let plan = bootstrap_plan(Path::new("C:/rt"), "s1", Some(file.to_str().unwrap()), 3)
+            .expect("attach");
+        assert_eq!(plan, Bootstrap::Attach { path: file });
+    }
+
+    #[test]
+    fn bootstrap_fails_when_history_exists_without_session_file() {
+        let err = bootstrap_plan(Path::new("C:/rt"), "s1", None, 3).expect_err("legacy");
+        let message = err.to_string();
+        assert!(message.contains("создайте новый чат"), "{message}");
+        assert!(message.contains("search_sessions"), "{message}");
+    }
+
+    #[test]
+    fn bootstrap_fails_when_stored_path_is_gone() {
+        let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some("C:/gone/session.jsonl"), 1)
+            .expect_err("missing");
+        assert!(err.to_string().contains("создайте новый чат"));
     }
 }
