@@ -188,10 +188,15 @@ export function ChatWorkspace() {
                         question={side.question}
                         answer={side.answer}
                         createdAt={side.createdAt}
+                        sessionId={activeSessionId ?? ""}
                       />
                     ))}
                     {pendingSide ? (
-                      <SideQuestionCard question={pendingSide.question} pending />
+                      <SideQuestionCard
+                        question={pendingSide.question}
+                        pending
+                        sessionId={activeSessionId ?? ""}
+                      />
                     ) : null}
                   </div>
                 ) : null}

@@ -12,11 +12,14 @@ export function SideQuestionCard({
   answer,
   createdAt,
   pending,
+  sessionId,
 }: {
   question: string;
   answer?: string;
   createdAt?: string;
   pending?: boolean;
+  /** Chat whose project folders a `path:line` link may open. */
+  sessionId: string;
 }) {
   return (
     <div className="animate-rise-in rounded-xl border border-dashed border-info/35 bg-info/[0.045] px-3.5 py-3">
@@ -52,7 +55,7 @@ export function SideQuestionCard({
         </div>
       ) : answer ? (
         <div className="mt-1.5 text-[12.5px] leading-relaxed">
-          <Markdown content={answer} />
+          <Markdown content={answer} sessionId={sessionId} />
         </div>
       ) : null}
     </div>
