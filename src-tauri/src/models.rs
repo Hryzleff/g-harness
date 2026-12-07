@@ -341,6 +341,12 @@ pub enum PiEvent {
         context_tokens: u64,
         context_window: Option<u64>,
     },
+    /// The process was (or will be) replaced without the chat being asked: the
+    /// history survives in the pi session file, but the warm context does not.
+    /// The UI must show this, never restart silently.
+    ContextRestarted {
+        reason: String,
+    },
     Done {
         message_id: String,
         stopped: bool,

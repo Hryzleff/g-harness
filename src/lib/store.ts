@@ -1280,6 +1280,14 @@ function handlePiEvent(
   const { sessionId, event } = payload;
   const state = get();
 
+  // A revision drain is never silent: show the reason even when the chat is in
+  // the background, because its warm context (and MCP connections) just went
+  // away and the next prompt pays a cold start.
+  if (event.type === "context_restarted") {
+    toast.warning("Контекст перезапущен", { description: event.reason });
+    void get().refreshContextStats(sessionId);
+  }
+
   if (state.activeSessionId !== sessionId) {
     if (event.type === "tool_approval_request") {
       // The session is no longer on screen, so the safest decision is to deny.
@@ -1346,6 +1354,9 @@ function handlePiEvent(
       break;
     case "usage_updated":
       void get().refreshContextStats(sessionId);
+      break;
+    case "context_restarted":
+      // The notice was raised above, before the visibility check.
       break;
     case "error":
       toast.error("Ошибка агента", { description: event.message });

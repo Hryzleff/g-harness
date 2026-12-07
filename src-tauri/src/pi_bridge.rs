@@ -18,14 +18,18 @@ use crate::masking;
 use crate::mcp_registry;
 use crate::models::*;
 use crate::pi_pool::{
-    self, bootstrap_plan, config_revision, drift_verdict, request, session_dir, Bootstrap,
-    ConfigRevision, DriftVerdict, OwnerId, PiPool, PiRuntime, RestartReason, Reuse, RevisionInputs,
-    SpareKey,
+    self, bootstrap_plan, config_revision, drift_verdict, request, request_with_timeout,
+    session_dir, Bootstrap, ConfigRevision, DriftVerdict, EntryLink, OwnerId, PiPool, PiRuntime,
+    RestartReason, Reuse, RevisionInputs, SpareKey,
 };
 use crate::runtime_guard;
 use crate::security;
 use crate::slash;
 use crate::AppState;
+
+/// `/compact` summarizes the whole conversation and may take minutes on a long
+/// session; the 10 s command deadline would cut it off mid-summary.
+const COMPACT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// The per-turn state the long-lived reader task needs in order to attribute
 /// events: which assistant message is streaming, how to cancel it, and the
@@ -68,8 +72,16 @@ impl PiBridge {
         flag
     }
 
-    fn begin_turn(&self, turn: Arc<TurnContext>) {
-        self.turns.lock().unwrap().insert(turn.owner, turn);
+    /// Claim the process's single turn slot. Returns `false` when a turn is
+    /// already streaming on this owner: a second prompt must be rejected, not
+    /// written into a busy pi and not allowed to overwrite the in-flight turn.
+    fn begin_turn(&self, turn: Arc<TurnContext>) -> bool {
+        let mut turns = self.turns.lock().unwrap();
+        if turns.contains_key(&turn.owner) {
+            return false;
+        }
+        turns.insert(turn.owner, turn);
+        true
     }
 
     /// The turn owned by `owner`, if it is still streaming.
@@ -120,8 +132,10 @@ impl PiBridge {
     /// killed: it answers with `agent_settled { aborted: true }` and stays warm.
     /// `abort` is acknowledged only once pi is idle again, so awaiting it hands
     /// the process over cleanly to a follow-up prompt. A session with no
-    /// process is already stopped, so that case is a no-op. A process that does
-    /// not acknowledge the abort (including the 10 s timeout) is an error: the
+    /// process, or a registered process that already exited, is already
+    /// stopped: the dead registration is dropped and the call succeeds instead
+    /// of hanging on an abort nobody can answer. A live process that does not
+    /// acknowledge the abort (including the 10 s timeout) is an error: the
     /// caller must not send a prompt into an agent that may still be streaming.
     pub async fn cancel(&self, pool: &PiPool, session_id: &str) -> Result<(), AppError> {
         if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
@@ -130,9 +144,25 @@ impl PiBridge {
         let Some(runtime) = pool.get(session_id) else {
             return Ok(());
         };
-        request(&runtime, json!({ "type": "abort" }))
-            .await
-            .map(|_| ())
+        if !pool.is_alive(session_id) {
+            // A crashed-but-registered process can never answer `abort`; leaving
+            // it registered would make this call (and every later send) wait
+            // for a reply that will never come.
+            pool.drop_session(session_id);
+            return Ok(());
+        }
+        request(&runtime, json!({ "type": "abort" })).await?;
+        // pi is idle now, but the settle task may still be closing the old
+        // turn's bookkeeping (busy flag, assistant row). Give it a moment so a
+        // cancel-then-prompt handoff is not rejected as busy; a genuinely stuck
+        // turn still ends in the caller's explicit `is_busy` error.
+        for _ in 0..200 {
+            if !pool.is_busy(session_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok(())
     }
 
     pub fn respond_confirmation(
@@ -252,6 +282,11 @@ pub struct GenerationContext {
     /// `/goal` is injected into the top layer of the system prompt.
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
+    /// `messages` rows that existed before this turn's user/assistant placeholders
+    /// were inserted. Bootstrap uses this snapshot, never a fresh count: by the
+    /// time the turn is prepared, the two new rows would make a brand-new chat
+    /// look like legacy history without a session file.
+    pub history_messages: i64,
 }
 
 /// `/btw` context: never written into the main dialogue history.
@@ -458,6 +493,10 @@ pub struct TurnPlan {
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
+    /// Snapshot of the chat's persisted message count at plan time. `send`
+    /// captures it before inserting the new user/assistant rows; a recomputed
+    /// count would misread a first turn as legacy history.
+    pub history_messages: i64,
 }
 
 impl TurnPlan {
@@ -475,6 +514,7 @@ impl TurnPlan {
             project_folders: ctx.project_folders.clone(),
             goal: ctx.goal.clone(),
             builtin: ctx.builtin.clone(),
+            history_messages: ctx.history_messages,
         }
     }
 }
@@ -513,6 +553,9 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         project_folders: project.map(|project| project.folders).unwrap_or_default(),
         goal: session.goal.clone(),
         builtin: builtin::policy(db)?,
+        // No turn rows are being inserted here (`/compact` and spare warmup read
+        // a chat that already exists), so the current count is the right one.
+        history_messages: db.message_count(session_id)?,
     })
 }
 
@@ -636,6 +679,11 @@ fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTur
     let mcp_json = serde_json::to_string(&mcp)?;
     let skills = skills_fingerprint(db, plan.project_id.as_deref())?;
     let revision = config_revision(&RevisionInputs {
+        connection_id: &model.id,
+        provider: &model.provider,
+        base_url: &model.base_url,
+        protocol: &model.protocol,
+        api_key: &model.api_key,
         model_id: &plan.model_id,
         thinking_level: &plan.thinking_level,
         execution_mode: &plan.execution_mode,
@@ -650,7 +698,7 @@ fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTur
         &state.runtime_dir,
         &plan.session_id,
         db.pi_session_path(&plan.session_id)?.as_deref(),
-        db.message_count(&plan.session_id)?,
+        plan.history_messages,
     )?;
 
     Ok(PreparedTurn {
@@ -1078,8 +1126,18 @@ async fn ensure_runtime(
             pool.drop_session(session_id);
         }
         Reuse::Restart(reason) => {
+            let reason = restart_reason(reason);
+            // §9.1: a revision drain is never silent. Tell the UI before the
+            // process (and its warm context) goes away.
+            emit(
+                app,
+                session_id,
+                PiEvent::ContextRestarted {
+                    reason: reason.to_string(),
+                },
+            );
             // The process is about to die: no assistant row may stay streaming.
-            bridge.abandon_turn(app, db, &pool, session_id, restart_reason(reason));
+            bridge.abandon_turn(app, db, &pool, session_id, reason);
             pool.drop_session(session_id);
             // A spare is not dropped unconditionally here: `take_spare` below
             // kills it when its revision no longer matches, and keeps it when
@@ -1113,7 +1171,7 @@ fn attach_path(bootstrap: &Bootstrap) -> Option<PathBuf> {
 fn restart_reason(reason: RestartReason) -> &'static str {
     match reason {
         RestartReason::RevisionChanged => {
-            "the model, thinking level, execution mode, MCP servers, rules, goal, skills or project folders changed"
+            "the model, model connection, thinking level, execution mode, MCP servers, rules, goal, skills or project folders changed"
         }
         RestartReason::ProcessExited => "the pi process exited",
     }
@@ -1311,7 +1369,7 @@ async fn bind_reported_session_inner(
             eprintln!("[g-harness] context window was not saved: {err}");
         }
     }
-    if let Some(leaf) = db.pi_leaf_id(session_id)? {
+    if let Some(stored_leaf) = db.pi_leaf_id(session_id)? {
         let entries = request(
             runtime,
             json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
@@ -1320,13 +1378,15 @@ async fn bind_reported_session_inner(
         let expected = attach
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from(&reported));
+        let leaf = response_leaf(&entries);
         if let DriftVerdict::Drifted(message) = drift_verdict(
             &expected,
             Some(&reported),
-            Some(&leaf),
-            &entry_ids(&entries),
+            Some(&stored_leaf),
+            leaf.as_deref(),
+            &response_entries(&entries),
         ) {
-            return Err(AppError::Other(message));
+            return Err(AppError::SessionDrift(message));
         }
     }
     Ok(())
@@ -1365,12 +1425,16 @@ async fn adopt_spare(
             Ok(value) if response_ok(&value) && !response_cancelled(&value) => {}
             Ok(value) => {
                 pool.drop_session(&spare_id);
-                eprintln!("[g-harness] warm spare did not switch to {session_id}: {value}");
+                let reason = format!("the warm spare could not switch to this session: {value}");
+                eprintln!("[g-harness] {reason}");
+                emit(app, session_id, PiEvent::ContextRestarted { reason });
                 return Ok(None);
             }
             Err(err) => {
                 pool.drop_session(&spare_id);
-                eprintln!("[g-harness] warm spare could not be switched: {err}");
+                let reason = format!("the warm spare could not switch to this session: {err}");
+                eprintln!("[g-harness] {reason}");
+                emit(app, session_id, PiEvent::ContextRestarted { reason });
                 return Ok(None);
             }
         }
@@ -1393,6 +1457,35 @@ fn response_cancelled(value: &Value) -> bool {
         .pointer("/data/cancelled")
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// Compaction bookkeeping reported with the `compact` response. Older or
+/// partial shapes yield `None` instead of fabricating a value; the caller keeps
+/// whatever is already stored.
+fn compaction_facts(value: &Value) -> (Option<i64>, Option<String>) {
+    let data = value.get("data");
+    let epoch = data
+        .and_then(|data| data.get("compactionEpoch"))
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            data.and_then(|data| data.get("epoch"))
+                .and_then(Value::as_i64)
+        })
+        .or_else(|| {
+            data.and_then(|data| data.get("compaction"))
+                .and_then(|compaction| compaction.get("epoch"))
+                .and_then(Value::as_i64)
+        });
+    let first_kept = ["firstKeptEntryId", "firstKeptEntryID"]
+        .iter()
+        .find_map(|key| data.and_then(|data| data.get(*key)).and_then(Value::as_str))
+        .or_else(|| {
+            data.and_then(|data| data.get("compaction"))
+                .and_then(|compaction| compaction.get("firstKeptEntryId"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+    (epoch, first_kept)
 }
 
 /// Start the single warm spare for a settled chat. The spare gets its own empty
@@ -1461,19 +1554,38 @@ async fn maybe_warm_spare(context: &ReaderContext, session_id: &str) {
     }
 }
 
-/// Ids of every entry pi reports; the stored leaf must be one of them.
-fn entry_ids(response: &Value) -> Vec<String> {
+/// Entries of pi's session tree as reported by `get_entries`: the id and the
+/// parent pointer are what the ancestry check needs.
+fn response_entries(response: &Value) -> Vec<EntryLink> {
     response
         .pointer("/data/entries")
         .and_then(Value::as_array)
         .map(|entries| {
             entries
                 .iter()
-                .filter_map(|entry| entry.get("id").and_then(Value::as_str))
-                .map(str::to_string)
+                .filter_map(|entry| {
+                    let id = entry.get("id").and_then(Value::as_str)?;
+                    let parent_id = entry
+                        .get("parentId")
+                        .or_else(|| entry.get("parent_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Some(EntryLink {
+                        id: id.to_string(),
+                        parent_id,
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The current leaf (`leafId`); ancestry is walked from here.
+fn response_leaf(response: &Value) -> Option<String> {
+    response
+        .pointer("/data/leafId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Everything the reader task needs for the whole life of one process. It holds
@@ -2108,15 +2220,25 @@ impl PiBridge {
     /// settles, and starts the next warm spare after `agent_settled`.
     pub async fn send(&self, ctx: GenerationContext, db: Arc<Db>) -> Result<(), AppError> {
         let app = ctx.app.clone();
+        let pool = app.state::<AppState>().pool.clone();
+        // A prompt must never reach a process that is still streaming: pi would
+        // reject it and the in-flight turn would be overwritten. The owner slot
+        // below is the authoritative guard; this early check keeps the error
+        // cheap and does not touch the agent files of a busy chat.
+        if pool.is_busy(&ctx.session_id) {
+            return Err(AppError::Other(format!(
+                "pi is still answering in session {}; wait for the current turn to settle before sending another prompt",
+                ctx.session_id
+            )));
+        }
         let plan = TurnPlan::from_context(&ctx);
         let prepared = prepare_turn(&app, &db, &plan)?;
         let head_lines = prepared.head_lines;
         let tail_lines = prepared.tail_lines;
         let context_window = prepared.model.context_window;
         let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
-        let pool = app.state::<AppState>().pool.clone();
 
-        self.begin_turn(Arc::new(TurnContext {
+        let turn = Arc::new(TurnContext {
             session_id: ctx.session_id.clone(),
             assistant_message_id: ctx.assistant_message_id.clone(),
             owner: runtime.owner_id(),
@@ -2125,7 +2247,16 @@ impl PiBridge {
             head_lines,
             tail_lines,
             servers: ctx.servers.clone(),
-        }));
+        });
+        if !self.begin_turn(turn) {
+            // Another prompt claimed this process between the busy check and
+            // here (two sends racing). Do not mark the chat busy or write a
+            // prompt: the caller reports the error and closes its placeholder.
+            return Err(AppError::Other(format!(
+                "another prompt is already running in session {}",
+                ctx.session_id
+            )));
+        }
         pool.mark_busy(&ctx.session_id, &ctx.assistant_message_id);
         let payload = json!({
             "id": runtime.next_request_id("prompt"),
@@ -2143,8 +2274,10 @@ impl PiBridge {
         Ok(())
     }
 
-    /// pi's native `/compact` on the chat's process, waking it when cold. The
-    /// summary lands in the pi session file, so SQLite needs no special case.
+    /// `/compact` on the chat's process, waking it when cold. The command is
+    /// awaited: `pi` answers once the summary is in the session file, and only
+    /// then does SQLite learn the compaction facts. A refusal or a timeout is
+    /// an error, so the UI never reports a compaction that did not happen.
     pub async fn compact(
         &self,
         session_id: &str,
@@ -2154,11 +2287,25 @@ impl PiBridge {
         let plan = session_turn_plan(db, session_id)?;
         let prepared = prepare_turn(app, db, &plan)?;
         let runtime = ensure_runtime(app, db, session_id, prepared).await?;
-        let pool = app.state::<AppState>().pool.clone();
-        pool.write(
-            session_id,
-            &json!({ "id": runtime.next_request_id("compact"), "type": "compact" }),
+        let response = request_with_timeout(
+            &runtime,
+            json!({ "id": runtime.next_request_id("compact"), "type": "compact" }),
+            COMPACT_TIMEOUT,
         )
+        .await
+        .map_err(|err| AppError::Other(format!("pi did not complete the compaction: {err}")))?;
+        if !response_ok(&response) || response_cancelled(&response) {
+            let detail = response
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("pi refused to compact the session");
+            return Err(AppError::Other(format!(
+                "context compaction failed: {detail}"
+            )));
+        }
+        let (epoch, first_kept) = compaction_facts(&response);
+        db.set_compaction_facts(session_id, epoch, first_kept.as_deref())?;
+        Ok(())
     }
 }
 
@@ -2861,7 +3008,7 @@ mod tests {
     fn a_turn_is_claimed_exactly_once_by_its_owner() {
         let bridge = PiBridge::default();
         let owner = OwnerId::test_id(1);
-        bridge.begin_turn(test_turn(owner, "s", "m1"));
+        assert!(bridge.begin_turn(test_turn(owner, "s", "m1")));
         assert!(bridge.turn_for_owner(owner).is_some());
         assert!(
             bridge.finish_turn(owner).is_some(),
@@ -2875,11 +3022,29 @@ mod tests {
     }
 
     #[test]
+    fn a_second_prompt_is_rejected_while_the_owner_slot_is_taken() {
+        let bridge = PiBridge::default();
+        let owner = OwnerId::test_id(1);
+        assert!(bridge.begin_turn(test_turn(owner, "s", "m1")));
+        assert!(
+            !bridge.begin_turn(test_turn(owner, "s", "m2")),
+            "a prompt racing the streaming turn must not overwrite it"
+        );
+        assert_eq!(
+            bridge
+                .turn_for_owner(owner)
+                .expect("the original turn")
+                .assistant_message_id,
+            "m1"
+        );
+    }
+
+    #[test]
     fn a_replacement_process_cannot_see_or_claim_an_older_turn() {
         let bridge = PiBridge::default();
         let old = OwnerId::test_id(1);
         let new = OwnerId::test_id(2);
-        bridge.begin_turn(test_turn(old, "s", "m1"));
+        assert!(bridge.begin_turn(test_turn(old, "s", "m1")));
         assert!(
             bridge.turn_for_owner(new).is_none(),
             "a replacement owner sees no turn for the same chat"
@@ -2899,8 +3064,8 @@ mod tests {
         let bridge = PiBridge::default();
         let first = OwnerId::test_id(1);
         let second = OwnerId::test_id(2);
-        bridge.begin_turn(test_turn(first, "session-a", "m1"));
-        bridge.begin_turn(test_turn(second, "session-b", "m2"));
+        assert!(bridge.begin_turn(test_turn(first, "session-a", "m1")));
+        assert!(bridge.begin_turn(test_turn(second, "session-b", "m2")));
         bridge.clear("session-a");
         assert!(bridge.turn_for_owner(first).is_none());
         assert!(
@@ -2916,6 +3081,70 @@ mod tests {
         assert!(!bridge.take_approval("session-b", "approval-1"));
         assert!(bridge.take_approval("session-a", "approval-1"));
         assert!(!bridge.take_approval("session-a", "approval-1"));
+    }
+
+    #[test]
+    fn reads_compaction_facts_from_the_compact_response() {
+        let (epoch, first_kept) = compaction_facts(&json!({
+            "success": true,
+            "data": { "compactionEpoch": 3, "firstKeptEntryId": "entry-9" }
+        }));
+        assert_eq!(epoch, Some(3));
+        assert_eq!(first_kept.as_deref(), Some("entry-9"));
+
+        let (epoch, first_kept) = compaction_facts(&json!({
+            "data": { "compaction": { "epoch": 4, "firstKeptEntryId": "entry-10" } }
+        }));
+        assert_eq!(epoch, Some(4));
+        assert_eq!(first_kept.as_deref(), Some("entry-10"));
+
+        // An older response shape must not invent bookkeeping.
+        assert_eq!(compaction_facts(&json!({ "success": true })), (None, None));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_a_crashed_runtime_drops_it_instead_of_hanging() {
+        use std::process::Stdio;
+        let pool = PiPool::new();
+        let mut child = tokio::process::Command::new("cmd")
+            .arg("/C")
+            .arg("ping")
+            .arg("-n")
+            .arg("10")
+            .arg("127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn ping");
+        let stdin = child.stdin.take().expect("stdin");
+        let runtime = pool.register(
+            "s1",
+            PiRuntime::new(
+                child,
+                stdin,
+                ConfigRevision(1),
+                PathBuf::from("C:/rt/pi/s1/sessions"),
+                "s1".to_string(),
+            ),
+        );
+        let _ = runtime.child.lock().unwrap().start_kill();
+        for _ in 0..200 {
+            if !pool.is_alive("s1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!pool.is_alive("s1"), "the child must be dead before cancel");
+
+        let bridge = PiBridge::default();
+        tokio::time::timeout(Duration::from_secs(1), bridge.cancel(&pool, "s1"))
+            .await
+            .expect("cancel must not wait for an abort a dead process cannot answer")
+            .expect("a dead runtime is already stopped");
+        assert!(pool.get("s1").is_none(), "the dead runtime is forgotten");
     }
 
     #[test]

@@ -86,14 +86,16 @@ Notes:
   and revision, and a new chat that asks for the same `(working_dir, ConfigRevision)` key adopts
   it (`switch_session` when the chat already has a session file, otherwise the spare's empty
   session) instead of paying a cold start. The key covers every spawn-time input: model,
-  thinking level, execution mode, MCP config, rules, goal, skills, and project folders. There is
-  at most one spare; a spare that does not match a chat is killed, never silently reused, and
-  the chat starts normally.
+  thinking level, execution mode, MCP config, rules, goal, skills, and project folders.
+  There is at most one spare for the whole app in this slice (per-`working_dir` keying is
+  deferred): a spare that does not match a chat is killed, never silently reused, and the
+  chat starts normally.
 - **Revision change.** `pi` only applies `--system-prompt`, `--tools`, `--thinking`, `--model`
   and `--agent-dir` at spawn, so a changed revision replaces the process lazily on the next
-  `prompt`/`compact`. If a turn is still streaming when the process is replaced, its assistant
-  row is closed as `error` with an explicit reason before the kill — the UI is never left on a
-  stream that cannot finish.
+  `prompt`/`compact`. A drain emits `context_restarted { reason }` before the process dies, so
+  the UI never shows a silent restart. If a turn is still streaming when the process is
+  replaced, its assistant row is closed as `error` with an explicit reason before the kill —
+  the UI is never left on a stream that cannot finish.
 - **Unload.** Deleting a chat, changing the model, a revision restart, the idle sweep, and app
   exit all end the process. `Drop for PiRuntime` plus `kill_on_drop(true)` guarantee that no
   `pi` process outlives the app.
@@ -179,7 +181,8 @@ Abort the current turn (the process stays alive):
 {"type":"abort"}
 ```
 
-Compact the live session:
+Compact the live session (the bridge awaits the reply for up to 180 s and
+persists `compactionEpoch` / `firstKeptEntryId`; `success:false` is an error):
 
 ```json
 {"id":"compact-2","type":"compact"}
@@ -238,6 +241,7 @@ Channel `pi://event`:
     | { type: "tool_call_start"; toolCall: ToolCall }
     | { type: "tool_call_result"; toolCallId: string; result: ToolResult; status: string; durationMs: number }
     | { type: "error"; message: string }
+    | { type: "context_restarted"; reason: string }
     | { type: "done"; messageId: string; stopped: boolean }
 }
 ```
@@ -262,19 +266,22 @@ purpose, and `Drop for PiRuntime` makes an orphan impossible even if a task is c
 ## History consistency
 
 SQLite is the authority for the UI and the audit log; the `pi` session file is the authority for
-the model context. The two are tied together by two columns:
+the model context. The two are tied together by these columns:
 
 - `sessions.pi_session_path` — the file `pi` reported from `get_state` when the chat's process
   was created or adopted.
 - `sessions.pi_leaf_id` — the `leafId` reported by `get_entries` after every `agent_settled`.
+- `sessions.compaction_epoch` / `sessions.first_kept_entry_id` — bookkeeping from the awaited
+  `compact` response.
 
 On a cold start the bridge verifies the binding *before* the first prompt:
 
 1. `get_state.sessionFile` must equal `pi_session_path` (path comparison is platform-correct:
    separators and Windows letter case do not matter);
-2. when `pi_leaf_id` is recorded, it must be present in `get_entries` — either the current leaf
-   or one of its ancestors. A leaf that advanced during the last aborted/errored turn is
-   therefore still consistent.
+2. when `pi_leaf_id` is recorded, it must be the current `leafId` or a **real ancestor** when
+   walking `parentId` from `leafId`. A leaf that advanced during the last aborted/errored turn is
+   therefore still consistent; a leaf on a sibling or abandoned branch is rejected even though it
+   still appears in `get_entries`.
    `messageCount` is never used: compaction lowers it.
 
 A chat created before the stateful RPC switch, or one whose session file disappeared, has

@@ -25,6 +25,14 @@ pub struct ConfigRevision(pub u64);
 /// The spawn-time inputs that go into a [`ConfigRevision`].
 #[derive(Clone, Copy)]
 pub struct RevisionInputs<'a> {
+    // The connection is part of the spawn: `models.json` and the child env are
+    // written from it, and a live process keeps the endpoint and key it was
+    // started with. Editing them in place therefore has to invalidate it.
+    pub connection_id: &'a str,
+    pub provider: &'a str,
+    pub base_url: &'a str,
+    pub protocol: &'a str,
+    pub api_key: &'a str,
     pub model_id: &'a str,
     pub thinking_level: &'a str,
     pub execution_mode: &'a str,
@@ -50,8 +58,21 @@ fn feed_list(hasher: &mut DefaultHasher, values: &[String]) {
     }
 }
 
+/// A short fingerprint of an API key. The revision only has to notice that the
+/// key changed; the secret itself never enters the revision value.
+fn key_fingerprint(key: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    feed(&mut hasher, key);
+    format!("{:016x}", hasher.finish())
+}
+
 pub fn config_revision(inputs: &RevisionInputs<'_>) -> ConfigRevision {
     let mut hasher = DefaultHasher::new();
+    feed(&mut hasher, inputs.connection_id);
+    feed(&mut hasher, inputs.provider);
+    feed(&mut hasher, inputs.base_url);
+    feed(&mut hasher, inputs.protocol);
+    feed(&mut hasher, &key_fingerprint(inputs.api_key));
     feed(&mut hasher, inputs.model_id);
     feed(&mut hasher, inputs.thinking_level);
     feed(&mut hasher, inputs.execution_mode);
@@ -338,11 +359,44 @@ fn path_part_eq(left: &OsStr, right: &OsStr) -> bool {
     left == right
 }
 
+/// One entry of pi's session tree: enough to walk the branch the stored leaf is
+/// expected to live on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryLink {
+    pub id: String,
+    pub parent_id: Option<String>,
+}
+
+/// Whether `leaf` is `current` itself or a real ancestor of it. Walks the
+/// `parentId` chain, so a leaf that merely exists elsewhere in the file (a
+/// sibling or an abandoned branch) is not accepted.
+fn leaf_is_on_branch(leaf: &str, current: &str, entries: &[EntryLink]) -> bool {
+    let parents: HashMap<&str, Option<&str>> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.parent_id.as_deref()))
+        .collect();
+    let mut cursor = Some(current);
+    let mut steps = 0usize;
+    while let Some(id) = cursor {
+        if id == leaf {
+            return true;
+        }
+        steps += 1;
+        if steps > parents.len() + 1 {
+            // A cyclic or foreign chain says nothing about the stored leaf.
+            return false;
+        }
+        cursor = parents.get(id).copied().flatten();
+    }
+    false
+}
+
 pub fn drift_verdict(
     expected_session_file: &Path,
     actual_session_file: Option<&str>,
     stored_leaf: Option<&str>,
-    seen_entry_ids: &[String],
+    current_leaf: Option<&str>,
+    entries: &[EntryLink],
 ) -> DriftVerdict {
     let same = match actual_session_file {
         Some(actual) => same_path(expected_session_file, Path::new(actual)),
@@ -358,12 +412,19 @@ pub fn drift_verdict(
     match stored_leaf {
         // Nothing recorded yet: the next response pins the leaf.
         None => DriftVerdict::Consistent,
-        // The leaf advanced, but the stored leaf is still an ancestor, so the
-        // stored branch is intact and history replays correctly.
-        Some(leaf) if seen_entry_ids.iter().any(|id| id == leaf) => DriftVerdict::Consistent,
-        Some(leaf) => DriftVerdict::Drifted(format!(
-            "pi session leaf {leaf} is not an ancestor of the current session"
-        )),
+        // The leaf advanced, but the stored leaf is still an ancestor of the
+        // current one, so the stored branch is intact and history replays.
+        Some(leaf) => match current_leaf {
+            Some(current) if leaf_is_on_branch(leaf, current, entries) => DriftVerdict::Consistent,
+            Some(current) => DriftVerdict::Drifted(format!(
+                "pi session leaf {leaf} is not on the branch that ends at {current}"
+            )),
+            // Without a current leaf the ancestry cannot be proven; fail closed
+            // instead of accepting a leaf that merely appears in the file.
+            None => DriftVerdict::Drifted(format!(
+                "pi did not report a current leaf to confirm the stored leaf {leaf}"
+            )),
+        },
     }
 }
 
@@ -638,7 +699,18 @@ pub fn spawn_writer(runtime: &Arc<PiRuntime>) -> tokio::task::JoinHandle<()> {
 /// silent process into an explicit error instead of a hung turn.
 pub async fn request(
     runtime: &Arc<PiRuntime>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    request_with_timeout(runtime, payload, REQUEST_TIMEOUT).await
+}
+
+/// [`request`] with a caller-chosen deadline. `/compact` legitimately spends
+/// far longer than 10 s summarizing a long history, so it must not be cut off
+/// by the default request timeout.
+pub async fn request_with_timeout(
+    runtime: &Arc<PiRuntime>,
     mut payload: serde_json::Value,
+    deadline: Duration,
 ) -> Result<serde_json::Value, AppError> {
     let id = match payload.get("id").and_then(serde_json::Value::as_str) {
         Some(id) => id.to_string(),
@@ -650,7 +722,7 @@ pub async fn request(
     };
     let receiver = runtime.request_handle(&id);
     runtime.enqueue(&payload)?;
-    match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
+    match tokio::time::timeout(deadline, receiver).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(_)) => Err(AppError::Other(format!("pi stopped before answering {id}"))),
         Err(_) => {
@@ -659,7 +731,7 @@ pub async fn request(
             runtime.responses.cancel(&id);
             Err(AppError::Other(format!(
                 "pi did not answer {id} within {} s",
-                REQUEST_TIMEOUT.as_secs()
+                deadline.as_secs()
             )))
         }
     }
@@ -904,6 +976,18 @@ impl PiPool {
         self.drop_session(&session_id);
     }
 
+    /// Kill the spare only when it was prepared for `working_dir`. Deleting a
+    /// chat must not throw away a spare another chat in the same directory can
+    /// still adopt.
+    pub fn drop_spare_for(&self, working_dir: &Path) {
+        let matches = lock(&self.spare)
+            .as_ref()
+            .is_some_and(|(key, _)| same_path(&key.working_dir, working_dir));
+        if matches {
+            self.drop_spare();
+        }
+    }
+
     /// Move a live runtime from the id it was registered under to another,
     /// without killing it. Used when a warm spare is handed to a real chat: the
     /// process and its reader keep running, only the chat binding changes.
@@ -939,6 +1023,11 @@ mod tests {
         let folders = vec!["C:/work".to_string()];
         let builtin = vec!["analyze_file".to_string()];
         let base = RevisionInputs {
+            connection_id: "conn-1",
+            provider: "ollama",
+            base_url: "http://127.0.0.1:11434/v1",
+            protocol: "openai-completions",
+            api_key: "secret-a",
             model_id: "gpt-4.1",
             thinking_level: "medium",
             execution_mode: "smart",
@@ -953,6 +1042,26 @@ mod tests {
         assert_eq!(original, config_revision(&base));
 
         let variants = [
+            RevisionInputs {
+                connection_id: "conn-2",
+                ..base_clone(&base)
+            },
+            RevisionInputs {
+                provider: "openai",
+                ..base_clone(&base)
+            },
+            RevisionInputs {
+                base_url: "https://api.example.com/v1",
+                ..base_clone(&base)
+            },
+            RevisionInputs {
+                protocol: "anthropic-messages",
+                ..base_clone(&base)
+            },
+            RevisionInputs {
+                api_key: "secret-b",
+                ..base_clone(&base)
+            },
             RevisionInputs {
                 model_id: "gpt-5",
                 ..base_clone(&base)
@@ -988,11 +1097,50 @@ mod tests {
     }
 
     #[test]
+    fn revision_changes_when_the_connection_endpoint_changes() {
+        let folders = vec![];
+        let builtin = vec![];
+        let base = RevisionInputs {
+            connection_id: "conn-1",
+            provider: "ollama",
+            base_url: "http://127.0.0.1:11434/v1",
+            protocol: "openai-completions",
+            api_key: "secret-a",
+            model_id: "m",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            goal: None,
+            builtin_ids: &builtin,
+            project_folders: &folders,
+            mcp_json: "",
+            rules_text: "",
+            skills_fingerprint: "",
+        };
+        let moved = RevisionInputs {
+            base_url: "https://api.example.com/v1",
+            ..base
+        };
+        assert_ne!(config_revision(&base), config_revision(&moved));
+        // The key is compared by fingerprint, so two different secrets must not
+        // collapse into the same revision.
+        let rekeyed = RevisionInputs {
+            api_key: "secret-b",
+            ..base
+        };
+        assert_ne!(config_revision(&base), config_revision(&rekeyed));
+    }
+
+    #[test]
     fn revision_distinguishes_folder_and_builtin_lists() {
         let a = vec!["C:/a".to_string(), "C:/b".to_string()];
         let b = vec!["C:/b".to_string(), "C:/a".to_string()];
         let builtin = vec![];
         let base = RevisionInputs {
+            connection_id: "conn-1",
+            provider: "ollama",
+            base_url: "http://127.0.0.1:11434/v1",
+            protocol: "openai-completions",
+            api_key: "",
             model_id: "m",
             thinking_level: "off",
             execution_mode: "smart",
@@ -1017,6 +1165,11 @@ mod tests {
         let different = vec!["analyze_file".to_string(), "grep_project".to_string()];
         let reordered = vec!["list_files".to_string(), "analyze_file".to_string()];
         let base = RevisionInputs {
+            connection_id: "conn-1",
+            provider: "ollama",
+            base_url: "http://127.0.0.1:11434/v1",
+            protocol: "openai-completions",
+            api_key: "",
             model_id: "m",
             thinking_level: "off",
             execution_mode: "smart",
@@ -1199,29 +1352,66 @@ mod tests {
         assert_eq!(idle_secs(Some("soon")), DEFAULT_IDLE_SECS);
     }
 
+    /// A linear `a <- b <- c` chain with `ids[0]` as the root.
+    fn chain(ids: &[&str]) -> Vec<EntryLink> {
+        ids.iter()
+            .enumerate()
+            .map(|(index, id)| EntryLink {
+                id: (*id).to_string(),
+                parent_id: index.checked_sub(1).map(|prev| ids[prev].to_string()),
+            })
+            .collect()
+    }
+
     #[test]
-    fn drift_accepts_leaf_that_advanced_but_keeps_ancestor() {
+    fn drift_accepts_an_ancestor_but_rejects_a_sibling_branch() {
         let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
-        let seen = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut entries = chain(&["a", "b", "c"]);
+        // `x` is a sibling of `b`: it exists in the file, but not on c's branch.
+        entries.push(EntryLink {
+            id: "x".to_string(),
+            parent_id: Some("a".to_string()),
+        });
+        let actual = Some("C:/rt/pi/s1/sessions/x.jsonl");
         assert_eq!(
-            drift_verdict(
-                expected,
-                Some("C:/rt/pi/s1/sessions/x.jsonl"),
-                Some("a"),
-                &seen
-            ),
+            drift_verdict(expected, actual, Some("a"), Some("c"), &entries),
+            DriftVerdict::Consistent
+        );
+        assert_eq!(
+            drift_verdict(expected, actual, Some("c"), Some("c"), &entries),
             DriftVerdict::Consistent
         );
         assert!(matches!(
-            drift_verdict(expected, Some("C:/other.jsonl"), Some("a"), &seen),
+            drift_verdict(expected, actual, Some("x"), Some("c"), &entries),
+            DriftVerdict::Drifted(_)
+        ));
+        assert!(matches!(
+            drift_verdict(expected, actual, Some("zzz"), Some("c"), &entries),
             DriftVerdict::Drifted(_)
         ));
         assert!(matches!(
             drift_verdict(
                 expected,
+                Some("C:/other.jsonl"),
+                Some("a"),
+                Some("c"),
+                &entries
+            ),
+            DriftVerdict::Drifted(_)
+        ));
+    }
+
+    #[test]
+    fn drift_fails_closed_when_no_current_leaf_is_reported() {
+        let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
+        let entries = chain(&["a", "b"]);
+        assert!(matches!(
+            drift_verdict(
+                expected,
                 Some("C:/rt/pi/s1/sessions/x.jsonl"),
-                Some("zzz"),
-                &seen
+                Some("a"),
+                None,
+                &entries
             ),
             DriftVerdict::Drifted(_)
         ));
@@ -1231,7 +1421,13 @@ mod tests {
     fn drift_is_consistent_before_the_first_leaf_is_recorded() {
         let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
         assert_eq!(
-            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), None, &[]),
+            drift_verdict(
+                expected,
+                Some("C:/rt/pi/s1/sessions/x.jsonl"),
+                None,
+                None,
+                &[]
+            ),
             DriftVerdict::Consistent
         );
     }
@@ -1452,6 +1648,31 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn deleting_a_chat_only_drops_a_spare_of_its_own_directory() {
+        let pool = PiPool::new();
+        pool.register("spare-1", ping_runtime("spare-1", ConfigRevision(2)));
+        pool.set_spare(
+            SpareKey {
+                working_dir: PathBuf::from("C:/p"),
+                revision: ConfigRevision(2),
+            },
+            "spare-1".to_string(),
+        );
+        pool.drop_spare_for(Path::new("C:/other"));
+        assert!(
+            pool.has_spare(),
+            "a spare prepared for another directory must survive"
+        );
+        pool.drop_spare_for(Path::new("C:/p"));
+        assert!(!pool.has_spare(), "the spare of the deleted chat is gone");
+        assert!(
+            !pool.is_alive("spare-1"),
+            "drop_spare_for kills the process"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn settling_an_older_turn_does_not_clear_a_newer_one() {
         let pool = PiPool::new();
         pool.register("s1", ping_runtime("s1", ConfigRevision(1)));
@@ -1471,14 +1692,15 @@ mod tests {
     #[test]
     fn drift_compares_session_paths_like_windows_does() {
         let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
-        let seen = vec!["a".to_string()];
+        let entries = chain(&["a"]);
         // Same file, echoed by pi with backslashes and a different letter case.
         assert_eq!(
             drift_verdict(
                 expected,
                 Some("c:\\RT\\pi\\s1\\sessions\\x.jsonl"),
                 Some("a"),
-                &seen
+                Some("a"),
+                &entries
             ),
             DriftVerdict::Consistent
         );
@@ -1488,13 +1710,14 @@ mod tests {
                 expected,
                 Some("C:/rt/pi/s1/sessions/y.jsonl"),
                 Some("a"),
-                &seen
+                Some("a"),
+                &entries
             ),
             DriftVerdict::Drifted(_)
         ));
         // A missing reported path stays fail-closed.
         assert!(matches!(
-            drift_verdict(expected, None, Some("a"), &seen),
+            drift_verdict(expected, None, Some("a"), Some("a"), &entries),
             DriftVerdict::Drifted(_)
         ));
     }

@@ -70,6 +70,8 @@ impl Db {
                 goal        TEXT,
                 pi_session_path TEXT,
                 pi_leaf_id  TEXT,
+                compaction_epoch INTEGER NOT NULL DEFAULT 0,
+                first_kept_entry_id TEXT,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             );
@@ -254,6 +256,18 @@ impl Db {
         }
         if !column_exists(&conn, "sessions", "pi_leaf_id") {
             conn.execute("ALTER TABLE sessions ADD COLUMN pi_leaf_id TEXT", [])?;
+        }
+        if !column_exists(&conn, "sessions", "compaction_epoch") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN compaction_epoch INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "sessions", "first_kept_entry_id") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN first_kept_entry_id TEXT",
+                [],
+            )?;
         }
         if !column_exists(&conn, "model_connections", "models_json") {
             conn.execute(
@@ -557,6 +571,37 @@ impl Db {
             .optional()?
             .flatten();
         Ok(leaf)
+    }
+
+    /// Compaction bookkeeping reported by pi after a `/compact`. A missing part
+    /// of the report keeps the stored value instead of erasing it.
+    pub fn set_compaction_facts(
+        &self,
+        session_id: &str,
+        epoch: Option<i64>,
+        first_kept_entry_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET
+                compaction_epoch = COALESCE(?2, compaction_epoch),
+                first_kept_entry_id = COALESCE(?3, first_kept_entry_id)
+             WHERE id = ?1",
+            params![session_id, epoch, first_kept_entry_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn compaction_facts(&self, session_id: &str) -> Result<(i64, Option<String>), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let facts = conn
+            .query_row(
+                "SELECT compaction_epoch, first_kept_entry_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        Ok(facts.unwrap_or((0, None)))
     }
 
     pub fn message_count(&self, session_id: &str) -> Result<i64, AppError> {
@@ -2026,6 +2071,39 @@ mod tests {
         assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
         db.set_pi_session(&session.id, None).expect("clear path");
         assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
+    }
+
+    #[test]
+    fn stores_compaction_facts_and_defaults_them_for_old_rows() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "t",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        assert_eq!(
+            db.compaction_facts(&session.id).expect("defaults"),
+            (0, None)
+        );
+        db.set_compaction_facts(&session.id, Some(2), Some("entry-7"))
+            .expect("facts");
+        assert_eq!(
+            db.compaction_facts(&session.id).expect("facts"),
+            (2, Some("entry-7".to_string()))
+        );
+        // A partial report keeps what was already stored.
+        db.set_compaction_facts(&session.id, Some(3), None)
+            .expect("epoch only");
+        assert_eq!(
+            db.compaction_facts(&session.id).expect("facts"),
+            (3, Some("entry-7".to_string()))
+        );
     }
 
     #[test]

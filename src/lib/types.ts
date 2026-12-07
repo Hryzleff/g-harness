@@ -296,6 +296,7 @@ export type PiEvent =
   | { type: "tool_approval_request"; approvalId: string; title: string; message: string }
   | { type: "error"; message: string }
   | { type: "usage_updated"; contextTokens: number; contextWindow?: number | null }
+  | { type: "context_restarted"; reason: string }
   | { type: "done"; messageId: string; stopped: boolean };
 
 export type PiEventEnvelope = {

@@ -241,6 +241,18 @@ pub fn delete_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
+    // A spare belongs to a working directory, not to a chat. Deleting this chat
+    // must only retire the spare it prepared; a spare another chat in the same
+    // folder can adopt stays. A chat without a project has a per-chat workspace,
+    // so no shared spare can belong to it.
+    let working_dir = state
+        .db
+        .get_session(&session_id)
+        .ok()
+        .and_then(|session| session.project_id)
+        .and_then(|project_id| customizations::build(&state.db, &project_id).ok())
+        .and_then(|snapshot| snapshot.working_dir);
+
     // A turn may still be streaming on the process about to die; close it first
     // so neither the UI nor SQLite is left with a message that never finishes.
     state.bridge.abandon_turn(
@@ -252,8 +264,27 @@ pub fn delete_session(
     );
     state.bridge.clear(&session_id);
     state.pool.drop_session(&session_id);
-    state.pool.drop_spare();
-    state.db.delete_session(&session_id)
+    if let Some(dir) = working_dir.as_deref() {
+        state.pool.drop_spare_for(dir);
+    }
+
+    state.db.delete_session(&session_id)?;
+
+    // pi session files live outside SQLite; remove this chat's runtime dir only
+    // after the row is gone, so a failed delete leaves the history recoverable.
+    let dir = state
+        .runtime_dir
+        .join("pi")
+        .join(pi_pool::safe_session_key(&session_id));
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!(
+                "[g-harness] runtime dir {} was not removed: {err}",
+                dir.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -842,6 +873,11 @@ pub async fn send_prompt(
     // prompt into an agent that may still be streaming would be a lie.
     state.bridge.cancel(&state.pool, &session.id).await?;
 
+    // The bootstrap decision needs the history count *before* this turn's rows
+    // exist: after the inserts a brand-new chat would look like a legacy session
+    // with messages but no pi session file.
+    let history_messages = db.message_count(&session.id)?;
+
     let user_message =
         db.insert_message(&session.id, "user", &text, None, &input.attachments, "done")?;
     let assistant = db.insert_message(&session.id, "assistant", "", None, &[], "streaming")?;
@@ -952,6 +988,7 @@ pub async fn send_prompt(
                 project_id: project_id.clone(),
                 goal: session.goal.clone(),
                 builtin: builtin_policy,
+                history_messages,
             },
             db.clone(),
         )
@@ -1460,6 +1497,34 @@ mod tests {
         let state = test_state(db);
         let plan = bootstrap_for_session(&state, &session.id).expect("bootstrap");
         assert!(matches!(plan, pi_pool::Bootstrap::Create { .. }));
+    }
+
+    #[test]
+    fn a_new_chat_bootstraps_even_after_its_first_rows_are_written() {
+        let db = Db::open_in_memory().expect("db");
+        let session = local_session(&db);
+        // `send_prompt` snapshots the count before inserting this turn's rows.
+        let before_turn = db.message_count(&session.id).expect("count");
+        assert_eq!(before_turn, 0);
+        db.insert_message(&session.id, "user", "hello", None, &[], "done")
+            .expect("user row");
+        db.insert_message(&session.id, "assistant", "", None, &[], "streaming")
+            .expect("assistant row");
+        assert_eq!(db.message_count(&session.id).expect("count"), 2);
+
+        let plan = pi_pool::bootstrap_plan(
+            &std::path::PathBuf::from("C:/rt"),
+            &session.id,
+            None,
+            before_turn,
+        )
+        .expect("a first turn must create a session");
+        assert!(matches!(plan, pi_pool::Bootstrap::Create { .. }));
+        // The regression guard: re-reading the count here would refuse the chat.
+        assert!(
+            pi_pool::bootstrap_plan(&std::path::PathBuf::from("C:/rt"), &session.id, None, 2)
+                .is_err()
+        );
     }
 
     #[test]
