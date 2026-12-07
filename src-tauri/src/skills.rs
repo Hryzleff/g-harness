@@ -143,7 +143,59 @@ fn read_skill(
         project_id: project_id.map(str::to_string),
         token_estimate: (content.chars().count() / 4).max(1) as u32,
         enabled,
+        path: Some(path.to_path_buf()),
     })
+}
+
+/// One prompt line per enabled skill: name, description and the real `SKILL.md` path.
+///
+/// The same file can be discovered through several folders, so duplicates collapse on the
+/// canonical path. Global skills come first, then project ones, each group ordered by name.
+pub fn prompt_block(skills: &[Skill]) -> String {
+    let mut ordered: Vec<&Skill> = skills.iter().filter(|skill| skill.enabled).collect();
+    ordered.sort_by(|a, b| {
+        scope_rank(&a.scope)
+            .cmp(&scope_rank(&b.scope))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.description.cmp(&b.description))
+    });
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut lines: Vec<String> = Vec::new();
+    for skill in ordered {
+        let key = match &skill.path {
+            Some(path) => canonical_key(path),
+            None => format!("skill:{}", skill.id),
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        lines.push(match &skill.path {
+            Some(path) => format!(
+                "- {} — {} — {}",
+                skill.name,
+                skill.description,
+                path.display()
+            ),
+            None => format!("- {} — {}", skill.name, skill.description),
+        });
+    }
+    lines.join("\n")
+}
+
+fn scope_rank(scope: &str) -> u8 {
+    if scope == "global" {
+        0
+    } else {
+        1
+    }
+}
+
+fn canonical_key(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string()
 }
 
 pub fn skill_id(path: &Path) -> String {
@@ -261,6 +313,80 @@ mod tests {
             .expect("skill");
         assert_eq!(skill.description, "Quick CSV audit");
         assert_eq!(skill.scope, "project");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn test_skill(name: &str, enabled: bool, path: Option<PathBuf>) -> Skill {
+        Skill {
+            id: format!("skill-{name}"),
+            name: name.into(),
+            description: format!("{name} description"),
+            instructions: String::new(),
+            scope: "project".into(),
+            project_id: None,
+            token_estimate: 1,
+            enabled,
+            path,
+        }
+    }
+
+    #[test]
+    fn prompt_block_lists_each_skill_once_with_its_skill_md_path() {
+        let dir = std::env::temp_dir().join(format!("gh-skills-{}", uuid::Uuid::new_v4()));
+        let skill_dir = dir.join("csv-audit");
+        std::fs::create_dir_all(&skill_dir).expect("dir");
+        let skill_md = skill_dir.join("SKILL.md");
+        std::fs::write(&skill_md, "# csv-audit\n").expect("write");
+        let skills = vec![
+            test_skill("csv-audit", true, Some(skill_md.clone())),
+            test_skill("csv-audit", true, Some(skill_md.clone())),
+            test_skill("off", false, None),
+        ];
+        let block = prompt_block(&skills);
+        assert_eq!(block.matches("SKILL.md").count(), 1, "{block}");
+        assert!(!block.contains("— off —"), "{block}");
+        assert!(block.contains(&skill_md.display().to_string()), "{block}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_skills_never_reach_the_prompt_block() {
+        let project = temp_project();
+        let folder = PathBuf::from(&project.folders[0]);
+        let dir = folder.join(".pi").join("skills").join("csv-audit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let skill_md = dir.join("SKILL.md");
+        std::fs::write(
+            &skill_md,
+            "---\ndescription: Quick CSV audit\n---\nCheck the file.\n",
+        )
+        .unwrap();
+
+        let discovered = discover(Some(&project));
+        let disabled = discovered
+            .iter()
+            .find(|skill| skill.name == "csv-audit")
+            .expect("skill");
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.path.as_deref(), Some(skill_md.as_path()));
+        assert!(
+            prompt_block(&discovered).is_empty(),
+            "disabled skill must not reach the prompt"
+        );
+
+        let mut enabled_project = project.clone();
+        enabled_project.enabled_skill_ids = vec![skill_id(&skill_md)];
+        let enabled = discover(Some(&enabled_project));
+        let skill = enabled
+            .iter()
+            .find(|skill| skill.name == "csv-audit")
+            .expect("enabled skill");
+        assert!(skill.enabled);
+        assert_eq!(skill.path.as_deref(), Some(skill_md.as_path()));
+        let block = prompt_block(&enabled);
+        assert!(block.contains(&skill_md.display().to_string()), "{block}");
+        assert!(block.contains("Quick CSV audit"), "{block}");
+
         let _ = std::fs::remove_dir_all(folder);
     }
 

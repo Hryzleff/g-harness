@@ -1605,6 +1605,7 @@ mod tests {
             project_id: None,
             token_estimate: 10,
             enabled: true,
+            path: None,
         }
     }
 

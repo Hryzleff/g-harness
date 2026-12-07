@@ -202,6 +202,8 @@ export type Skill = {
   projectId?: string | null;
   tokenEstimate: number;
   enabled: boolean;
+  /** Absolute path of the `SKILL.md` this skill was read from, when it lives on disk. */
+  path?: string | null;
 };
 
 export type BreakdownItem = {

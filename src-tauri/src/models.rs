@@ -515,6 +515,8 @@ pub struct Skill {
     pub project_id: Option<String>,
     pub token_estimate: u32,
     pub enabled: bool,
+    /// Absolute path of the `SKILL.md` this skill was read from; `None` for DB-only rows.
+    pub path: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

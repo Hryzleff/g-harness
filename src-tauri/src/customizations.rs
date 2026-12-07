@@ -16,8 +16,6 @@ struct DiscoveredFile {
     kind: &'static str,
     content: String,
     tokens: u32,
-    description: String,
-    is_skill: bool,
 }
 
 pub fn build(db: &Db, project_id: &str) -> Result<ProjectContextSnapshot, AppError> {
@@ -37,12 +35,13 @@ fn build_from(
         .iter()
         .map(String::as_str)
         .collect();
-    let active_skills: Vec<&Skill> = all_skills
+    let active_skills: Vec<Skill> = all_skills
         .iter()
         .filter(|skill| skill.enabled && enabled.contains(skill.id.as_str()))
         .filter(|skill| {
             skill.scope == "global" || skill.project_id.as_deref() == Some(project.id.as_str())
         })
+        .cloned()
         .collect();
 
     let discovered = scan_folders(&project.folders, limits::MAX_SCAN_FILES);
@@ -62,7 +61,7 @@ fn build_from(
             note: Some("Edited in project settings".into()),
         });
     }
-    for file in discovered.iter().filter(|file| !file.is_skill) {
+    for file in discovered.iter() {
         rule_items.push(BreakdownItem {
             label: file
                 .path
@@ -108,13 +107,13 @@ fn build_from(
         ));
     }
 
-    let mut skill_items: Vec<BreakdownItem> = active_skills
+    let skill_items: Vec<BreakdownItem> = active_skills
         .iter()
         .map(|skill| BreakdownItem {
             label: skill.name.clone(),
             source: "skill".into(),
             tokens: estimate(&format!("{} {}", skill.name, skill.description)),
-            path: None,
+            path: skill.path.as_ref().map(|path| path.display().to_string()),
             demoted: false,
             note: Some(format!(
                 "{} · {}",
@@ -127,21 +126,6 @@ fn build_from(
             )),
         })
         .collect();
-    for file in discovered.iter().filter(|file| file.is_skill) {
-        skill_items.push(BreakdownItem {
-            label: file
-                .path
-                .parent()
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "SKILL.md".into()),
-            source: "skill-file".into(),
-            tokens: estimate(&file.description),
-            path: Some(file.path.display().to_string()),
-            demoted: false,
-            note: Some(file.description.clone()),
-        });
-    }
     let skills_used: u32 = skill_items.iter().map(|item| item.tokens).sum();
 
     let project_servers: Vec<&McpServer> = all_servers
@@ -233,7 +217,7 @@ fn compose_system_prompt(
     project: &Project,
     rules: &[BreakdownItem],
     discovered: &[DiscoveredFile],
-    skills: &[&Skill],
+    skills: &[Skill],
     servers: &[&McpServer],
     working_dir: Option<&Path>,
 ) -> String {
@@ -261,7 +245,7 @@ fn compose_system_prompt(
             prompt.push_str(&format!("### {}\n{}\n", item.label, project.rules_markdown));
         }
     }
-    for file in discovered.iter().filter(|file| !file.is_skill) {
+    for file in discovered.iter() {
         let item = rules
             .iter()
             .find(|item| item.path.as_deref() == Some(file.path.to_string_lossy().as_ref()));
@@ -284,36 +268,15 @@ fn compose_system_prompt(
     }
 
     prompt.push_str("\n## Skills\n");
-    if skills.is_empty() {
+    let skill_block = crate::skills::prompt_block(skills);
+    if skill_block.is_empty() {
         prompt.push_str("No active skills.\n");
     } else {
         prompt.push_str(
             "Only metadata is loaded (progressive loading). Apply a skill when its description matches the task.\n",
         );
-        for skill in skills {
-            prompt.push_str(&format!(
-                "- **{}** [{}]: {}\n",
-                skill.name,
-                if skill.scope == "global" {
-                    "Global"
-                } else {
-                    "Project"
-                },
-                skill.description
-            ));
-        }
-    }
-    for file in discovered.iter().filter(|file| file.is_skill) {
-        prompt.push_str(&format!(
-            "- **{}** [Project file]: {}\n  Source: {}\n",
-            file.path
-                .parent()
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "SKILL".into()),
-            file.description,
-            file.path.display()
-        ));
+        prompt.push_str(&skill_block);
+        prompt.push('\n');
     }
 
     prompt.push_str("\n## Project MCP connectors\n");
@@ -360,8 +323,6 @@ fn scan_folders(folders: &[String], max_files: usize) -> Vec<DiscoveredFile> {
             }
         }
         collect_dir(&root.join(".pi").join("rules"), "rules-file", &mut result);
-        collect_skills(&root.join(".pi").join("skills"), &mut result);
-        collect_skills(&root.join("skills"), &mut result);
         if result.len() >= max_files {
             break;
         }
@@ -384,25 +345,6 @@ fn collect_dir(dir: &Path, kind: &'static str, result: &mut Vec<DiscoveredFile>)
     }
 }
 
-fn collect_skills(dir: &Path, result: &mut Vec<DiscoveredFile>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let skill_file = if path.is_dir() {
-            path.join("SKILL.md")
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
-            path
-        } else {
-            continue;
-        };
-        if let Some(file) = read_skill(&skill_file) {
-            result.push(file);
-        }
-    }
-}
-
 fn read_rule(path: &Path, kind: &'static str) -> Option<DiscoveredFile> {
     let content = read_limited(path)?;
     Some(DiscoveredFile {
@@ -410,26 +352,6 @@ fn read_rule(path: &Path, kind: &'static str) -> Option<DiscoveredFile> {
         kind,
         tokens: estimate(&content),
         content,
-        description: String::new(),
-        is_skill: false,
-    })
-}
-
-fn read_skill(path: &Path) -> Option<DiscoveredFile> {
-    let content = read_limited(path)?;
-    let description = content
-        .lines()
-        .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-        .map(str::trim)
-        .unwrap_or("Project skill")
-        .to_string();
-    Some(DiscoveredFile {
-        path: path.to_path_buf(),
-        kind: "skill-file",
-        tokens: estimate(&description),
-        content,
-        description,
-        is_skill: true,
     })
 }
 
@@ -504,6 +426,61 @@ mod tests {
             .as_ref()
             .is_some_and(|path| path.ends_with("AGENTS.md"))
             && item.demoted));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn project_in(root: &Path) -> Project {
+        Project {
+            id: "prj-prompt".into(),
+            name: "Prompt".into(),
+            description: String::new(),
+            folders: vec![root.display().to_string()],
+            mcp_ids: Vec::new(),
+            enabled_skill_ids: Vec::new(),
+            rules_markdown: String::new(),
+            rules_token_budget: 20000,
+            customizations_token_budget: 20000,
+            sort_order: 0,
+            chat_count: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn write_skill(root: &Path, slug: &str, description: &str) -> PathBuf {
+        let dir = root.join(".pi").join("skills").join(slug);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SKILL.md");
+        std::fs::write(
+            &path,
+            format!("---\ndescription: {description}\n---\nUse it.\n"),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn system_prompt_lists_active_skills_once_with_their_skill_md_path() {
+        let root = std::env::temp_dir().join(format!("gh-prompt-{}", uuid::Uuid::new_v4()));
+        let skill_md = write_skill(&root, "csv-audit", "Quick CSV audit");
+        write_skill(&root, "hidden", "Hidden skill");
+        let mut project = project_in(&root);
+
+        let disabled = crate::skills::discover(Some(&project));
+        let snapshot = build_from(project.clone(), disabled, Vec::new()).expect("context");
+        assert!(!snapshot.system_prompt.contains("Quick CSV audit"));
+        assert!(!snapshot.system_prompt.contains("Hidden skill"));
+
+        project.enabled_skill_ids = vec![crate::skills::skill_id(&skill_md)];
+        let mut skills = crate::skills::discover(Some(&project));
+        // The same file can be reported twice when folders overlap.
+        skills.extend(crate::skills::discover(Some(&project)));
+        let snapshot = build_from(project.clone(), skills, Vec::new()).expect("context");
+        let path = skill_md.display().to_string();
+        assert_eq!(snapshot.system_prompt.matches(&path).count(), 1);
+        assert!(snapshot.system_prompt.contains("Quick CSV audit"));
+        assert!(!snapshot.system_prompt.contains("Hidden skill"));
 
         let _ = std::fs::remove_dir_all(root);
     }

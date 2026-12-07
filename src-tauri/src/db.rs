@@ -1833,6 +1833,7 @@ fn row_to_skill(row: &Row<'_>) -> rusqlite::Result<Skill> {
         project_id: row.get("project_id")?,
         token_estimate: row.get::<_, i64>("token_estimate")? as u32,
         enabled: row.get::<_, i32>("enabled")? == 1,
+        path: None,
     })
 }
 
