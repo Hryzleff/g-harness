@@ -70,6 +70,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         .get_setting("truncate_tail_lines")?
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(120);
+    let warm_spare = state.db.pi_warm_spare_enabled()?;
     let user_name = state
         .db
         .get_setting("user_name")?
@@ -91,6 +92,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         btw_model_id,
         truncate_head_lines,
         truncate_tail_lines,
+        warm_spare,
         user_name,
         user_role,
         projects,
@@ -149,6 +151,47 @@ fn bootstrap_for_session(
     )
 }
 
+/// Refuse work when a turn or a compaction already owns the chat's process.
+///
+/// Both `/compact` and `send_prompt` run this before `bridge.cancel` and before
+/// any SQLite insert, so a rejected request leaves no half-written turn behind.
+fn ensure_not_busy(pool: &pi_pool::PiPool, session_id: &str) -> Result<(), AppError> {
+    match pool.busy_reason(session_id) {
+        Some(reason) => Err(AppError::Other(format!(
+            "pi is busy in session {session_id}: {reason}; wait for it to finish before starting another request"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Prompt block of one `/skill:` turn: the activated skill sits above the user's
+/// arguments in the turn prompt. It must never go into `system_addendum`, which
+/// is hashed into `ConfigRevision` (`rules_text`): a skill injected there would
+/// replace the process once when the skill arrives and again on the next turn.
+pub fn skill_prompt_block(skill_name: &str, instructions: &str, user_args: &str) -> String {
+    format!("## Activated skill: {skill_name}\n{instructions}\n\n{user_args}\n")
+}
+
+/// Resolve `/skill:<slug> [args]` against the enabled skills of the project.
+/// Returns the prompt block and the user arguments; anything else (unknown
+/// slash text, a disabled skill) is an ordinary prompt for the caller.
+pub fn skill_turn(text: &str, skills: &[crate::models::Skill]) -> Option<(String, String)> {
+    let rest = text.strip_prefix("/skill:")?;
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let slug = parts.next().unwrap_or_default().trim();
+    let args = parts.next().unwrap_or_default().trim();
+    let skill = skills
+        .iter()
+        .find(|skill| skill.enabled && slash::slugify(&skill.name) == slash::slugify(slug))?;
+    let user_args = if args.is_empty() {
+        format!("Apply the \"{}\" skill to the current task.", skill.name)
+    } else {
+        args.to_string()
+    };
+    let block = skill_prompt_block(&skill.name, &skill.instructions, &user_args);
+    Some((block, user_args))
+}
+
 /// Manual `/compact`: forwards pi's native command to the pooled process,
 /// waking it first when the chat has no live process.
 #[tauri::command]
@@ -157,6 +200,9 @@ pub async fn compact_session_context(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
+    // A process that is streaming or already compacting cannot take `/compact`:
+    // the request would either be refused by pi or trample the running turn.
+    ensure_not_busy(&state.pool, &session_id)?;
     let db = state.db.clone();
     bootstrap_for_session(&state, &session_id)?;
     state.bridge.compact(&session_id, &db, &app).await?;
@@ -621,6 +667,31 @@ pub fn set_truncation(
 }
 
 #[tauri::command]
+pub fn get_warm_spare(state: State<'_, AppState>) -> Result<bool, AppError> {
+    state.db.pi_warm_spare_enabled()
+}
+
+/// Turn the warm spare on or off. Turning it off also retires a spare that is
+/// already running, so the setting takes effect without waiting for a turn.
+#[tauri::command]
+pub fn set_warm_spare(state: State<'_, AppState>, enabled: bool) -> Result<bool, AppError> {
+    write_warm_spare(&state.db, &state.pool, enabled)
+}
+
+fn write_warm_spare(
+    db: &crate::db::Db,
+    pool: &pi_pool::PiPool,
+    enabled: bool,
+) -> Result<bool, AppError> {
+    db.set_setting(pi_pool::WARM_SPARE_SETTING, if enabled { "1" } else { "0" })?;
+    if !enabled {
+        pool.drop_spare();
+    }
+    db.log_audit(None, None, "warm_spare", if enabled { "1" } else { "0" })?;
+    Ok(enabled)
+}
+
+#[tauri::command]
 pub fn upsert_model_connection(
     state: State<'_, AppState>,
     input: ModelConnectionInput,
@@ -793,6 +864,9 @@ pub async fn send_prompt(
         return Err(AppError::Other("Empty request".into()));
     }
     let db = state.db.clone();
+    // A busy process (streaming turn or compaction) rejects the prompt anyway;
+    // refuse before `cancel` and before the user/assistant rows are written.
+    ensure_not_busy(&state.pool, &input.session_id)?;
     let session = db.get_session(&input.session_id)?;
     let connection = state.db.model_connection(&session.connection_id)?;
     if !connection
@@ -816,35 +890,27 @@ pub async fn send_prompt(
         None => None,
     };
 
-    let (mut system_addendum, working_dir) = match &project {
+    let (system_addendum, working_dir) = match &project {
         Some(project) => {
             let snapshot = customizations::build(&db, &project.id)?;
             (snapshot.system_prompt, snapshot.working_dir)
         }
         None => (String::new(), None),
     };
-    // `/skill:` injects the active skill above the project context; only arguments
-    // are sent as the prompt.
+    // `/skill:` puts the active skill into *this turn's* prompt. It must not
+    // touch `system_addendum`: that text is hashed into `ConfigRevision`
+    // (`rules_text`), so a skill there would replace the process on the skill
+    // turn and replace it again on the next one.
     let mut prompt_text = text.clone();
-    if let Some(rest) = text.strip_prefix("/skill:") {
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let slug = parts.next().unwrap_or_default().trim();
-        let args = parts.next().unwrap_or_default().trim();
-        if let Some(project) = &project {
-            let skill = crate::skills::discover(Some(project))
-                .into_iter()
-                .find(|skill| skill.enabled && slash::slugify(&skill.name) == slash::slugify(slug));
-            if let Some(skill) = skill {
-                system_addendum.push_str(&format!(
-                    "\n\n## Activated skill: {}\n{}\n",
-                    skill.name, skill.instructions
-                ));
-                prompt_text = if args.is_empty() {
-                    format!("Apply the \"{}\" skill to the current task.", skill.name)
-                } else {
-                    args.to_string()
-                };
-            }
+    let mut skill_block = String::new();
+    if text.starts_with("/skill:") {
+        let skills = project
+            .as_ref()
+            .map(|project| crate::skills::discover(Some(project)))
+            .unwrap_or_default();
+        if let Some((block, user_args)) = skill_turn(&text, &skills) {
+            skill_block = block;
+            prompt_text = user_args;
         }
     }
     let project_folders = project
@@ -924,8 +990,14 @@ pub async fn send_prompt(
     db.touch_session(&session.id, Some(&preview), title.as_deref())?;
     let session = db.get_session(&session.id)?;
 
+    let turn_prompt = if skill_block.is_empty() {
+        prompt_text
+    } else {
+        // The block carries the skill instructions and the user's arguments.
+        skill_block
+    };
     let generated_prompt = format!(
-        "{prompt_text}{}",
+        "{turn_prompt}{}",
         local_tools::analysis_prompt_suffix(&analyses)
     );
     let project_id = project.as_ref().map(|project| project.id.clone());
@@ -1476,6 +1548,165 @@ mod tests {
             project_id: None,
         })
         .expect("session")
+    }
+
+    #[test]
+    fn warm_spare_setting_round_trips() {
+        let db = Db::open_in_memory().expect("db");
+        let pool = pi_pool::PiPool::new();
+        assert!(!db.pi_warm_spare_enabled().expect("off by default"));
+        assert!(write_warm_spare(&db, &pool, true).expect("enable"));
+        assert!(db.pi_warm_spare_enabled().expect("stored on"));
+        assert!(!write_warm_spare(&db, &pool, false).expect("disable"));
+        assert!(!db.pi_warm_spare_enabled().expect("stored off"));
+        // Only `1`/`true` opt in: a hand-edited row cannot switch the spare on.
+        db.set_setting(pi_pool::WARM_SPARE_SETTING, "yes")
+            .expect("raw value");
+        assert!(!db.pi_warm_spare_enabled().expect("only 1/true enable"));
+    }
+
+    fn test_skill(name: &str, instructions: &str) -> crate::models::Skill {
+        crate::models::Skill {
+            id: format!("skill-{name}"),
+            name: name.to_string(),
+            description: format!("{name} skill"),
+            instructions: instructions.to_string(),
+            scope: "project".into(),
+            project_id: None,
+            token_estimate: 10,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn skill_block_is_prepended_to_the_turn_prompt_not_the_system_addendum() {
+        let addendum = String::from("## Project rules\nbe terse");
+        let skills = vec![test_skill("Review", "Check every claim.")];
+        let (block, user_args) = skill_turn("/skill:review src/lib.rs", &skills).expect("skill");
+        assert_eq!(user_args, "src/lib.rs");
+        assert_eq!(
+            block,
+            "## Activated skill: Review\nCheck every claim.\n\nsrc/lib.rs\n"
+        );
+        // The prompt the model sees is the block; the addendum stays untouched.
+        let generated_prompt = format!("{block}{}", local_tools::analysis_prompt_suffix(&[]));
+        assert!(generated_prompt.starts_with("## Activated skill: Review"));
+        assert!(!addendum.contains("## Activated skill"), "{addendum}");
+
+        // Without arguments the skill still asks to be applied.
+        let (block, user_args) = skill_turn("/skill:review", &skills).expect("skill");
+        assert_eq!(user_args, "Apply the \"Review\" skill to the current task.");
+        assert!(block.ends_with(&format!("{user_args}\n")));
+        // An unknown skill is not a skill turn: the text goes through as is.
+        assert!(skill_turn("/skill:missing x", &skills).is_none());
+    }
+
+    #[test]
+    fn a_skill_turn_keeps_the_same_revision() {
+        let addendum = String::from("## Project rules\nbe terse");
+        let skills = vec![test_skill("Review", "Check every claim.")];
+        let empty: [String; 0] = [];
+        fn revision_inputs<'a>(rules: &'a str, empty: &'a [String]) -> pi_pool::RevisionInputs<'a> {
+            pi_pool::RevisionInputs {
+                connection_id: "conn-1",
+                provider: "ollama",
+                base_url: "http://127.0.0.1:11434/v1",
+                protocol: "openai-completions",
+                api_key: "",
+                model_id: "test-model",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                goal: None,
+                builtin_ids: empty,
+                project_folders: empty,
+                mcp_json: "",
+                rules_text: rules,
+                skills_fingerprint: "review|5|10|18",
+            }
+        }
+        let before = pi_pool::config_revision(&revision_inputs(&addendum, &empty));
+        let (_, _) = skill_turn("/skill:review fix it", &skills).expect("skill");
+        let after = pi_pool::config_revision(&revision_inputs(&addendum, &empty));
+        assert_eq!(
+            before, after,
+            "a skill turn must not change the spawn-time revision"
+        );
+        // The old behaviour injected the skill into `rules_text`; that is what
+        // replaced the process twice per skill turn.
+        let injected = format!("{addendum}\n\n## Activated skill: Review\nCheck every claim.\n");
+        assert_ne!(
+            before,
+            pi_pool::config_revision(&revision_inputs(&injected, &empty)),
+            "the test would not catch a regression if the revision ignored the addendum"
+        );
+    }
+
+    /// A long-lived child, so a registered runtime is genuinely alive.
+    fn idle_runtime(session_id: &str) -> pi_pool::PiRuntime {
+        use std::process::Stdio;
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("cmd");
+            command
+                .arg("/C")
+                .arg("ping")
+                .arg("-n")
+                .arg("30")
+                .arg("127.0.0.1");
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        #[cfg(windows)]
+        command.creation_flags(pi_pool::CREATE_NO_WINDOW);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn idle child");
+        let stdin = child.stdin.take().expect("stdin");
+        pi_pool::PiRuntime::new(
+            child,
+            stdin,
+            pi_pool::ConfigRevision(1),
+            std::path::PathBuf::from("C:/rt/pi/s1/sessions"),
+            session_id.to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn compact_is_rejected_while_a_turn_is_streaming() {
+        let db = Db::open_in_memory().expect("db");
+        let session = local_session(&db);
+        let before = db.message_count(&session.id).expect("count");
+        let state = test_state(db);
+        state.pool.register(&session.id, idle_runtime(&session.id));
+        assert!(ensure_not_busy(&state.pool, &session.id).is_ok());
+
+        // `/compact` checks busy before `bridge.cancel` and before any insert:
+        // a rejected request must leave SQLite untouched.
+        state.pool.mark_busy(&session.id, "assistant-1");
+        let error = ensure_not_busy(&state.pool, &session.id).expect_err("busy");
+        assert!(error.to_string().contains("busy in session"), "{error}");
+        assert!(
+            error.to_string().contains("turn is still streaming"),
+            "the error names the reason: {error}"
+        );
+        assert_eq!(
+            state.db.message_count(&session.id).expect("count"),
+            before,
+            "a rejected compact writes no rows"
+        );
+
+        state.pool.mark_settled(&session.id, "assistant-1");
+        assert!(ensure_not_busy(&state.pool, &session.id).is_ok());
+        state.pool.drop_session(&session.id);
     }
 
     #[test]

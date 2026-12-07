@@ -266,6 +266,8 @@ pub struct Bootstrap {
     pub btw_model_id: String,
     pub truncate_head_lines: u32,
     pub truncate_tail_lines: u32,
+    /// Whether the warm spare process is opted in (`pi_warm_spare`).
+    pub warm_spare: bool,
     pub user_name: String,
     pub user_role: String,
     pub projects: Vec<Project>,

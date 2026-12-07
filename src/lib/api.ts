@@ -259,6 +259,14 @@ export async function setTruncation(headLines: number, tailLines: number): Promi
   await call<void>("set_truncation", { headLines, tailLines });
 }
 
+export async function getWarmSpare(): Promise<boolean> {
+  return call<boolean>("get_warm_spare");
+}
+
+export async function setWarmSpare(enabled: boolean): Promise<boolean> {
+  return call<boolean>("set_warm_spare", { enabled });
+}
+
 export async function fetchRemoteModels(
   baseUrl: string,
   apiKey: string,

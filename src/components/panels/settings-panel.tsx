@@ -88,6 +88,7 @@ export function SettingsPanel() {
   const btwModelId = useApp((state) => state.btwModelId);
   const truncateHeadLines = useApp((state) => state.truncateHeadLines);
   const truncateTailLines = useApp((state) => state.truncateTailLines);
+  const warmSpare = useApp((state) => state.warmSpare);
   const refreshPi = useApp((state) => state.refreshPi);
   const refreshSkills = useApp((state) => state.refreshSkills);
   const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
@@ -95,6 +96,7 @@ export function SettingsPanel() {
   const setDefaultModel = useApp((state) => state.setDefaultModel);
   const setBtwModel = useApp((state) => state.setBtwModel);
   const setTruncation = useApp((state) => state.setTruncation);
+  const setWarmSpare = useApp((state) => state.setWarmSpare);
 
   const [section, setSection] = useState<SettingsSection>("connections");
   const [checkingPi, setCheckingPi] = useState(false);
@@ -303,6 +305,8 @@ export function SettingsPanel() {
                   audit={audit}
                   checking={checkingPi}
                   onCheck={() => void onCheckPi()}
+                  warmSpare={warmSpare}
+                  onWarmSpare={(enabled) => void setWarmSpare(enabled)}
                 />
               ) : null}
             </div>
@@ -688,12 +692,16 @@ function RuntimeSection({
   audit,
   checking,
   onCheck,
+  warmSpare,
+  onWarmSpare,
 }: {
   pi: ReturnType<typeof useApp.getState>["pi"];
   dbPath: string;
   audit: AuditEvent[];
   checking: boolean;
   onCheck: () => void;
+  warmSpare: boolean;
+  onWarmSpare: (enabled: boolean) => void;
 }) {
   return (
     <>
@@ -737,6 +745,26 @@ function RuntimeSection({
       <Card title="Пути" description="Локальные файлы приложения.">
         <div className="space-y-2 font-mono text-[10px] text-muted-foreground">
           <PathRow label="SQLite" value={dbPath} />
+        </div>
+      </Card>
+
+      <Card
+        title="Прогрев процесса"
+        description="Дополнительный процесс под активный проект."
+        action={<Badge variant={warmSpare ? "success" : "outline"} size="xs">{warmSpare ? "on" : "off"}</Badge>}
+      >
+        <div className="divide-y divide-border/60">
+          <SettingRow
+            label="Держать прогретый процесс pi (warm spare)"
+            description="Один дополнительный процесс под активный проект. Выключено по умолчанию; сбрасывается при смене модели, thinking, режима, MCP или правил."
+            control={
+              <Switch
+                checked={warmSpare}
+                onCheckedChange={(enabled) => onWarmSpare(enabled)}
+                aria-label="Держать прогретый процесс pi (warm spare)"
+              />
+            }
+          />
         </div>
       </Card>
 

@@ -457,6 +457,11 @@ impl OwnerId {
 pub struct RuntimeState {
     pub revision: ConfigRevision,
     pub busy: bool,
+    /// A `/compact` request is in flight. It owns the process exactly like a
+    /// turn: another prompt or a reaper must not touch the process while pi is
+    /// rewriting the session, and the request may legitimately outlast the idle
+    /// window.
+    pub compacting: bool,
     pub session_file: Option<PathBuf>,
     pub current_assistant: Option<String>,
     /// Set once the pipe is unusable: the process can never take another
@@ -559,6 +564,7 @@ impl PiRuntime {
             state: Arc::new(Mutex::new(RuntimeState {
                 revision,
                 busy: false,
+                compacting: false,
                 session_file: None,
                 current_assistant: None,
                 dead: false,
@@ -608,7 +614,8 @@ impl PiRuntime {
             let mut state = lock(&self.state);
             state.dead = true;
         }
-        let _ = lock(&self.child).start_kill();
+        let mut child = lock(&self.child);
+        kill_child_tree(&mut child);
     }
 
     /// Re-point the process at the chat that adopted it, without a respawn.
@@ -644,6 +651,54 @@ impl PiRuntime {
     }
 }
 
+/// `CREATE_NO_WINDOW`: a child of a GUI app must not flash a console window.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Creation flags of the tree-kill helper. `std::process::Command` offers no
+/// getter for the flags, so the builder and the test share this value.
+#[cfg(windows)]
+pub fn tree_kill_flags() -> u32 {
+    CREATE_NO_WINDOW
+}
+
+/// `taskkill /F /T /PID <pid>`: `/T` walks the whole process tree, which is what
+/// `cmd /C pi.cmd` needs (cmd.exe spawns node and the stdio MCP children).
+#[cfg(windows)]
+pub fn tree_kill_command(pid: u32) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+
+    let mut command = std::process::Command::new("taskkill");
+    command
+        .arg("/F")
+        .arg("/T")
+        .arg("/PID")
+        .arg(pid.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(tree_kill_flags());
+    command
+}
+
+/// Kills the whole process tree on Windows, only the child elsewhere.
+///
+/// `start_kill` signals the direct child only: for `cmd /C pi.cmd` that leaves
+/// `node.exe` (and its MCP children) alive, still holding the stdio pipes. The
+/// direct kill still runs after `taskkill`, so a helper that is missing or
+/// refuses the pid never leaves the child itself running.
+pub fn kill_child_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        // A failure cannot be returned from `Drop`; log it instead of hiding it.
+        match tree_kill_command(pid).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("[g-harness] taskkill for pid {pid} exited with {status}"),
+            Err(err) => eprintln!("[g-harness] taskkill for pid {pid} failed: {err}"),
+        }
+    }
+    let _ = child.start_kill();
+}
+
 impl Drop for PiRuntime {
     fn drop(&mut self) {
         // Recover from a poisoned lock instead of skipping the kill: a panic in
@@ -652,7 +707,7 @@ impl Drop for PiRuntime {
             .child
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = child.start_kill();
+        kill_child_tree(&mut child);
     }
 }
 
@@ -781,6 +836,12 @@ pub fn ensure_reaper(pool: &Arc<PiPool>) {
     });
 }
 
+/// Why a chat's process cannot accept another command. The text is part of the
+/// contract: `/compact` and `send_prompt` put it in the error so the user learns
+/// which operation is in the way.
+pub const BUSY_STREAMING: &str = "a turn is still streaming";
+pub const BUSY_COMPACTING: &str = "a context compaction is running";
+
 /// The live processes, one per chat, and the pool bookkeeping that decides when
 /// one is evicted. `deferStart` is implicit: nothing is spawned until a runtime
 /// is registered, so a chat that never sends a prompt costs no process.
@@ -796,6 +857,10 @@ pub struct PiPool {
     /// for the whole app, which also honours the "at most one spare per
     /// working directory" ceiling.
     spare: Mutex<Option<(SpareKey, String)>>,
+    /// `<runtime>/pi`, the parent of every per-process directory. Set once at
+    /// startup so a discarded spare can remove the directory it prepared; unset
+    /// in tests that never spawn a process.
+    pi_root: Mutex<Option<PathBuf>>,
 }
 
 impl PiPool {
@@ -811,7 +876,8 @@ impl PiPool {
         let runtime = Arc::new(runtime);
         let displaced = lock(&self.runtimes).insert(session_id.to_string(), runtime.clone());
         if let Some(displaced) = displaced {
-            let _ = lock(&displaced.child).start_kill();
+            let mut child = lock(&displaced.child);
+            kill_child_tree(&mut child);
         }
         lock(&self.state).touch(session_id, revision, Instant::now());
         runtime
@@ -839,12 +905,28 @@ impl PiPool {
     }
 
     pub fn is_busy(&self, session_id: &str) -> bool {
-        let Some(runtime) = self.get(session_id) else {
-            return false;
-        };
-        // Bound to a local so the guard drops before `runtime` does.
-        let busy = lock(&runtime.state).busy;
-        busy
+        self.busy_reason(session_id).is_some()
+    }
+
+    /// The reason [`Self::is_busy`] holds, if it does. A compaction counts as
+    /// busy: pi is rewriting the session and must not get a second command.
+    pub fn busy_reason(&self, session_id: &str) -> Option<&'static str> {
+        let runtime = self.get(session_id)?;
+        let state = lock(&runtime.state);
+        if state.compacting {
+            Some(BUSY_COMPACTING)
+        } else if state.busy {
+            Some(BUSY_STREAMING)
+        } else {
+            None
+        }
+    }
+
+    /// Mark the chat's process as running (or no longer running) `/compact`.
+    pub fn set_compacting(&self, session_id: &str, compacting: bool) {
+        if let Some(runtime) = self.get(session_id) {
+            lock(&runtime.state).compacting = compacting;
+        }
     }
 
     /// Mark the chat's process as serving a turn for `assistant_message_id`.
@@ -885,7 +967,8 @@ impl PiPool {
     pub fn drop_session(&self, session_id: &str) {
         let runtime = lock(&self.runtimes).remove(session_id);
         if let Some(runtime) = runtime {
-            let _ = lock(&runtime.child).start_kill();
+            let mut child = lock(&runtime.child);
+            kill_child_tree(&mut child);
         }
         lock(&self.state).forget(session_id);
     }
@@ -949,6 +1032,38 @@ impl PiPool {
         session_file
     }
 
+    /// Remember where per-process directories live (`<runtime>/pi`), so a
+    /// discarded spare can remove the directory it prepared.
+    pub fn set_pi_root(&self, root: PathBuf) {
+        *lock(&self.pi_root) = Some(root);
+    }
+
+    /// Remove the private directory of a spare whose process is gone. Best
+    /// effort: leftover temp files are junk, never a reason to fail the caller.
+    fn discard_spare_dir(&self, spare_id: &str) {
+        let Some(root) = lock(&self.pi_root).clone() else {
+            return;
+        };
+        let dir = root.join(safe_session_key(spare_id));
+        if !dir.exists() {
+            return;
+        }
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!(
+                "[g-harness] spare directory {} was not removed: {err}",
+                dir.display()
+            );
+        }
+    }
+
+    /// Kill an unused spare and remove its directory. Only a spare may be
+    /// discarded this way: a chat's directory outlives its process because the
+    /// pi session file inside it is the chat's history.
+    pub fn discard_spare(&self, spare_id: &str) {
+        self.drop_session(spare_id);
+        self.discard_spare_dir(spare_id);
+    }
+
     /// Remember `session_id` as the one warm spare, for `key`. Any previous
     /// spare is killed: the slot holds at most one process. The runtime itself
     /// lives in `runtimes` under `session_id` until it is adopted or dropped.
@@ -956,7 +1071,7 @@ impl PiPool {
         let previous = lock(&self.spare).replace((key, session_id.clone()));
         if let Some((_, previous_id)) = previous {
             if previous_id != session_id {
-                self.drop_session(&previous_id);
+                self.discard_spare(&previous_id);
             }
         }
     }
@@ -974,7 +1089,7 @@ impl PiPool {
             }
         };
         lock(&self.spare).take();
-        self.drop_session(&stale);
+        self.discard_spare(&stale);
         false
     }
 
@@ -990,7 +1105,7 @@ impl PiPool {
         {
             return Some(session_id);
         }
-        self.drop_session(&session_id);
+        self.discard_spare(&session_id);
         None
     }
 
@@ -1001,7 +1116,7 @@ impl PiPool {
         let Some((_, session_id)) = lock(&self.spare).take() else {
             return;
         };
-        self.drop_session(&session_id);
+        self.discard_spare(&session_id);
     }
 
     /// Kill every tracked process and clear the bookkeeping. Called from the app
@@ -1012,9 +1127,13 @@ impl PiPool {
         let runtimes = std::mem::take(&mut *lock(&self.runtimes));
         // Clear the spare slot before killing, so a reader that settles during
         // teardown cannot see a half-dropped pool as a warm spare.
-        lock(&self.spare).take();
+        let spare_id = lock(&self.spare).take().map(|(_, session_id)| session_id);
         for (_, runtime) in runtimes {
-            let _ = lock(&runtime.child).start_kill();
+            let mut child = lock(&runtime.child);
+            kill_child_tree(&mut child);
+        }
+        if let Some(spare_id) = spare_id {
+            self.discard_spare_dir(&spare_id);
         }
         *lock(&self.state) = PoolState::default();
     }
@@ -1033,7 +1152,8 @@ impl PiPool {
         runtime.bind_chat(to);
         let displaced = lock(&self.runtimes).insert(to.to_string(), runtime);
         if let Some(displaced) = displaced {
-            let _ = lock(&displaced.child).start_kill();
+            let mut child = lock(&displaced.child);
+            kill_child_tree(&mut child);
         }
         let mut state = lock(&self.state);
         state.forget(from);
@@ -1522,6 +1642,70 @@ mod tests {
         );
     }
 
+    /// A child that lives long enough to be observed, on either platform.
+    fn idle_runtime(session_id: &str, revision: ConfigRevision) -> PiRuntime {
+        use std::process::Stdio;
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("cmd");
+            command
+                .arg("/C")
+                .arg("ping")
+                .arg("-n")
+                .arg("30")
+                .arg("127.0.0.1");
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn idle child");
+        let stdin = child.stdin.take().expect("stdin");
+        PiRuntime::new(
+            child,
+            stdin,
+            revision,
+            PathBuf::from("C:/rt/pi/s1/sessions"),
+            session_id.to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn compacting_runtime_reports_busy() {
+        let pool = PiPool::new();
+        pool.register("s1", idle_runtime("s1", ConfigRevision(1)));
+        assert!(!pool.is_busy("s1"), "a fresh process is idle");
+
+        pool.set_compacting("s1", true);
+        assert!(
+            pool.is_busy("s1"),
+            "a compaction occupies the process like a turn"
+        );
+        assert_eq!(pool.busy_reason("s1"), Some(BUSY_COMPACTING));
+
+        // A turn streaming beside the compaction still owns the slot after it.
+        pool.mark_busy("s1", "assistant-1");
+        pool.set_compacting("s1", false);
+        assert!(pool.is_busy("s1"), "the streaming turn keeps the chat busy");
+        assert_eq!(pool.busy_reason("s1"), Some(BUSY_STREAMING));
+
+        pool.mark_settled("s1", "assistant-1");
+        assert!(!pool.is_busy("s1"));
+        assert_eq!(pool.busy_reason("s1"), None);
+        pool.drop_session("s1");
+    }
+
     #[cfg(windows)]
     fn ping_runtime(session_id: &str, revision: ConfigRevision) -> PiRuntime {
         use std::process::Stdio;
@@ -1558,6 +1742,59 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         false
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tree_kill_command_names_the_pid_and_silences_the_window() {
+        let command = tree_kill_command(4321);
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("taskkill"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "/F"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "/T"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "/PID"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "4321"), "{args:?}");
+        // `Command` exposes no getter for creation flags, so the helper that
+        // builds them is the accessible proof the child stays windowless.
+        assert_eq!(
+            tree_kill_flags() & CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW,
+            "taskkill must not flash a console window"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn killing_a_child_tree_leaves_no_grandchild() {
+        use std::process::Stdio;
+        // `cmd /C ping` is the shape of `cmd /C pi.cmd`: cmd.exe holds a live
+        // grandchild, and a bare start_kill would leave it running.
+        let mut child = tokio::process::Command::new("cmd")
+            .arg("/C")
+            .arg("ping")
+            .arg("-n")
+            .arg("30")
+            .arg("127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn ping");
+        kill_child_tree(&mut child);
+        let exited = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        assert!(
+            exited.is_ok(),
+            "the whole tree must exit within 5 s of the kill"
+        );
+        assert!(
+            matches!(child.try_wait(), Ok(Some(_))),
+            "the killed process is reaped, not merely signalled"
+        );
     }
 
     #[cfg(windows)]

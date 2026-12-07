@@ -45,11 +45,15 @@ pub fn run() {
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let runtime_dir = data_dir.join("runtime");
             std::fs::create_dir_all(&runtime_dir)?;
+            let pool = PiPool::new();
+            // Per-process directories live under `<runtime>/pi/<id>`; the pool
+            // needs the root to remove a spare's directory when it is discarded.
+            pool.set_pi_root(runtime_dir.join("pi"));
 
             app.manage(AppState {
                 db: Arc::new(db),
                 bridge: Arc::new(PiBridge::default()),
-                pool: Arc::new(PiPool::new()),
+                pool: Arc::new(pool),
                 config_dir: data_dir,
                 runtime_dir,
             });
@@ -89,6 +93,8 @@ pub fn run() {
             commands::set_builtin_tool_enabled,
             commands::set_btw_model,
             commands::set_truncation,
+            commands::get_warm_spare,
+            commands::set_warm_spare,
             commands::upsert_model_connection,
             commands::delete_model_connection,
             commands::fetch_remote_models,

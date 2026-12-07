@@ -258,6 +258,7 @@ export type Bootstrap = {
   btwModelId: string;
   truncateHeadLines: number;
   truncateTailLines: number;
+  warmSpare: boolean;
   userName: string;
   userRole: string;
   projects: Project[];

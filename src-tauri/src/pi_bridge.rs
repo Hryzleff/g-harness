@@ -328,26 +328,41 @@ fn binary_path() -> Option<std::path::PathBuf> {
 
 /// Windows npm shims (`pi.cmd`/`pi.bat`) cannot be spawned directly by CreateProcess.
 fn pi_command(binary: &Path) -> Command {
-    #[cfg(windows)]
-    {
-        let is_shim = binary
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
-            .unwrap_or(false);
-        if is_shim {
-            let mut command = Command::new("cmd");
-            command.arg("/C").arg(binary);
-            return command;
+    #[allow(unused_mut)]
+    let mut command = {
+        #[cfg(windows)]
+        {
+            let is_shim = binary
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
+                .unwrap_or(false);
+            if is_shim {
+                let mut command = Command::new("cmd");
+                command.arg("/C").arg(binary);
+                command
+            } else {
+                Command::new(binary)
+            }
         }
-    }
-    Command::new(binary)
+        #[cfg(not(windows))]
+        {
+            Command::new(binary)
+        }
+    };
+    // Every pi process this module spawns (turns, compact, `/btw`) comes from
+    // here: none of them may flash a console window behind the GUI.
+    #[cfg(windows)]
+    command.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
+    command
 }
 
 fn pi_version(binary: &Path) -> Option<String> {
     let mut command = std::process::Command::new(binary);
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
         let is_shim = binary
             .extension()
             .and_then(|ext| ext.to_str())
@@ -357,6 +372,7 @@ fn pi_version(binary: &Path) -> Option<String> {
             command = std::process::Command::new("cmd");
             command.arg("/C").arg(binary);
         }
+        command.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
     }
     command
         .arg("--version")
@@ -621,6 +637,20 @@ impl PreparedTurn {
 /// validate, write the per-session agent files, fingerprint the configuration
 /// and decide how to bootstrap the pi session.
 fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTurn, AppError> {
+    prepare_turn_for(app, db, plan, &plan.session_id)
+}
+
+/// [`prepare_turn`] with the agent directory keyed by `agent_key`.
+///
+/// A warm spare prepares under its own id: sharing the warming chat's agent dir
+/// would hand the spare that chat's models.json, prompts and system prompt, and
+/// overwrite them for the chat itself.
+fn prepare_turn_for(
+    app: &AppHandle,
+    db: &Db,
+    plan: &TurnPlan,
+    agent_key: &str,
+) -> Result<PreparedTurn, AppError> {
     validate_ready(db, &plan.connection_id, &plan.model_id)?;
     let model = db
         .model_connection_with_key(&plan.connection_id)
@@ -642,7 +672,7 @@ fn prepare_turn(app: &AppHandle, db: &Db, plan: &TurnPlan) -> Result<PreparedTur
     );
     let prepared = prepare_agent(
         app,
-        &plan.session_id,
+        agent_key,
         &model,
         &plan.model_id,
         plan.working_dir.as_deref(),
@@ -1011,6 +1041,19 @@ fn models_json(
     })
 }
 
+/// Agent directory of one pi process: `<runtime>/pi/<key>/agent`. A warm spare
+/// passes its own temporary key, never the id of the chat that warmed it.
+pub(crate) fn agent_dir_for(runtime_dir: &Path, key: &str) -> PathBuf {
+    runtime_dir.join("pi").join(key).join("agent")
+}
+
+/// Identity of one warm spare process. The temporary id names its session dir
+/// and its agent dir, and a spare is always advertised under it before a chat
+/// adopts it.
+pub(crate) fn new_spare_id() -> String {
+    format!("spare-{}", uuid::Uuid::new_v4())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_agent(
     app: &AppHandle,
@@ -1023,7 +1066,7 @@ fn prepare_agent(
 ) -> Result<PreparedAgent, AppError> {
     let runtime_dir = app.state::<AppState>().runtime_dir.clone();
     let session_root = runtime_dir.join("pi").join(session_key);
-    let agent_dir = session_root.join("agent");
+    let agent_dir = agent_dir_for(&runtime_dir, session_key);
     let fallback_dir = session_root.join("workspace");
     std::fs::create_dir_all(&agent_dir)?;
     std::fs::create_dir_all(&fallback_dir)?;
@@ -1471,14 +1514,14 @@ async fn adopt_spare(
         match switched {
             Ok(value) if response_ok(&value) && !response_cancelled(&value) => {}
             Ok(value) => {
-                pool.drop_session(&spare_id);
+                pool.discard_spare(&spare_id);
                 let reason = format!("the warm spare could not switch to this session: {value}");
                 eprintln!("[g-harness] {reason}");
                 emit(app, session_id, PiEvent::ContextRestarted { reason });
                 return Ok(None);
             }
             Err(err) => {
-                pool.drop_session(&spare_id);
+                pool.discard_spare(&spare_id);
                 let reason = format!("the warm spare could not switch to this session: {err}");
                 eprintln!("[g-harness] {reason}");
                 emit(app, session_id, PiEvent::ContextRestarted { reason });
@@ -1528,14 +1571,15 @@ async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<
     let Some(working_dir) = plan.working_dir.clone().filter(|path| path.is_dir()) else {
         return Ok(());
     };
-    let prepared = prepare_turn(app, db, &plan)?;
+    let spare_id = new_spare_id();
+    // The spare writes under its own id, so it can neither read nor clobber the
+    // agent files of the chat that warmed it.
+    let mut prepared = prepare_turn_for(app, db, &plan, &spare_id)?;
     let revision = prepared.revision;
 
     let state = app.state::<AppState>();
     let pool = state.pool.clone();
-    let spare_id = format!("spare-{}", uuid::Uuid::new_v4());
     let dir = session_dir(&state.runtime_dir, &spare_id);
-    let mut prepared = prepared;
     prepared.bootstrap = Bootstrap::Create {
         session_id: spare_id.clone(),
         session_dir: dir,
@@ -1556,7 +1600,7 @@ async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<
         }
         Err(err) => {
             let err = with_stderr_tail(err, &runtime);
-            pool.drop_session(&spare_id);
+            pool.discard_spare(&spare_id);
             Err(err)
         }
     }
@@ -2274,9 +2318,9 @@ impl PiBridge {
         // reject it and the in-flight turn would be overwritten. The owner slot
         // below is the authoritative guard; this early check keeps the error
         // cheap and does not touch the agent files of a busy chat.
-        if pool.is_busy(&ctx.session_id) {
+        if let Some(reason) = pool.busy_reason(&ctx.session_id) {
             return Err(AppError::Other(format!(
-                "pi is still answering in session {}; wait for the current turn to settle before sending another prompt",
+                "pi is busy in session {}: {reason}; wait for it to finish before sending another prompt",
                 ctx.session_id
             )));
         }
@@ -2338,30 +2382,79 @@ impl PiBridge {
         // must not race a prompt starting it.
         let setup = self.setup_lock(session_id);
         let _setup = setup.lock().await;
+        let pool = app.state::<AppState>().pool.clone();
         let plan = session_turn_plan(db, session_id)?;
         let prepared = prepare_turn(app, db, &plan)?;
         let runtime = ensure_runtime(app, db, session_id, prepared).await?;
-        let response = request_with_timeout(
-            &runtime,
-            json!({ "id": runtime.next_request_id("compact"), "type": "compact" }),
-            COMPACT_TIMEOUT,
-        )
-        .await
-        .map_err(|err| AppError::Other(format!("pi did not complete the compaction: {err}")))?;
-        if !response_ok(&response) || response_cancelled(&response) {
-            let detail = response
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("pi refused to compact the session");
-            return Err(AppError::Other(format!(
-                "context compaction failed: {detail}"
-            )));
-        }
-        if let Some(first_kept) = first_kept_entry_id(&response) {
-            db.set_first_kept_entry_id(session_id, &first_kept)?;
-        }
-        Ok(())
+        // The process belongs to the compaction from here on: the request may
+        // outlast the idle window by minutes, and a prompt queued into it would
+        // be answered against a session pi is still rewriting.
+        pool.set_compacting(session_id, true);
+        // Released on drop, so a timeout, a refusal, a lost pipe and a dropped
+        // future (app teardown mid-request) all free the chat again.
+        let _slot = CompactingSlot {
+            pool: &pool,
+            session_id,
+        };
+        compact_on(&runtime, session_id, db).await
     }
+}
+
+/// Holds a chat's `compacting` flag for the duration of one `/compact`.
+struct CompactingSlot<'a> {
+    pool: &'a PiPool,
+    session_id: &'a str,
+}
+
+impl Drop for CompactingSlot<'_> {
+    fn drop(&mut self) {
+        self.pool.set_compacting(self.session_id, false);
+    }
+}
+
+/// Send the native `compact` command and persist what the answer proves.
+/// The response and the follow-up `get_entries` both have to arrive before any
+/// cursor is written: a leaf pi no longer ends at must never be stored.
+async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Result<(), AppError> {
+    let response = request_with_timeout(
+        runtime,
+        json!({ "id": runtime.next_request_id("compact"), "type": "compact" }),
+        COMPACT_TIMEOUT,
+    )
+    .await
+    .map_err(|err| AppError::Other(format!("pi did not complete the compaction: {err}")))?;
+    if !response_ok(&response) || response_cancelled(&response) {
+        let detail = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("pi refused to compact the session");
+        return Err(AppError::Other(format!(
+            "context compaction failed: {detail}"
+        )));
+    }
+    // Compaction rewrites the session: the old leaf cursor is stale until pi
+    // names the new one. No answer here means no cursor write at all.
+    let entries = request(
+        runtime,
+        json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
+    )
+    .await
+    .map_err(|err| {
+        AppError::Other(format!(
+            "pi compacted the session but did not report the new leaf: {err}"
+        ))
+    })?;
+    let leaf = response_leaf(&entries).ok_or_else(|| {
+        AppError::Other(
+            "pi compacted the session but reported no leaf id; the stored leaf cursor is unchanged"
+                .into(),
+        )
+    })?;
+    if let Some(first_kept) = first_kept_entry_id(&response) {
+        db.set_first_kept_entry_id(session_id, &first_kept)?;
+    }
+    db.set_pi_leaf(session_id, Some(&leaf))?;
+    Ok(())
 }
 
 /// `/btw` uses a one-shot pi process and never touches the main history.
@@ -2509,7 +2602,9 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
 
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    let _ = child.start_kill();
+    // `pi_command` may have wrapped the shim in cmd.exe: kill the tree, not the
+    // shell, so a one-shot `/btw` leaves no node.exe behind.
+    pi_pool::kill_child_tree(&mut child);
 
     let stderr_text = lock(&stderr_tail).join("\n");
     let answer = answer?;
@@ -3136,6 +3231,21 @@ mod tests {
         assert!(!bridge.take_approval("session-b", "approval-1"));
         assert!(bridge.take_approval("session-a", "approval-1"));
         assert!(!bridge.take_approval("session-a", "approval-1"));
+    }
+
+    #[test]
+    fn spare_uses_its_own_agent_dir() {
+        let runtime = Path::new("C:/rt");
+        let chat_agent_dir = agent_dir_for(runtime, "chat-1");
+        let spare_id = new_spare_id();
+        let spare_agent_dir = agent_dir_for(runtime, &spare_id);
+        assert_ne!(spare_agent_dir, chat_agent_dir);
+        assert!(spare_id.starts_with("spare-"), "{spare_id}");
+        let text = spare_agent_dir.to_string_lossy().replace('\\', "/");
+        assert!(
+            text.ends_with(&format!("pi/{spare_id}/agent")),
+            "the spare writes under its own id: {text}"
+        );
     }
 
     #[test]

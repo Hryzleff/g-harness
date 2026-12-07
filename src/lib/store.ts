@@ -98,6 +98,7 @@ type AppStore = {
   btwModelId: string;
   truncateHeadLines: number;
   truncateTailLines: number;
+  warmSpare: boolean;
   dbPath: string;
   sessionMcp: string[];
 
@@ -153,6 +154,7 @@ type AppStore = {
   setBtwModel: (id: string) => Promise<void>;
   setDefaultModel: (connectionId: string, modelId: string) => Promise<void>;
   setTruncation: (head: number, tail: number) => Promise<void>;
+  setWarmSpare: (enabled: boolean) => Promise<void>;
 
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -267,6 +269,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   btwModelId: "",
   truncateHeadLines: 80,
   truncateTailLines: 120,
+  warmSpare: false,
   dbPath: "",
   sessionMcp: [],
 
@@ -311,6 +314,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         btwModelId: data.btwModelId,
         truncateHeadLines: data.truncateHeadLines,
         truncateTailLines: data.truncateTailLines,
+        warmSpare: data.warmSpare,
         projects: data.projects,
         skills: data.skills,
         dbPath: data.dbPath,
@@ -800,6 +804,23 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.success("Лимиты обрезки обновлены");
     } catch (error) {
       toast.error("Не удалось сохранить лимиты обрезки", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setWarmSpare: async (enabled) => {
+    const previous = get().warmSpare;
+    // Optimistic, like `setTruncation`: the switch must react at once and roll
+    // back if the backend refuses the write.
+    set({ warmSpare: enabled });
+    try {
+      const saved = await api.setWarmSpare(enabled);
+      set({ warmSpare: saved });
+      toast.success(saved ? "Прогрев pi включён" : "Прогрев pi выключен");
+    } catch (error) {
+      set({ warmSpare: previous });
+      toast.error("Не удалось сохранить настройку прогрева pi", {
         description: error instanceof Error ? error.message : String(error),
       });
     }
