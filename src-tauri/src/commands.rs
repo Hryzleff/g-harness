@@ -808,17 +808,20 @@ pub async fn run_side_question(
     session_id: String,
     question: String,
 ) -> Result<SideQuestion, AppError> {
-    let masked = masking::mask(question.trim());
-    let question = masked.text.trim().to_string();
-    if question.is_empty() {
-        return Err(AppError::Other("Empty side question".into()));
-    }
     let db = state.db.clone();
     let session = db.get_session(&session_id)?;
     let project = match session.project_id.as_deref() {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
+    // The project's masking categories cover the question and the answer: a
+    // `/btw` exchange is stored and rendered like any other turn.
+    let masking_policy = db.project_masking(session.project_id.as_deref())?;
+    let masked = masking::mask_with(question.trim(), &masking_policy);
+    let question = masked.text.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Other("Empty side question".into()));
+    }
     let btw_connection_id = db
         .get_setting("btw_model")?
         .filter(|value| !value.trim().is_empty())
@@ -862,6 +865,7 @@ pub async fn run_side_question(
         project_folders,
         goal: session.goal.clone(),
         builtin: builtin_policy,
+        masking: masking_policy,
     })
     .await?;
 
@@ -973,7 +977,12 @@ pub async fn send_prompt(
 
     // Built-in local analysis works without external MCP.
     let analyses = if builtin_policy.enabled(builtin::ANALYZE_FILE) {
-        local_tools::analyze_candidates(&project_folders, &text, &input.attachments)
+        local_tools::analyze_candidates(
+            &project_folders,
+            &text,
+            &input.attachments,
+            &masking_policy,
+        )
     } else {
         Vec::new()
     };

@@ -23,6 +23,7 @@ pub fn analyze_candidates(
     folders: &[String],
     prompt: &str,
     attachments: &[Attachment],
+    policy: &masking::MaskingPolicy,
 ) -> Vec<LocalFileAnalysis> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for attachment in attachments {
@@ -80,7 +81,7 @@ pub fn analyze_candidates(
     paths.truncate(3);
     paths
         .into_iter()
-        .filter_map(|path| analyze_path(&path).ok().flatten())
+        .filter_map(|path| analyze_path(&path, policy).ok().flatten())
         .collect()
 }
 
@@ -134,7 +135,10 @@ pub fn supported(path: &Path) -> bool {
     )
 }
 
-pub fn analyze_path(path: &Path) -> Result<Option<LocalFileAnalysis>, String> {
+pub fn analyze_path(
+    path: &Path,
+    policy: &masking::MaskingPolicy,
+) -> Result<Option<LocalFileAnalysis>, String> {
     let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() > limits::MAX_FILE_BYTES {
         return Err(format!(
@@ -154,10 +158,12 @@ pub fn analyze_path(path: &Path) -> Result<Option<LocalFileAnalysis>, String> {
         .unwrap_or_else(|| path.display().to_string());
 
     let (result, summary, masked) = match extension.as_str() {
-        "csv" | "tsv" => analyze_delimited(path, if extension == "tsv" { b'\t' } else { b',' })
-            .map_err(|error| error.to_string())?,
-        "json" => analyze_json(path).map_err(|error| error.to_string())?,
-        _ => analyze_text(path).map_err(|error| error.to_string())?,
+        "csv" | "tsv" => {
+            analyze_delimited(path, if extension == "tsv" { b'\t' } else { b',' }, policy)
+                .map_err(|error| error.to_string())?
+        }
+        "json" => analyze_json(path, policy).map_err(|error| error.to_string())?,
+        _ => analyze_text(path, policy).map_err(|error| error.to_string())?,
     };
 
     Ok(Some(LocalFileAnalysis {
@@ -173,6 +179,7 @@ pub fn analyze_path(path: &Path) -> Result<Option<LocalFileAnalysis>, String> {
 fn analyze_delimited(
     path: &Path,
     delimiter: u8,
+    policy: &masking::MaskingPolicy,
 ) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
@@ -189,7 +196,7 @@ fn analyze_delimited(
             let record = record?;
             let mut row = Vec::new();
             for value in record.iter() {
-                let outcome = masking::mask(value);
+                let outcome = masking::mask_with(value, policy);
                 masked += outcome.count;
                 row.push(Value::String(outcome.text));
             }
@@ -219,11 +226,14 @@ fn analyze_delimited(
     ))
 }
 
-fn analyze_json(path: &Path) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
+fn analyze_json(
+    path: &Path,
+    policy: &masking::MaskingPolicy,
+) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
     let value: Value = serde_json::from_str(&text)?;
     if let Some(table) = table_from_json(&value) {
-        let (table, masked) = mask_table(table);
+        let (table, masked) = mask_table(table, policy);
         let summary = format!(
             "JSON · {} rows · {} columns",
             table.row_count,
@@ -231,7 +241,7 @@ fn analyze_json(path: &Path) -> Result<(ToolResult, String, usize), Box<dyn std:
         );
         return Ok((table, summary, masked));
     }
-    let masked = masking::mask(&text);
+    let masked = masking::mask_with(&text, policy);
     let preview = masked.text.chars().take(3000).collect::<String>();
     Ok((
         ToolResult {
@@ -246,9 +256,12 @@ fn analyze_json(path: &Path) -> Result<(ToolResult, String, usize), Box<dyn std:
     ))
 }
 
-fn analyze_text(path: &Path) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
+fn analyze_text(
+    path: &Path,
+    policy: &masking::MaskingPolicy,
+) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
-    let masked = masking::mask(&text);
+    let masked = masking::mask_with(&text, policy);
     let lines = text.lines().count();
     let statements = text.matches(';').count();
     let summary = if path.extension().and_then(|ext| ext.to_str()) == Some("sql") {
@@ -345,12 +358,12 @@ fn table_from_json(value: &Value) -> Option<ToolResult> {
     None
 }
 
-fn mask_table(mut table: ToolResult) -> (ToolResult, usize) {
+fn mask_table(mut table: ToolResult, policy: &masking::MaskingPolicy) -> (ToolResult, usize) {
     let mut masked = 0;
     for row in &mut table.rows {
         for cell in row {
             if let Value::String(text) = cell {
-                let outcome = masking::mask(text);
+                let outcome = masking::mask_with(text, policy);
                 masked += outcome.count;
                 *text = outcome.text;
             }
@@ -408,7 +421,9 @@ mod tests {
     fn csv_analysis_produces_table() {
         let path = std::env::temp_dir().join(format!("g-harness-{}.csv", uuid::Uuid::new_v4()));
         std::fs::write(&path, "store,revenue\nA,100\nB,200\n").unwrap();
-        let analysis = analyze_path(&path).unwrap().unwrap();
+        let analysis = analyze_path(&path, &masking::MaskingPolicy::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(analysis.result.kind, "table");
         assert_eq!(analysis.result.columns, vec!["store", "revenue"]);
         assert_eq!(analysis.result.row_count, 2);

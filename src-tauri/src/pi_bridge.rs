@@ -86,7 +86,7 @@ pub struct PiBridge {
 impl PiBridge {
     /// The chat's setup mutex. The returned `Arc` outlives the map entry, so a
     /// concurrent chat deletion cannot invalidate a guard already held.
-    fn setup_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn setup_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         lock(&self.setup)
             .entry(session_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -325,6 +325,9 @@ pub struct SideQuestionContext {
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
+    /// The masking categories of this chat's project: `/btw` content is
+    /// rendered and stored like a normal answer, so it obeys the same policy.
+    pub masking: masking::MaskingPolicy,
 }
 
 /// Raw `PI_BIN` value; an empty or whitespace-only value counts as unset.
@@ -756,9 +759,11 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
     })
 }
 
-/// Active skills are part of the process configuration: their names, sizes, and
-/// order change the system prompt, so they change the revision. `Skill` carries
-/// no path before the S5 slice, hence id/description/instructions sizes.
+/// Active skills are part of the process configuration: their names and
+/// locations change the system prompt, so they change the revision. §9.1 pins
+/// `name|path|mtime` per skill: a moved or renamed `SKILL.md` changes the path,
+/// an edited one changes the modification time, and either way the next prompt
+/// gets a fresh process instead of a stale skill block.
 fn skills_fingerprint(db: &Db, project_id: Option<&str>) -> Result<String, AppError> {
     let project = match project_id {
         Some(project_id) => Some(db.project(project_id)?),
@@ -767,18 +772,27 @@ fn skills_fingerprint(db: &Db, project_id: Option<&str>) -> Result<String, AppEr
     let mut items: Vec<String> = crate::skills::discover(project.as_ref())
         .into_iter()
         .filter(|skill| skill.enabled)
-        .map(|skill| {
-            format!(
-                "{}|{}|{}|{}",
-                skill.id,
-                skill.name,
-                skill.token_estimate,
-                skill.instructions.len()
-            )
-        })
+        .map(|skill| skill_fingerprint_item(&skill))
         .collect();
     items.sort();
     Ok(items.join("\n"))
+}
+
+/// One `name|path|mtime` line of [`skills_fingerprint`]. Nanoseconds keep two
+/// edits within the same second apart; a skill without a path (never produced
+/// by discovery, but possible in a fixture) falls back to its name only.
+fn skill_fingerprint_item(skill: &Skill) -> String {
+    let path = skill.path.as_deref();
+    let location = path
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let modified = path
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_nanos().to_string())
+        .unwrap_or_default();
+    format!("{}|{}|{}", skill.name, location, modified)
 }
 
 /// Spawn-time material: the agent directory files, the MCP config, the revision
@@ -1451,7 +1465,7 @@ async fn spawn_pi(
     let state = app.state::<AppState>();
     let pool = state.pool.clone();
     let bridge = state.bridge.clone();
-    pi_pool::ensure_reaper(&pool);
+    pi_pool::ensure_reaper(&pool, &bridge);
 
     let binary = binary_path()
         .ok_or_else(|| AppError::Other(missing_pi_detail(pi_bin().as_deref(), None)))?;
@@ -2011,16 +2025,18 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
             let value = match serde_json::from_str::<Value>(trimmed) {
                 Ok(value) => value,
                 Err(_) => {
-                    // Non-JSON stdout is model text, not a protocol line.
-                    buffers.text.push_str(trimmed);
-                    buffers.text.push('\n');
-                    if turn.is_some() {
-                        context.events.push(
-                            &session_id,
-                            PiEvent::TextDelta {
-                                delta: format!("{trimmed}\n"),
-                            },
-                        );
+                    // Non-JSON stdout is model text, not a protocol line. It is a
+                    // complete line, but the masker may still hold an
+                    // unterminated delta: join them, so the whole line is masked
+                    // once, in order, under the turn's policy.
+                    let delta = buffers.text_stream.push_delta(&format!("{trimmed}\n"));
+                    if !delta.is_empty() {
+                        buffers.text.push_str(&delta);
+                        if turn.is_some() {
+                            context
+                                .events
+                                .push(&session_id, PiEvent::TextDelta { delta });
+                        }
                     }
                     continue;
                 }
@@ -2104,11 +2120,11 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     let Some(approval_id) = value.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    if turn.is_none() {
+                    let Some(turn) = &turn else {
                         // Not this process's turn: never register an approval a
                         // newer run could answer through.
                         continue;
-                    }
+                    };
                     context.bridge.register_approval(&session_id, approval_id);
                     let title = value
                         .get("title")
@@ -2123,8 +2139,8 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         &session_id,
                         PiEvent::ToolApprovalRequest {
                             approval_id: approval_id.to_string(),
-                            title: masking::mask(&title).text,
-                            message: masking::mask(message).text,
+                            title: masking::mask_with(&title, &turn.masking).text,
+                            message: masking::mask_with(message, &turn.masking).text,
                         },
                     );
                 }
@@ -2134,7 +2150,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         // and no UI stream to start it on.
                         continue;
                     };
-                    let call = tool_call_from_execution(&value, &turn.servers);
+                    let call = tool_call_from_execution(&value, &turn.servers, &turn.masking);
                     if let Err(err) =
                         context
                             .db
@@ -2172,7 +2188,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         &session_id,
                         PiEvent::ToolExecutionUpdate {
                             tool_call_id,
-                            output: masking::mask(&output).text,
+                            output: masking::mask_with(&output, &turn.masking).text,
                         },
                     );
                 }
@@ -2185,8 +2201,12 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    let (result, status, duration) =
-                        tool_result_from_execution(&value, turn.head_lines, turn.tail_lines);
+                    let (result, status, duration) = tool_result_from_execution(
+                        &value,
+                        turn.head_lines,
+                        turn.tail_lines,
+                        &turn.masking,
+                    );
                     if !call_id.is_empty() {
                         if let Err(err) = context
                             .db
@@ -2220,7 +2240,13 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // send the masked tail first so the UI never loses its last
                     // partial line.
                     buffers.flush_streamed(&context.events, &session_id, turn.is_some());
-                    apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
+                    let policy = turn.as_ref().map(|turn| turn.masking).unwrap_or_default();
+                    apply_authoritative_message(
+                        message,
+                        &mut buffers.text,
+                        &mut buffers.thinking,
+                        &policy,
+                    );
                     let Some(turn) = &turn else {
                         // A replaced process may still flush its last message; it
                         // has no assistant row to update.
@@ -2893,7 +2919,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
 
     let answer = tokio::time::timeout(
         Duration::from_secs(120),
-        collect_pi_text(BufReader::new(stdout).lines()),
+        collect_pi_text(BufReader::new(stdout).lines(), &ctx.masking),
     )
     .await
     .map_err(|_| AppError::Other("Side question exceeded 120 seconds".into()))?;
@@ -2919,6 +2945,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
 
 async fn collect_pi_text(
     mut reader: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    policy: &masking::MaskingPolicy,
 ) -> Result<String, AppError> {
     let mut text = String::new();
     let mut thinking = String::new();
@@ -2928,7 +2955,7 @@ async fn collect_pi_text(
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            text.push_str(trimmed);
+            text.push_str(&masking::mask_with(trimmed, policy).text);
             text.push('\n');
             continue;
         };
@@ -2948,7 +2975,7 @@ async fn collect_pi_text(
                 {
                     "text_delta" => {
                         if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                            text.push_str(&masking::mask(delta).text);
+                            text.push_str(&masking::mask_with(delta, policy).text);
                         }
                     }
                     "thinking_delta" => {
@@ -2970,7 +2997,7 @@ async fn collect_pi_text(
             "message_end" => {
                 if let Some(message) = value.get("message") {
                     if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                        apply_authoritative_message(message, &mut text, &mut thinking);
+                        apply_authoritative_message(message, &mut text, &mut thinking, policy);
                         if message.get("stopReason").and_then(Value::as_str) == Some("error") {
                             let message = message
                                 .get("errorMessage")
@@ -3140,7 +3167,11 @@ fn find_mcp_tool(raw: &str, servers: &[McpServer]) -> Option<(String, String, St
     Some((server.to_string(), server.to_string(), tool.to_string()))
 }
 
-fn tool_call_from_execution(value: &Value, servers: &[McpServer]) -> ToolCall {
+fn tool_call_from_execution(
+    value: &Value,
+    servers: &[McpServer],
+    policy: &masking::MaskingPolicy,
+) -> ToolCall {
     let raw_tool = value
         .get("toolName")
         .and_then(Value::as_str)
@@ -3158,7 +3189,10 @@ fn tool_call_from_execution(value: &Value, servers: &[McpServer]) -> ToolCall {
         server_id,
         server_name,
         tool_name,
-        args: masking::mask_value(&value.get("args").cloned().unwrap_or_else(|| json!({}))),
+        args: masking::mask_value_with(
+            &value.get("args").cloned().unwrap_or_else(|| json!({})),
+            policy,
+        ),
         result: None,
         status: "running".into(),
         duration_ms: None,
@@ -3170,6 +3204,7 @@ fn tool_result_from_execution(
     value: &Value,
     head_lines: usize,
     tail_lines: usize,
+    policy: &masking::MaskingPolicy,
 ) -> (ToolResult, String, i64) {
     let result = value.get("result").cloned().unwrap_or_else(|| json!({}));
     let is_error = value
@@ -3177,7 +3212,7 @@ fn tool_result_from_execution(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let duration = value.get("durationMs").and_then(Value::as_i64).unwrap_or(0);
-    let normalized = normalize_tool_result(&result, head_lines, tail_lines);
+    let normalized = normalize_tool_result(&result, head_lines, tail_lines, policy);
     (
         normalized,
         if is_error { "error" } else { "success" }.to_string(),
@@ -3185,46 +3220,54 @@ fn tool_result_from_execution(
     )
 }
 
-fn normalize_tool_result(result: &Value, head_lines: usize, tail_lines: usize) -> ToolResult {
+fn normalize_tool_result(
+    result: &Value,
+    head_lines: usize,
+    tail_lines: usize,
+    policy: &masking::MaskingPolicy,
+) -> ToolResult {
     if let Some(details) = result.get("details") {
         if let Some(table) = table_from_value(details) {
-            return mask_tool_result(table);
+            return mask_tool_result(table, policy);
         }
     }
     if let Some(structured) = result.get("structuredContent") {
         if let Some(table) = table_from_value(structured) {
-            return mask_tool_result(table);
+            return mask_tool_result(table, policy);
         }
     }
 
     let text = tool_result_text(result);
     if let Ok(parsed) = serde_json::from_str::<Value>(text.trim()) {
         if let Some(table) = table_from_value(&parsed) {
-            return mask_tool_result(table);
+            return mask_tool_result(table, policy);
         }
     }
 
-    mask_tool_result(ToolResult {
-        kind: "text".into(),
-        columns: Vec::new(),
-        rows: Vec::new(),
-        row_count: 0,
-        text: Some(runtime_guard::truncate_output_with(
-            &text, head_lines, tail_lines,
-        )),
-    })
+    mask_tool_result(
+        ToolResult {
+            kind: "text".into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            row_count: 0,
+            text: Some(runtime_guard::truncate_output_with(
+                &text, head_lines, tail_lines,
+            )),
+        },
+        policy,
+    )
 }
 
-fn mask_tool_result(mut result: ToolResult) -> ToolResult {
+fn mask_tool_result(mut result: ToolResult, policy: &masking::MaskingPolicy) -> ToolResult {
     for row in &mut result.rows {
         for cell in row {
             if let Value::String(text) = cell {
-                *text = masking::mask(text).text;
+                *text = masking::mask_with(text, policy).text;
             }
         }
     }
     if let Some(text) = &mut result.text {
-        *text = masking::mask(text).text;
+        *text = masking::mask_with(text, policy).text;
     }
     result
 }
@@ -3344,7 +3387,12 @@ fn table_from_parts(columns: &[Value], rows: &[Value]) -> Option<ToolResult> {
     })
 }
 
-fn apply_authoritative_message(message: &Value, text: &mut String, thinking: &mut String) {
+fn apply_authoritative_message(
+    message: &Value,
+    text: &mut String,
+    thinking: &mut String,
+    policy: &masking::MaskingPolicy,
+) {
     let mut next_text = String::new();
     let mut next_thinking = String::new();
 
@@ -3375,10 +3423,10 @@ fn apply_authoritative_message(message: &Value, text: &mut String, thinking: &mu
     }
 
     if !next_text.is_empty() || text.is_empty() {
-        *text = masking::mask(&next_text).text;
+        *text = masking::mask_with(&next_text, policy).text;
     }
     if !next_thinking.is_empty() {
-        *thinking = masking::mask(&next_thinking).text;
+        *thinking = masking::mask_with(&next_thinking, policy).text;
     }
 }
 
@@ -3426,7 +3474,7 @@ mod tests {
             }],
             "details": {}
         });
-        let parsed = normalize_tool_result(&result, 80, 120);
+        let parsed = normalize_tool_result(&result, 80, 120, &masking::MaskingPolicy::default());
         assert_eq!(parsed.kind, "table");
         assert_eq!(parsed.columns, vec!["store_id", "fact_rub"]);
         assert_eq!(parsed.row_count, 2);
@@ -3440,7 +3488,7 @@ mod tests {
                 "text": "[{\"field\":\"store_id\",\"table\":\"fact_sales\"},{\"field\":\"amount_rub\",\"table\":\"fact_sales\"}]"
             }]
         });
-        let parsed = normalize_tool_result(&result, 80, 120);
+        let parsed = normalize_tool_result(&result, 80, 120, &masking::MaskingPolicy::default());
         assert_eq!(parsed.kind, "table");
         assert_eq!(parsed.columns, vec!["field", "table"]);
         assert_eq!(parsed.row_count, 2);
@@ -3534,6 +3582,151 @@ mod tests {
         // The file does not exist, yet a non-image attachment is simply skipped:
         // only images are read, broken or not.
         assert_eq!(prompt_images(&[attachment]).expect("images").len(), 0);
+    }
+
+    #[test]
+    fn project_policy_applies_to_the_final_message() {
+        // The authoritative `message_end` replaces the streamed text; it must be
+        // masked with the same project policy, or `done` reloads SQLite and the
+        // live mask disappears (personalId on) / a disabled category comes back.
+        let message = json!({
+            "role": "assistant",
+            "content": [
+                { "type": "text", "text": "write to a.sokolova@corp.local, id 77012345678901" },
+                { "type": "thinking", "thinking": "the contact is a.sokolova@corp.local" }
+            ]
+        });
+        let project = masking::MaskingPolicy {
+            email: false,
+            personal_id: true,
+            ..masking::MaskingPolicy::default()
+        };
+        let mut text = String::new();
+        let mut thinking = String::new();
+        apply_authoritative_message(&message, &mut text, &mut thinking, &project);
+        assert!(text.contains("a.sokolova@corp.local"), "{text}");
+        assert!(!text.contains("77012345678901"), "{text}");
+        assert!(thinking.contains("a.sokolova@corp.local"), "{thinking}");
+
+        // The built-in default is the other direction: email is masked, the
+        // personal id is left alone.
+        let mut text = String::new();
+        let mut thinking = String::new();
+        apply_authoritative_message(
+            &message,
+            &mut text,
+            &mut thinking,
+            &masking::MaskingPolicy::default(),
+        );
+        assert!(!text.contains("a.sokolova@corp.local"), "{text}");
+        assert!(text.contains("77012345678901"), "{text}");
+    }
+
+    #[test]
+    fn project_policy_applies_to_tool_results() {
+        let project = masking::MaskingPolicy {
+            email: false,
+            personal_id: true,
+            ..masking::MaskingPolicy::default()
+        };
+        let result = json!({
+            "content": [{ "type": "text", "text": "contact a.sokolova@corp.local, id 77012345678901" }]
+        });
+        let parsed = normalize_tool_result(&result, 80, 120, &project);
+        let text = parsed.text.expect("text result");
+        assert!(text.contains("a.sokolova@corp.local"), "{text}");
+        assert!(!text.contains("77012345678901"), "{text}");
+
+        // A table cell obeys the same policy, not the built-in default.
+        let table = json!({
+            "columns": ["contact", "id"],
+            "rows": [["a.sokolova@corp.local", "77012345678901"]]
+        });
+        let parsed = normalize_tool_result(&table, 80, 120, &project);
+        assert_eq!(parsed.kind, "table");
+        assert_eq!(parsed.rows[0][0], "a.sokolova@corp.local");
+        assert_ne!(parsed.rows[0][1], "77012345678901");
+    }
+
+    #[test]
+    fn a_moved_or_touched_skill_changes_the_revision() {
+        let dir = std::env::temp_dir().join(format!("gh-skill-fp-{}", uuid::Uuid::new_v4()));
+        let first = dir.join("a").join("SKILL.md");
+        std::fs::create_dir_all(first.parent().unwrap()).expect("dir");
+        std::fs::write(&first, "---\nname: csv-audit\n---\nAudit CSV files.\n").expect("write");
+
+        let skill = |path: &Path| Skill {
+            id: format!("skill-file:{}", path.display()),
+            name: "csv-audit".into(),
+            description: "Audit CSV files".into(),
+            instructions: "Audit CSV files.".into(),
+            scope: "project".into(),
+            project_id: None,
+            token_estimate: 4,
+            enabled: true,
+            path: Some(path.to_path_buf()),
+        };
+        let revision = |fingerprint: &str| {
+            config_revision(&RevisionInputs {
+                connection_id: "c",
+                provider: "p",
+                base_url: "http://localhost",
+                protocol: "anthropic-messages",
+                api_key: "k",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                goal: None,
+                builtin_ids: &[],
+                project_folders: &[],
+                mcp_json: "{}",
+                rules_text: "",
+                skills_fingerprint: fingerprint,
+            })
+        };
+
+        let original = skill_fingerprint_item(&skill(&first));
+        assert_eq!(
+            original,
+            skill_fingerprint_item(&skill(&first)),
+            "the same path and mtime must be stable"
+        );
+
+        // A moved `SKILL.md`: same name and content, different location.
+        let moved = dir.join("b").join("SKILL.md");
+        std::fs::create_dir_all(moved.parent().unwrap()).expect("moved dir");
+        std::fs::rename(&first, &moved).expect("move");
+        let moved_item = skill_fingerprint_item(&skill(&moved));
+        assert_ne!(
+            original, moved_item,
+            "a moved skill must change the fingerprint"
+        );
+        assert_ne!(
+            revision(&original),
+            revision(&moved_item),
+            "a moved skill must change the config revision"
+        );
+
+        // A touched file at the same path: only the mtime changes.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&moved)
+            .expect("open");
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .expect("set mtime");
+        drop(file);
+        let touched = skill_fingerprint_item(&skill(&moved));
+        assert_ne!(
+            moved_item, touched,
+            "a touched skill must change the fingerprint"
+        );
+        assert_ne!(
+            revision(&moved_item),
+            revision(&touched),
+            "a touched skill must change the config revision"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -823,14 +823,15 @@ pub async fn request_with_timeout(
 /// Evict idle processes for as long as the app runs. Started lazily on the
 /// first spawned runtime (a pool with no processes has nothing to reap), so
 /// `setup` does not have to own the sweep.
-pub fn ensure_reaper(pool: &Arc<PiPool>) {
+pub fn ensure_reaper(pool: &Arc<PiPool>, bridge: &Arc<crate::pi_bridge::PiBridge>) {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         let pool = pool.clone();
+        let bridge = bridge.clone();
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                pool.reap_idle();
+                pool.reap_idle(&bridge);
             }
         });
     });
@@ -975,19 +976,27 @@ impl PiPool {
 
     /// Drop every process idle for at least [`idle_timeout`] and not in the
     /// middle of a turn.
-    pub fn reap_idle(&self) {
+    pub fn reap_idle(&self, bridge: &crate::pi_bridge::PiBridge) {
         let now = Instant::now();
         // Snapshot under `state` and release it before touching `runtimes` or
         // any per-runtime lock; nothing here nests the two pool mutexes.
         let expired = { lock(&self.state).expired(now, idle_timeout(), &|_| false) };
         for session_id in expired {
-            self.drop_session_if_idle(&session_id);
+            self.drop_session_if_idle(&session_id, bridge);
         }
     }
 
-    /// Evict an idle victim, re-checking `busy` immediately before the kill so
-    /// a turn that started between the snapshot and this call is not cut off.
-    fn drop_session_if_idle(&self, session_id: &str) {
+    /// Evict an idle victim, re-checking `busy` while holding the chat's setup
+    /// lock — the same mutex `send`/`compact` hold across "decide → claim → mark
+    /// busy". Without it a `send` that reused the process could mark it busy
+    /// between the check and the kill, and the turn would die mid-stream. If the
+    /// lock is taken, a turn is being set up for this chat right now: the
+    /// process is not a safe victim, so the next sweep reconsiders it.
+    fn drop_session_if_idle(&self, session_id: &str, bridge: &crate::pi_bridge::PiBridge) {
+        let setup = bridge.setup_lock(session_id);
+        let Ok(_setup) = setup.try_lock() else {
+            return;
+        };
         if self.is_busy(session_id) {
             return;
         }

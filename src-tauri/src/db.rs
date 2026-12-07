@@ -1137,9 +1137,11 @@ impl Db {
     }
 
     /// The masking categories that apply to a chat: the project's policy when
-    /// the chat belongs to one, otherwise the global setting. A missing,
-    /// empty or malformed document means the built-in defaults, and a partial
-    /// document fills the rest from those defaults.
+    /// the chat belongs to one, otherwise the global setting. A missing or
+    /// empty document means the built-in defaults, and a partial document fills
+    /// the rest from those defaults. A malformed document is an error, never a
+    /// silent fall back: masking is a security setting, so a policy the app
+    /// cannot read must be visible instead of quietly ignored.
     pub fn project_masking(&self, project_id: Option<&str>) -> Result<MaskingPolicy, AppError> {
         let raw = match project_id {
             Some(project_id) => {
@@ -1156,7 +1158,8 @@ impl Db {
         let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
             return Ok(MaskingPolicy::default());
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        serde_json::from_str(&raw)
+            .map_err(|error| AppError::Other(format!("project masking policy is invalid: {error}")))
     }
 
     pub fn set_project_masking(
@@ -2283,5 +2286,50 @@ mod tests {
         db.set_setting(MASKING_SETTING, r#"{"personalId":true}"#)
             .expect("partial global");
         assert!(db.project_masking(None).expect("partial read").personal_id);
+    }
+
+    #[test]
+    fn malformed_masking_json_is_an_error() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Broken".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+
+        // `MaskingPolicy.email` is a bool; a string is a malformed document.
+        // A security setting must not degrade silently into the default.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET masking_json = ?2 WHERE id = ?1",
+                params![project.id, r#"{"email":"yes"}"#],
+            )
+            .expect("write malformed project policy");
+        }
+        let error = db
+            .project_masking(Some(&project.id))
+            .expect_err("malformed project policy must be an error");
+        let message = error.to_string();
+        assert!(
+            message.contains("project masking policy is invalid"),
+            "{message}"
+        );
+
+        // The global setting goes through the same gate.
+        db.set_setting(MASKING_SETTING, "{not json")
+            .expect("write malformed global policy");
+        let error = db
+            .project_masking(None)
+            .expect_err("malformed global policy must be an error");
+        assert!(
+            error
+                .to_string()
+                .contains("project masking policy is invalid"),
+            "{error}"
+        );
     }
 }

@@ -119,6 +119,10 @@ fn rules() -> &'static Vec<MaskRule> {
     })
 }
 
+/// Masks text with the built-in default policy. Kept as the policy-less façade
+/// for callers that have no turn (and therefore no project policy); anything
+/// that reaches the UI or SQLite for a turn must use [`mask_with`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn mask(text: &str) -> MaskOutcome {
     mask_with(text, &MaskingPolicy::default())
 }
@@ -196,13 +200,28 @@ impl StreamingMasker {
     }
 }
 
+/// Masks every string in a JSON value with the built-in default policy. Kept
+/// for callers that genuinely have no turn (and therefore no project policy).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn mask_value(value: &Value) -> Value {
+    mask_value_with(value, &MaskingPolicy::default())
+}
+
+/// [`mask_value`] under an explicit policy: a project can enable `personalId`
+/// or disable `email`, and a persisted tool argument has to obey the same
+/// categories as the live stream.
+pub fn mask_value_with(value: &Value, policy: &MaskingPolicy) -> Value {
     match value {
-        Value::String(text) => Value::String(mask(text).text),
-        Value::Array(items) => Value::Array(items.iter().map(mask_value).collect()),
+        Value::String(text) => Value::String(mask_with(text, policy).text),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| mask_value_with(item, policy))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| (key.clone(), mask_value(value)))
+                .map(|(key, value)| (key.clone(), mask_value_with(value, policy)))
                 .collect(),
         ),
         other => other.clone(),
@@ -298,5 +317,28 @@ mod tests {
         assert!(json.contains("\"personalId\":false"), "{json}");
         let back: MaskingPolicy = serde_json::from_str(&json).expect("deserialize policy");
         assert_eq!(back, MaskingPolicy::default());
+    }
+
+    #[test]
+    fn mask_value_obeys_the_policy_it_is_given() {
+        let value = serde_json::json!({
+            "email": "a.sokolova@corp.local",
+            "id": "77012345678901",
+            "nested": ["a.sokolova@corp.local"]
+        });
+        let policy = MaskingPolicy {
+            email: false,
+            personal_id: true,
+            ..MaskingPolicy::default()
+        };
+        let masked = mask_value_with(&value, &policy);
+        assert_eq!(masked["email"], "a.sokolova@corp.local");
+        assert_eq!(masked["nested"][0], "a.sokolova@corp.local");
+        assert_ne!(masked["id"], "77012345678901");
+
+        // No policy means the built-in default: email is masked, personal ids are not.
+        let default = mask_value(&value);
+        assert_ne!(default["email"], "a.sokolova@corp.local");
+        assert_eq!(default["id"], "77012345678901");
     }
 }
