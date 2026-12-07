@@ -191,7 +191,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           ),
         )}
 
-        {showBody ? <Markdown content={content} /> : null}
+        {showBody ? <Markdown content={content} sessionId={message.sessionId} /> : null}
 
         {message.status === "error" ? (
           <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-destructive">

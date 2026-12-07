@@ -66,10 +66,22 @@ fn rules() -> &'static Vec<MaskRule> {
     RULES.get_or_init(|| {
         vec![
             MaskRule {
+                name: "authorization",
+                category: MaskCategory::Secrets,
+                // `Authorization: Bearer <token>` must be masked as a whole. Left
+                // to the credential rule, the bare scheme word became the "value"
+                // and the token survived in plain text.
+                regex: Regex::new(
+                    r"(?i)\bauthorization\b[^\S\r\n]*[:=][^\S\r\n]*(?:bearer|basic|token)?[^\S\r\n]*[^\s,;]+",
+                )
+                .expect("mask authorization regex"),
+                replacement: "Authorization: ••••••",
+            },
+            MaskRule {
                 name: "credential",
                 category: MaskCategory::Secrets,
                 regex: Regex::new(
-                    r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization)\b[^\S\r\n]*[:=][^\S\r\n]*("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)"#,
+                    r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\b[^\S\r\n]*[:=][^\S\r\n]*("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)"#,
                 )
                 .expect("mask credential regex"),
                 replacement: "${1}: ••••••",
@@ -110,7 +122,7 @@ fn rules() -> &'static Vec<MaskRule> {
                 name: "phone",
                 category: MaskCategory::Phone,
                 regex: Regex::new(
-                    r"(?m)(^|[^\d\r\n])(?:\+7|8)[^\S\r\n\-()]*\(?\d{3}\)?[^\S\r\n\-()]*\d{3}[^\S\r\n\-()]*\d{2}[^\S\r\n\-()]*\d{2}\b",
+                    r"(?m)(^|[^\d\r\n])(?:\+7|8)[ \t\-()]*\(?\d{3}\)?[ \t\-()]*\d{3}[ \t\-()]*\d{2}[ \t\-()]*\d{2}\b",
                 )
                 .expect("mask phone regex"),
                 replacement: "${1}••• ••• •• ••",
@@ -181,6 +193,95 @@ pub struct StreamingMasker {
 /// that a long single-line answer still streams while it is generated.
 const HOLD_BACK: usize = 256;
 
+/// An unterminated line releases a block only after it has grown past
+/// `HOLD_BACK + MIN_RELEASE`, so a release always hands the rules at least
+/// `MIN_RELEASE` bytes instead of the two-byte slide that leaked values.
+const MIN_RELEASE: usize = 256;
+
+/// Words that introduce a value the rules mask. A release point may not sit
+/// right after one of these: the value arrives later, and the prefix would
+/// already be on screen.
+const VALUE_PREFIXES: [&str; 10] = [
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "bearer",
+    "auth",
+];
+
+/// Characters a value can hang off. Ending a released block here means the
+/// value is still to come.
+const VALUE_SEPARATORS: [char; 6] = ['=', ':', '@', '/', '+', '('];
+
+/// Chooses a release point at or before `candidate` that the masker can prove
+/// is not inside a match: masking the prefix must produce exactly the prefix of
+/// the masked buffer. That identity is what keeps `concat(releases) + finish`
+/// equal to masking the whole text. Each retry moves one word back, and a block
+/// that ends on a value prefix is moved back as well.
+fn safe_release_boundary(text: &str, candidate: usize, policy: &MaskingPolicy) -> Option<usize> {
+    let masked_full = mask_with(text, policy).text;
+    let mut cut = char_boundary_at(text, candidate);
+    // A long whitespace-free run (a base64 blob, say) has no word start to
+    // retreat to; the candidate itself is the boundary then.
+    let word_start = retreat_to_word_start(text, cut);
+    if word_start > 0 {
+        cut = word_start;
+    }
+    for _ in 0..8 {
+        if cut == 0 {
+            return None;
+        }
+        let prefix = &text[..cut];
+        let masked_prefix = mask_with(prefix, policy).text;
+        if masked_full.starts_with(&masked_prefix) && !ends_with_value_prefix(prefix) {
+            return Some(cut);
+        }
+        let step_back = char_boundary_at(text, cut.saturating_sub(1));
+        let next_word = retreat_to_word_start(text, step_back);
+        cut = if next_word > 0 { next_word } else { step_back };
+    }
+    None
+}
+
+/// Start of the word containing (or ending at) `index`, so a cut never lands
+/// inside a token.
+fn retreat_to_word_start(text: &str, index: usize) -> usize {
+    let mut cut = char_boundary_at(text, index);
+    while cut > 0 {
+        let ch = text[..cut].chars().next_back().expect("non-empty prefix");
+        if ch.is_whitespace() {
+            break;
+        }
+        cut -= ch.len_utf8();
+    }
+    cut
+}
+
+/// True when the block ends on something a value would complete, e.g.
+/// `password = ` or `Bearer ` or `postgres://`.
+fn ends_with_value_prefix(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(last) = trimmed.chars().next_back() {
+        if VALUE_SEPARATORS.contains(&last) {
+            return true;
+        }
+    }
+    let last_word = trimmed
+        .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .find(|word| !word.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    VALUE_PREFIXES.contains(&last_word.as_str())
+}
+
 /// Greatest char boundary at or below `index`, so a release never splits a
 /// multi-byte character.
 fn char_boundary_at(text: &str, index: usize) -> usize {
@@ -206,15 +307,29 @@ impl StreamingMasker {
     }
 
     /// Returns the newly safe text, already masked.
+    ///
+    /// Complete lines are released at once: the rules are line-bounded, so a
+    /// finished line cannot be re-interpreted by a later delta. An unterminated
+    /// line is released only in large blocks ([`MIN_RELEASE`]) and only at a
+    /// boundary the masker can prove is not inside a match, because releasing a
+    /// few bytes per delta would hand the rules a fragment too short to match
+    /// (`"pass"`, `"word="`, `".soko"`) and leak the rest of the value.
     pub fn push_delta(&mut self, delta: &str) -> String {
         self.pending.push_str(delta);
         let last_line_end = self.pending.rfind('\n').map_or(0, |index| index + 1);
-        let keep_from = self.pending.len().saturating_sub(HOLD_BACK);
-        let boundary = char_boundary_at(&self.pending, last_line_end.max(keep_from));
-        if boundary == 0 {
+        let mut release_to = last_line_end;
+
+        if self.pending.len().saturating_sub(last_line_end) >= HOLD_BACK + MIN_RELEASE {
+            let candidate = char_boundary_at(&self.pending, self.pending.len() - HOLD_BACK);
+            if let Some(cut) = safe_release_boundary(&self.pending, candidate, &self.policy) {
+                release_to = release_to.max(cut);
+            }
+        }
+
+        if release_to == 0 {
             return String::new();
         }
-        let tail = self.pending.split_off(boundary);
+        let tail = self.pending.split_off(release_to);
         let ready = std::mem::replace(&mut self.pending, tail);
         mask_with(&ready, &self.policy).text
     }
@@ -372,16 +487,65 @@ mod tests {
 
     #[test]
     fn a_long_single_line_streams_before_finish() {
-        // A one-line answer must not stay invisible until `finish`: everything
-        // older than the hold-back window is released as it arrives.
+        // A one-line answer must not stay invisible until `finish`: once the
+        // unterminated tail passes `HOLD_BACK + MIN_RELEASE`, a block is released.
         let mut masker = StreamingMasker::new(MaskingPolicy::default());
-        let line = "a".repeat(300);
+        let line = "a".repeat(HOLD_BACK + MIN_RELEASE + 40);
         let first = masker.push_delta(&line);
         assert!(!first.is_empty(), "a long line must stream before finish");
-        assert_eq!(first.len(), 300 - HOLD_BACK);
         let rest = masker.finish();
-        assert_eq!(rest.len(), HOLD_BACK);
         assert_eq!(format!("{first}{rest}"), line);
+        assert_eq!(first.len() + rest.len(), line.len());
+    }
+
+    /// The regression the whole-block rule exists for: a three-byte delta loop
+    /// used to hand the rules `"pass"`, `"word="`, `".soko"`, so the value after
+    /// the fragment reached the UI raw.
+    #[test]
+    fn a_three_byte_stream_never_leaks_a_secret_in_any_chunk() {
+        let line = concat!(
+            "intro text padding so the line is long enough to force releases, and then more ",
+            "padding words so the first release lands in harmless prose rather than inside a ",
+            "value. password = \"hunter2\" and then a good amount of further prose to push the ",
+            "secret well past the release window and back into the buffered tail again. ",
+            "Authorization: Bearer sk-live-123 followed by a long run of filler words that keep ",
+            "the line unterminated and force another release at a word boundary somewhere. ",
+            "postgres://u:p@db.local/app is the dsn, then a.sokolova@corp.local, then a phone ",
+            "number +7 (999) 123-45-67 and closing words added so the total clearly exceeds the ",
+            "release threshold by a wide margin."
+        );
+        assert!(line.len() > 450, "fixture is {} bytes", line.len());
+        let mut masker = StreamingMasker::new(MaskingPolicy::default());
+        let mut out = String::new();
+        for chunk in line.as_bytes().chunks(3) {
+            let piece = std::str::from_utf8(chunk).expect("ascii fixture");
+            let released = masker.push_delta(piece);
+            for secret in [
+                "hunter2",
+                "sk-live-123",
+                "u:p@db.local",
+                "a.sokolova@corp.local",
+                "+7 (999) 123-45-67",
+            ] {
+                assert!(
+                    !released.contains(secret),
+                    "chunk released {secret:?} raw: {released:?}"
+                );
+            }
+            out.push_str(&released);
+        }
+        let rest = masker.finish();
+        for secret in [
+            "hunter2",
+            "sk-live-123",
+            "u:p@db.local",
+            "a.sokolova@corp.local",
+            "+7 (999) 123-45-67",
+        ] {
+            assert!(!rest.contains(secret), "finish leaked {secret:?}: {rest:?}");
+        }
+        out.push_str(&rest);
+        assert_eq!(out, mask_with(line, &MaskingPolicy::default()).text);
     }
 
     #[test]

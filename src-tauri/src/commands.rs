@@ -4,6 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::builtin;
 use crate::customizations;
+use crate::db::Db;
 use crate::error::AppError;
 use crate::local_tools;
 use crate::masking;
@@ -1315,22 +1316,40 @@ fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf,
     Ok(resolved)
 }
 
-fn project_folder_paths(state: &AppState) -> Result<Vec<PathBuf>, AppError> {
-    let mut folders = Vec::new();
-    for project in state.db.projects()? {
-        folders.extend(project.folders.iter().map(PathBuf::from));
+/// The folders one chat may open files from: the folders of its own project.
+/// A chat without a project has no such scope and must be refused rather than
+/// granted every project on disk.
+fn folders_for_session(db: &Db, session_id: &str) -> Result<Vec<PathBuf>, AppError> {
+    if session_id.trim().is_empty() {
+        return Err(AppError::denied(
+            "открывать файлы можно только из чата с проектом",
+        ));
     }
-    Ok(folders)
+    let session = db.get_session(session_id)?;
+    let Some(project_id) = session.project_id.as_deref() else {
+        return Err(AppError::denied(
+            "у этого чата нет проекта, открывать нечего",
+        ));
+    };
+    let project = db.project(project_id)?;
+    if project.folders.is_empty() {
+        return Err(AppError::denied("у проекта нет привязанных папок"));
+    }
+    Ok(project.folders.iter().map(PathBuf::from).collect())
 }
 
 /// Opens a project file in the OS default application, never in the webview.
 ///
 /// The command is a dedicated Tauri command instead of an opener plugin so the
 /// app keeps a single allow-list point: the target must be a file inside a
-/// registered project folder, in a format [`OPENABLE_EXTENSIONS`] names.
+/// folder of **this chat's** project, in a format [`OPENABLE_EXTENSIONS`] names.
 #[tauri::command]
-pub fn open_project_path(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
-    let folders = project_folder_paths(&state)?;
+pub fn open_project_path(
+    state: State<'_, AppState>,
+    path: String,
+    session_id: String,
+) -> Result<(), AppError> {
+    let folders = folders_for_session(&state.db, &session_id)?;
     let resolved = resolve_openable(Path::new(path.trim()), &folders)?;
     // `resolve_openable` canonicalizes, which on Windows produces `\\?\C:\…`;
     // the launcher must see the plain form.
@@ -1790,6 +1809,7 @@ fn derive_title(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::{Db, NewSession};
+    use crate::models::CreateProjectInput;
     use crate::pi_bridge::PiBridge;
     use std::sync::Arc;
 
@@ -1941,6 +1961,79 @@ mod tests {
             message.contains(".hta"),
             "the refused format is named: {message}"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_chat_can_only_open_files_from_its_own_project() {
+        let db = Db::open_in_memory().expect("db");
+        let root = std::env::temp_dir().join(format!("gh-scope-{}", uuid::Uuid::new_v4()));
+        let project_a = root.join("a");
+        let project_b = root.join("b");
+        std::fs::create_dir_all(&project_a).expect("a");
+        std::fs::create_dir_all(&project_b).expect("b");
+        std::fs::write(project_a.join("note.md"), "# a").expect("note a");
+        std::fs::write(project_b.join("note.md"), "# b").expect("note b");
+
+        let a = db
+            .insert_project(&CreateProjectInput {
+                name: "A".into(),
+                description: String::new(),
+                folders: vec![project_a.to_string_lossy().into_owned()],
+                mcp_ids: Vec::new(),
+            })
+            .expect("project a");
+        let b = db
+            .insert_project(&CreateProjectInput {
+                name: "B".into(),
+                description: String::new(),
+                folders: vec![project_b.to_string_lossy().into_owned()],
+                mcp_ids: Vec::new(),
+            })
+            .expect("project b");
+        let session_a = db
+            .insert_session(&NewSession {
+                title: "a",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&a.id),
+            })
+            .expect("session a");
+        let session_plain = db
+            .insert_session(&NewSession {
+                title: "plain",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session without a project");
+
+        // The same relative name exists in both projects: the chat's own folder
+        // decides which file is opened.
+        let folders = folders_for_session(&db, &session_a.id).expect("folders");
+        assert_eq!(
+            folders,
+            vec![project_a.clone()],
+            "a chat must not see another project's folders"
+        );
+        let resolved = resolve_openable(Path::new("note.md"), &folders).expect("resolved");
+        assert!(resolved.starts_with(std::fs::canonicalize(&project_a).expect("canonical a")));
+
+        // The other project's chat resolves the same relative path to its file.
+        let folders_b = folders_for_session(&db, &session_plain.id);
+        assert!(folders_b.is_err(), "no project means no openable folders");
+        assert!(folders_b
+            .expect_err("denied")
+            .to_string()
+            .contains("нет проекта"));
+        let _ = b;
 
         let _ = std::fs::remove_dir_all(root);
     }

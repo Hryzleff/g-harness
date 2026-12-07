@@ -146,7 +146,8 @@ environment.
   `PI_POOL_IDLE_SECS`, which defaults to `900` seconds. An unparsable or zero value falls back to
   the default; a busy process is never evicted.
 - **`warmSpare`.** Opt-in, OFF by default: it is enabled only when the `pi_warm_spare` app
-  setting (SQLite `app_settings`; there is no UI switch in this slice) is exactly `1` or `true`.
+  setting is exactly `1` or `true`, which the settings panel exposes as a switch under
+  «Рантайм и пути».
   After a turn settles, the app may start one spare process for that chat's **project working
   directory** and revision. A chat without a project runs in a private fallback workspace and
   never warms a spare, because no other chat could adopt a process keyed to it. A new chat that

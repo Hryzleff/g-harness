@@ -1660,6 +1660,9 @@ export function handlePiEvent(
     case "done": {
       const run = runStates[sessionId];
       const finishedId = targetId ?? event.messageId;
+      // The row may be renamed to the authoritative id, so the reconcile below
+      // must keep the new id, not the placeholder one.
+      const keepId = event.messageId || finishedId;
       patchStream(
         (message) => ({
           ...message,
@@ -1688,12 +1691,10 @@ export function handlePiEvent(
       void get().refreshSlashCommands();
       // A chat opened (or reloaded) mid-turn skipped its settled history and
       // side questions while the turn owned the transcript. Now that the turn
-      // is over, reconcile that chat; a background one only needs fresh stats.
-      if (get().activeSessionId === sessionId) {
-        void get().refreshSessionHistory(sessionId, finishedId);
-      } else {
-        void get().refreshContextStats(sessionId);
-      }
+      // is over, reconcile every chat — including a background one — so the
+      // in-memory buffer cannot drift from the authoritative masked row in
+      // SQLite.
+      void get().refreshSessionHistory(sessionId, keepId);
       break;
     }
     default:

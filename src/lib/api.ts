@@ -239,8 +239,8 @@ export async function pickFolder(): Promise<string | null> {
 }
 
 /** Opens an existing file with the OS default handler. */
-export async function openProjectPath(path: string): Promise<void> {
-  await call<void>("open_project_path", { path });
+export async function openProjectPath(path: string, sessionId: string): Promise<void> {
+  await call<void>("open_project_path", { path, sessionId });
 }
 
 export async function getPiStatus(): Promise<PiStatus> {

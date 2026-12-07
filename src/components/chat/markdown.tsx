@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -312,7 +313,7 @@ const CHAT_SANITIZE_SCHEMA: SanitizeSchema = {
   },
 };
 
-const components: Components = {
+const componentsFor = (sessionId: string): Components => ({
   pre: PreBlock,
   code: InlineCode,
   table: ({ children }) => (
@@ -325,7 +326,8 @@ const components: Components = {
     if (target) {
       // The `gh-file:` grammar keeps a `:line` suffix, but `open_project_path`
       // takes a path only: advertising a jump the command cannot perform would be
-      // a lie, so the tooltip (and the click) stay path-only.
+      // a lie, so the tooltip (and the click) stay path-only. The chat id scopes
+      // the open to that chat's project folders.
       return (
         <a
           href={href}
@@ -333,7 +335,7 @@ const components: Components = {
           title={`Открыть ${target.path}`}
           onClick={(event) => {
             event.preventDefault();
-            void openProjectPath(target.path).catch((cause) => {
+            void openProjectPath(target.path, sessionId).catch((cause) => {
               toast.error(cause instanceof Error ? cause.message : String(cause));
             });
           }}
@@ -351,7 +353,7 @@ const components: Components = {
       </a>
     );
   },
-};
+});
 
 // Sanitizing runs before highlighting: the schema is what decides which raw
 // HTML/attributes survive, and highlight.js only adds class names afterwards.
@@ -362,13 +364,23 @@ const HIGHLIGHT_PLUGINS: RehypePlugins = [
   [rehypeHighlight, { ignoreMissing: true, detect: true }],
 ];
 
-export function Markdown({ content, className }: { content: string; className?: string }) {
+export function Markdown({
+  content,
+  className,
+  sessionId = "",
+}: {
+  content: string;
+  className?: string;
+  /** Chat whose project folders may be opened from a `path:line` link. */
+  sessionId?: string;
+}) {
   // A fence that has not closed yet is still streaming: skip highlighting the
   // whole message (the block would be re-highlighted on every chunk) and keep
   // the plain `<pre><code>`. The same signal makes `html`/`mermaid` blocks show
   // their source until the preview can be trusted.
   const fenceClosed = isFenceClosed(content);
   const rehypePlugins = fenceClosed ? HIGHLIGHT_PLUGINS : BASE_REHYPE_PLUGINS;
+  const components = useMemo(() => componentsFor(sessionId), [sessionId]);
   return (
     <div className={cn("markdown", className)}>
       <StreamingMarkdownContext.Provider value={!fenceClosed}>

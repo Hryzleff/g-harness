@@ -228,7 +228,7 @@ pub enum RestartReason {
 /// What to do with the process slot of one chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reuse {
-    Reuse,
+    Keep,
     Start(StartReason),
     Restart(RestartReason),
 }
@@ -255,7 +255,7 @@ impl PoolState {
             Some(entry) if entry.revision != revision => {
                 Reuse::Restart(RestartReason::RevisionChanged)
             }
-            Some(_) => Reuse::Reuse,
+            Some(_) => Reuse::Keep,
             None => Reuse::Start(StartReason::Cold),
         }
     }
@@ -1445,7 +1445,7 @@ mod tests {
     fn reuses_live_process_with_same_revision() {
         let mut state = PoolState::default();
         state.touch("s1", ConfigRevision(7), Instant::now());
-        assert_eq!(state.decide("s1", ConfigRevision(7), true), Reuse::Reuse);
+        assert_eq!(state.decide("s1", ConfigRevision(7), true), Reuse::Keep);
     }
 
     #[test]
@@ -1894,7 +1894,7 @@ mod tests {
         );
         assert_eq!(
             pool.decide("chat-1", ConfigRevision(2), true),
-            Reuse::Reuse,
+            Reuse::Keep,
             "the adopted process serves the chat at its revision"
         );
         pool.drop_session("chat-1");

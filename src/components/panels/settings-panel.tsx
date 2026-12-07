@@ -20,7 +20,7 @@ import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
 import * as api from "@/lib/api";
 import { useApp } from "@/lib/store";
-import type { AuditEvent } from "@/lib/types";
+import type { AuditEvent, MaskingPolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type SettingsSection =
@@ -659,26 +659,76 @@ function SkillsSection({
 }
 
 function MaskingSection() {
-  const rules = [
-    ["Токены и пароли", "password, secret, token, api_key, authorization"],
-    ["Строки подключения", "postgres://, mssql://, mysql://, mongodb://"],
-    ["Bearer-токены", "Authorization: Bearer …"],
-    ["Email и телефоны", "адреса и номера в свободном тексте"],
-    ["Длинные идентификаторы", "персональные номера и ИНН"],
+  const [policy, setPolicy] = useState<MaskingPolicy | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getMaskingPolicy(null)
+      .then((loaded) => {
+        if (alive) setPolicy(loaded);
+      })
+      .catch((error: unknown) => {
+        toast.error("Не удалось загрузить маскирование", {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const update = async (patch: Partial<MaskingPolicy>) => {
+    if (!policy || saving) return;
+    const next = { ...policy, ...patch };
+    const previous = policy;
+    setPolicy(next);
+    setSaving(true);
+    try {
+      const saved = await api.setMaskingPolicy(null, next);
+      setPolicy(saved);
+    } catch (error) {
+      setPolicy(previous);
+      toast.error("Не удалось сохранить маскирование", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const rows: Array<[keyof MaskingPolicy, string, string]> = [
+    ["secrets", "Токены, пароли, строки подключения", "password, token, api_key, Bearer, postgres://…"],
+    ["email", "Email-адреса", "адреса в свободном тексте и результатах инструментов"],
+    ["phone", "Телефоны", "номера в формате +7/8 с разделителями"],
+    ["personalId", "Длинные идентификаторы", "номера из 11+ цифр; по умолчанию выключено, чтобы не портить тимстампы и ID"],
   ];
+
   return (
     <Card
       title="Политика маскирования"
-      description="Маскирование нельзя отключить: секреты не должны уходить в модель или журнал."
-      action={<Badge variant="success" size="xs">включено</Badge>}
+      description="Категории по умолчанию для чатов вне проектов. Проект может переопределить их в своих настройках; применённая политика действует на ввод, стрим, результаты инструментов и записи в базе."
+      action={
+        <Badge variant={policy?.secrets ? "success" : "outline"} size="xs">
+          {policy === null ? "…" : policy.secrets ? "секреты скрыты" : "секреты открыты"}
+        </Badge>
+      }
     >
       <div className="divide-y divide-border/60">
-        {rules.map(([label, detail]) => (
+        {rows.map(([key, label, detail]) => (
           <SettingRow
-            key={label}
+            key={key}
             label={label}
             description={detail}
-            control={<Badge variant="outline" size="xs">mask</Badge>}
+            control={
+              <Switch
+                checked={policy?.[key] ?? false}
+                disabled={policy === null || saving}
+                onCheckedChange={(checked) => void update({ [key]: checked } as Partial<MaskingPolicy>)}
+                aria-label={label}
+              />
+            }
           />
         ))}
       </div>

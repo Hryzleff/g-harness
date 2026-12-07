@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+#[cfg(any(unix, test))]
 pub const PROBE_BEGIN: &str = "__GH_ENV_BEGIN__";
+#[cfg(any(unix, test))]
 pub const PROBE_END: &str = "__GH_ENV_END__";
 
 /// A wedged rc file must not block the app forever; 4 s matches the plan.
@@ -26,6 +28,7 @@ const PATH_SEPARATOR: char = ':';
 /// Parses the marker-delimited `env` output; rc-file chatter outside the
 /// markers is ignored. Returns `None` when either marker is missing, so a
 /// half-written dump is never mistaken for a complete environment.
+#[cfg(any(unix, test))]
 pub fn parse_probe(stdout: &str) -> Option<Vec<(String, String)>> {
     let body_start = stdout.find(PROBE_BEGIN)? + PROBE_BEGIN.len();
     let rest = &stdout[body_start..];
@@ -47,6 +50,7 @@ pub fn parse_probe(stdout: &str) -> Option<Vec<(String, String)>> {
 
 /// `env` names are POSIX identifiers; anything else in the marker window is
 /// chatter from an rc file, not an environment variable.
+#[cfg(any(unix, test))]
 fn is_env_name(key: &str) -> bool {
     let mut chars = key.chars();
     match chars.next() {

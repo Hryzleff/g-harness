@@ -327,6 +327,45 @@ describe("per-session transcripts", () => {
     });
   });
 
+  it("a background done adopts the authoritative masked row from sqlite", async () => {
+    const visible = [message("m-a", "a", { content: "answer a" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: visible,
+      messagesBySession: {
+        a: visible,
+        b: [message("local-assistant-1", "b", { content: "raw password=hunter2" })],
+      },
+      runStates: {
+        a: { ...emptyRun(), status: "streaming", active: true, text: "answer a", streamingMessageId: "m-a" },
+        b: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          text: "raw password=hunter2",
+          streamingMessageId: "local-assistant-1",
+        },
+      },
+    });
+    // SQLite holds the masked, authoritative row for the finished turn.
+    mocks.getMessages.mockResolvedValue([
+      message("m-b", "b", { content: "password: ••••••", status: "done" }),
+    ]);
+
+    handlePiEvent(
+      { sessionId: "b", event: { type: "done", messageId: "m-b", stopped: false } },
+      useApp.getState,
+      useApp.setState,
+    );
+    await vi.waitFor(() => {
+      expect(useApp.getState().messagesBySession.b).toEqual([
+        expect.objectContaining({ id: "m-b", content: "password: ••••••" }),
+      ]);
+    });
+    expect(useApp.getState().messagesBySession.a).toBe(visible);
+  });
+
   it("shows a cached transcript at once and does not reload a live turn", async () => {
     const cached = [message("m-b", "b", { content: "settled" })];
     useApp.setState({

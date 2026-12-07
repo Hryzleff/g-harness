@@ -215,6 +215,7 @@ impl PiBridge {
     pub fn clear(&self, session_id: &str) {
         lock(&self.cancellation).remove(session_id);
         lock(&self.turns).retain(|_, turn| turn.session_id != session_id);
+        lock(&self.setup).remove(session_id);
         self.clear_approvals(session_id);
     }
 
@@ -817,8 +818,6 @@ struct PreparedTurn {
     /// Spawn flags kept next to the prepared files they belong to.
     thinking_level: String,
     execution_mode: String,
-    working_dir: Option<PathBuf>,
-    builtin: BuiltinPolicy,
     /// Resolved from the plan's project (or the global setting) at spawn time.
     masking: masking::MaskingPolicy,
 }
@@ -947,8 +946,6 @@ fn prepare_turn_for(
         tail_lines,
         thinking_level: plan.thinking_level.clone(),
         execution_mode: plan.execution_mode.clone(),
-        working_dir: plan.working_dir.clone(),
-        builtin: plan.builtin.clone(),
         masking: db.project_masking(plan.project_id.as_deref())?,
     })
 }
@@ -1373,7 +1370,7 @@ async fn ensure_runtime(
     }
 
     match pool.decide(session_id, plan.revision, pool.is_alive(session_id)) {
-        Reuse::Reuse => {
+        Reuse::Keep => {
             if let Some(runtime) = pool.get(session_id) {
                 return Ok(runtime);
             }
@@ -1463,14 +1460,17 @@ fn with_stderr_tail(
     append_masked_stderr(err, &runtime.stderr_text(30), policy)
 }
 
+/// Masks a process tail and bounds it. Masking runs first so a secret sitting on
+/// the truncation cut is hidden instead of half-shown.
+fn masked_tail(tail: &str, policy: &masking::MaskingPolicy) -> String {
+    runtime_guard::truncate_output(&masking::mask_with(tail, policy).text, 30)
+}
+
 /// The pure half of [`with_stderr_tail`]: mask, bound and append the tail.
-/// Masking runs before the truncation so a secret sitting on the cut is hidden
-/// instead of half-shown; the bound keeps a chatty process from flooding the
-/// error with its whole log.
 fn append_masked_stderr(err: AppError, tail: &str, policy: &masking::MaskingPolicy) -> AppError {
     match err {
         AppError::Other(message) => {
-            let detail = runtime_guard::truncate_output(&masking::mask_with(tail, policy).text, 30);
+            let detail = masked_tail(tail, policy);
             if detail.trim().is_empty() {
                 AppError::Other(message)
             } else {
@@ -3001,7 +3001,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
     // shell, so a one-shot `/btw` leaves no node.exe behind.
     pi_pool::kill_child_tree(&mut child);
 
-    let stderr_text = lock(&stderr_tail).join("\n");
+    let stderr_text = masked_tail(&lock(&stderr_tail).join("\n"), &ctx.masking);
     let answer = answer?;
     if answer.trim().is_empty() {
         let detail = runtime_guard::truncate_output(&stderr_text, 30);
@@ -3018,85 +3018,126 @@ async fn collect_pi_text(
     mut reader: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     policy: &masking::MaskingPolicy,
 ) -> Result<String, AppError> {
-    let mut text = String::new();
-    let mut thinking = String::new();
+    let mut state = PiText::default();
     while let Some(line) = reader.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            text.push_str(&masking::mask_with(trimmed, policy).text);
-            text.push('\n');
-            continue;
-        };
-        match value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
-            "message_update" => {
-                let Some(event) = value.get("assistantMessageEvent") else {
-                    continue;
-                };
-                match event
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                {
-                    "text_delta" => {
-                        if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                            text.push_str(&masking::mask_with(delta, policy).text);
-                        }
-                    }
-                    "thinking_delta" => {
-                        if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                            thinking.push_str(delta);
-                        }
-                    }
-                    "error" => {
-                        let message = event
-                            .get("error")
-                            .or_else(|| event.get("reason"))
-                            .map(value_to_string)
-                            .unwrap_or_else(|| "Model provider error".to_string());
-                        return Err(AppError::Other(message));
-                    }
-                    _ => {}
-                }
+        match consume_pi_line(&mut state, &line) {
+            LineOutcome::Continue => {}
+            LineOutcome::Settled => break,
+            LineOutcome::Failed(message) => {
+                return Err(AppError::Other(masking::mask_with(&message, policy).text))
             }
-            "message_end" => {
-                if let Some(message) = value.get("message") {
-                    if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                        apply_authoritative_message(message, &mut text, &mut thinking, policy);
-                        if message.get("stopReason").and_then(Value::as_str) == Some("error") {
-                            let message = message
-                                .get("errorMessage")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Model provider returned an error");
-                            return Err(AppError::Other(message.to_string()));
-                        }
-                    }
-                }
-            }
-            "agent_settled" => break,
-            "response"
-                if value.get("command").and_then(Value::as_str) == Some("prompt")
-                    && !value
-                        .get("success")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true) =>
-            {
-                let message = value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pi rejected the request");
-                return Err(AppError::Other(message.to_string()));
-            }
-            _ => {}
         }
     }
-    Ok(text)
+    Ok(masking::mask_with(&state.text, policy).text)
+}
+
+/// Raw text of a one-shot side question. Masking happens once, after the run,
+/// so a value split across two deltas cannot slip through the way a per-delta
+/// mask let it.
+#[derive(Default)]
+struct PiText {
+    text: String,
+    /// The authoritative replay writes it; the answer is the text alone.
+    #[allow(dead_code)]
+    thinking: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LineOutcome {
+    Continue,
+    Settled,
+    Failed(String),
+}
+
+fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return LineOutcome::Continue;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        state.text.push_str(trimmed);
+        state.text.push('\n');
+        return LineOutcome::Continue;
+    };
+    // The authoritative replay must not mask either: the single mask pass at
+    // the end owns the policy.
+    let raw = masking::MaskingPolicy {
+        secrets: false,
+        email: false,
+        phone: false,
+        personal_id: false,
+    };
+    match value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "message_update" => {
+            let Some(event) = value.get("assistantMessageEvent") else {
+                return LineOutcome::Continue;
+            };
+            match event
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
+                "text_delta" => {
+                    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                        state.text.push_str(delta);
+                    }
+                }
+                "thinking_delta" => {
+                    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                        state.thinking.push_str(delta);
+                    }
+                }
+                "error" => {
+                    let message = event
+                        .get("error")
+                        .or_else(|| event.get("reason"))
+                        .map(value_to_string)
+                        .unwrap_or_else(|| "Model provider error".to_string());
+                    return LineOutcome::Failed(message);
+                }
+                _ => {}
+            }
+        }
+        "message_end" => {
+            if let Some(message) = value.get("message") {
+                if message.get("role").and_then(Value::as_str) == Some("assistant") {
+                    apply_authoritative_message(
+                        message,
+                        &mut state.text,
+                        &mut state.thinking,
+                        &raw,
+                    );
+                    if message.get("stopReason").and_then(Value::as_str) == Some("error") {
+                        let message = message
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Model provider returned an error");
+                        return LineOutcome::Failed(message.to_string());
+                    }
+                }
+            }
+        }
+        "agent_settled" => return LineOutcome::Settled,
+        "response"
+            if value.get("command").and_then(Value::as_str) == Some("prompt")
+                && !value
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true) =>
+        {
+            let message = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("pi rejected the request");
+            return LineOutcome::Failed(message.to_string());
+        }
+        _ => {}
+    }
+    LineOutcome::Continue
 }
 
 async fn write_json_line(
@@ -3748,6 +3789,49 @@ mod tests {
             default_masked.contains("77012345678901"),
             "{default_masked}"
         );
+    }
+
+    #[test]
+    fn a_side_question_masks_a_secret_split_across_deltas() {
+        // `collect_pi_text` used to mask each delta on its own, so a value cut
+        // between two chunks reached the UI raw. Raw accumulation plus one mask
+        // pass is the fix; `consume_pi_line` is that loop without the reader.
+        let mut state = PiText::default();
+        let first = r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"the password=hu"}}"#;
+        let second = r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"nter2 is set"}}"#;
+        assert_eq!(consume_pi_line(&mut state, first), LineOutcome::Continue);
+        assert_eq!(consume_pi_line(&mut state, second), LineOutcome::Continue);
+        assert_eq!(
+            consume_pi_line(&mut state, r#"{"type":"agent_settled"}"#),
+            LineOutcome::Settled
+        );
+        let masked = masking::mask_with(&state.text, &masking::MaskingPolicy::default()).text;
+        assert!(!masked.contains("hunter2"), "{masked}");
+        assert!(masked.contains("is set"), "{masked}");
+    }
+
+    #[test]
+    fn a_side_question_error_is_masked() {
+        let mut state = PiText::default();
+        let outcome = consume_pi_line(
+            &mut state,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"error","error":"401 unauthorized token=sk-live-123"}}"#,
+        );
+        let LineOutcome::Failed(message) = outcome else {
+            panic!("expected a failure, got {outcome:?}");
+        };
+        let masked = masking::mask_with(&message, &masking::MaskingPolicy::default()).text;
+        assert!(!masked.contains("sk-live-123"), "{masked}");
+    }
+
+    #[test]
+    fn a_side_question_stderr_tail_is_masked() {
+        let tail = masked_tail(
+            "fatal: password=hunter2 for a.sokolova@corp.local",
+            &masking::MaskingPolicy::default(),
+        );
+        assert!(!tail.contains("hunter2"), "{tail}");
+        assert!(!tail.contains("a.sokolova@corp.local"), "{tail}");
     }
 
     #[test]
