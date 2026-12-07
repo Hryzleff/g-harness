@@ -97,14 +97,15 @@ fn rules() -> &'static Vec<MaskRule> {
                     .expect("mask email regex"),
                 replacement: "•••@•••",
             },
-            // The `+7`/`8` prefix is optional so a number that lost its prefix
-            // to a line break is still masked; `(^|[^\d\r\n])` keeps the match
+            // The `+7`/`8` prefix is mandatory: without it any ten-digit run
+            // (an order number, an article code) would be masked and its original
+            // lost from the persisted transcript. `(^|[^\d\r\n])` keeps the match
             // anchored outside longer digit runs, `\b` keeps the tail in place.
             MaskRule {
                 name: "phone",
                 category: MaskCategory::Phone,
                 regex: Regex::new(
-                    r"(?m)(^|[^\d\r\n])(?:(?:\+7|8)[^\S\r\n\-()]*)?\(?\d{3}\)?[^\S\r\n\-()]*\d{3}[^\S\r\n\-()]*\d{2}[^\S\r\n\-()]*\d{2}\b",
+                    r"(?m)(^|[^\d\r\n])(?:\+7|8)[^\S\r\n\-()]*\(?\d{3}\)?[^\S\r\n\-()]*\d{3}[^\S\r\n\-()]*\d{2}[^\S\r\n\-()]*\d{2}\b",
                 )
                 .expect("mask phone regex"),
                 replacement: "${1}••• ••• •• ••",
@@ -152,17 +153,37 @@ pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
     }
 }
 
-/// Masks a token stream one complete line at a time.
+/// Masks a token stream as it arrives.
 ///
 /// A model delta can end in the middle of a secret (`"password="` then
-/// `"hunter2"`), so nothing is emitted until its line is terminated. Every rule
-/// is line-bounded (`[^\S\r\n]`), which makes an already-terminated line safe to
-/// mask on its own: a later delta cannot change how it matches. The trailing
-/// line is held back until [`StreamingMasker::finish`], because more text for it
-/// may still arrive.
+/// `"hunter2"`), so a line is held back until it is terminated: every rule is
+/// line-bounded (`[^\S\r\n]`), which makes an already-terminated line safe to
+/// mask on its own, since a later delta cannot change how it matches.
+///
+/// Waiting for a `\n` alone would stall a one-line answer until the turn ends,
+/// so text is also released once it is more than [`HOLD_BACK`] bytes behind the
+/// end of the buffer: the tail that could still complete a token stays buffered,
+/// which covers every secret the rules are meant for. A value longer than
+/// [`HOLD_BACK`] can still be split by that release; that is an accepted limit,
+/// not something the masker can detect without seeing the rest of the line.
 pub struct StreamingMasker {
     policy: MaskingPolicy,
     pending: String,
+}
+
+/// Bytes kept back from the end of an unterminated line before [`StreamingMasker`]
+/// releases the rest. Large enough to cover a realistic secret, small enough
+/// that a long single-line answer still streams while it is generated.
+const HOLD_BACK: usize = 256;
+
+/// Greatest char boundary at or below `index`, so a release never splits a
+/// multi-byte character.
+fn char_boundary_at(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 impl Default for StreamingMasker {
@@ -179,12 +200,15 @@ impl StreamingMasker {
         }
     }
 
-    /// Returns the newly safe text (complete lines only, already masked).
+    /// Returns the newly safe text, already masked.
     pub fn push_delta(&mut self, delta: &str) -> String {
         self.pending.push_str(delta);
-        let Some(boundary) = self.pending.rfind('\n').map(|index| index + 1) else {
+        let last_line_end = self.pending.rfind('\n').map_or(0, |index| index + 1);
+        let keep_from = self.pending.len().saturating_sub(HOLD_BACK);
+        let boundary = char_boundary_at(&self.pending, last_line_end.max(keep_from));
+        if boundary == 0 {
             return String::new();
-        };
+        }
         let tail = self.pending.split_off(boundary);
         let ready = std::mem::replace(&mut self.pending, tail);
         mask_with(&ready, &self.policy).text
@@ -271,9 +295,26 @@ mod tests {
             personal_id: true,
             ..MaskingPolicy::default()
         };
-        let masked = mask_with("8\n999 123 45 67", &policy);
-        assert!(masked.text.contains("8\n"), "{}", masked.text);
+        let masked = mask_with("8\n+7 999 123 45 67", &policy);
+        assert!(masked.text.starts_with("8\n"), "{}", masked.text);
         assert!(!masked.text.contains("999 123 45 67"), "{}", masked.text);
+    }
+
+    #[test]
+    fn a_bare_ten_digit_number_survives() {
+        // Without the `+7`/`8` prefix an order number is ordinary business text:
+        // masking it would lose the original from the persisted transcript.
+        let masked = mask("order 8120400123 shipped");
+        assert!(masked.text.contains("8120400123"), "{}", masked.text);
+        assert_eq!(masked.count, 0);
+        // A prefixed number is still a phone.
+        let prefixed = mask("call +7 999 123 45 67 now");
+        assert!(
+            !prefixed.text.contains("999 123 45 67"),
+            "{}",
+            prefixed.text
+        );
+        assert!(prefixed.rules.contains(&"phone"));
     }
 
     #[test]
@@ -301,6 +342,20 @@ mod tests {
         assert_eq!(masker.push_delta("hunter2\nnext"), "password: ••••••\n");
         assert_eq!(masker.push_delta(" line"), "");
         assert_eq!(masker.finish(), "next line");
+    }
+
+    #[test]
+    fn a_long_single_line_streams_before_finish() {
+        // A one-line answer must not stay invisible until `finish`: everything
+        // older than the hold-back window is released as it arrives.
+        let mut masker = StreamingMasker::new(MaskingPolicy::default());
+        let line = "a".repeat(300);
+        let first = masker.push_delta(&line);
+        assert!(!first.is_empty(), "a long line must stream before finish");
+        assert_eq!(first.len(), 300 - HOLD_BACK);
+        let rest = masker.finish();
+        assert_eq!(rest.len(), HOLD_BACK);
+        assert_eq!(format!("{first}{rest}"), line);
     }
 
     #[test]

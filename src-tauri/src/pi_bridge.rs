@@ -1902,6 +1902,9 @@ struct TurnBuffers {
     /// is held here until the line ends or the turn is flushed.
     text_stream: masking::StreamingMasker,
     thinking_stream: masking::StreamingMasker,
+    /// The turn's categories. Error text built outside the stream (stderr, a
+    /// provider message) has to obey the same policy as the streamed answer.
+    masking: masking::MaskingPolicy,
     failed: bool,
     last_error: Option<String>,
     usage_recorded: bool,
@@ -1914,6 +1917,7 @@ impl TurnBuffers {
         Self {
             text_stream: masking::StreamingMasker::new(policy),
             thinking_stream: masking::StreamingMasker::new(policy),
+            masking: policy,
             ..Self::default()
         }
     }
@@ -1962,6 +1966,26 @@ fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
         .join("\n")
 }
 
+/// Masks text that did not come through the streaming masker: stderr, a provider
+/// message, an extension failure. The streamed answer is masked as it is released;
+/// this is the other way raw text could reach a persisted message or an event.
+fn masked_error_text(message: &str, policy: &masking::MaskingPolicy) -> String {
+    masking::mask_with(message, policy).text
+}
+
+/// Appends an already-masked error detail to the assistant text. An answer that
+/// never arrived is replaced by the detail, so a failed turn always explains
+/// itself instead of persisting as empty.
+fn append_error_detail(text: String, detail: &str) -> String {
+    if text.trim().is_empty() {
+        detail.to_string()
+    } else if text.contains(detail) {
+        text
+    } else {
+        format!("{text}\n\n{detail}")
+    }
+}
+
 /// Owns stdout for the life of the process. Events are buffered in this
 /// process's [`EventBatcher`] and leave every 32 ms on `pi://events`, or at once
 /// when the event cannot wait; `response` lines are routed to their waiting
@@ -1995,14 +2019,17 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     Ok(None) | Err(_) => break,
                 },
                 _ = tick.tick() => {
-                    if let Some(runtime) = context.runtime.upgrade() {
-                        // Deltas only queue while a turn owns them; once it is
-                        // gone the batch would land on a closed message.
-                        if context.bridge.turn_for(&runtime).is_some() {
-                            context.events.flush(&runtime.chat_id());
-                        } else {
-                            context.events.discard();
-                        }
+                    let Some(runtime) = context.runtime.upgrade() else {
+                        // The pool forgot this process; no event can be attributed
+                        // and no later line can be either.
+                        return;
+                    };
+                    // Deltas only queue while a turn owns them; once it is
+                    // gone the batch would land on a closed message.
+                    if context.bridge.turn_for(&runtime).is_some() {
+                        context.events.flush(&runtime.chat_id());
+                    } else {
+                        context.events.discard();
                     }
                     continue;
                 }
@@ -2107,7 +2134,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             buffers.failed = true;
                             buffers.last_error = Some(message.clone());
                             if turn.is_some() {
-                                context.events.push(&session_id, PiEvent::Error { message });
+                                // Provider errors quote the request: mask before
+                                // the text leaves for the UI.
+                                context.events.push(
+                                    &session_id,
+                                    PiEvent::Error {
+                                        message: masking::mask_with(&message, &buffers.masking)
+                                            .text,
+                                    },
+                                );
                             }
                         }
                         _ => {}
@@ -2286,7 +2321,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             context.events.push(
                                 &session_id,
                                 PiEvent::Error {
-                                    message: message.to_string(),
+                                    message: masking::mask_with(message, &buffers.masking).text,
                                 },
                             );
                         }
@@ -2306,6 +2341,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // its responses through the router.
                     buffers.flush_streamed(&context.events, &session_id, turn.is_some());
                     let settled = std::mem::take(&mut buffers);
+                    // The maskers went with the buffers: the next delta must
+                    // rebuild them (under the next turn's policy) instead of
+                    // streaming through the default categories.
+                    buffer_turn = None;
                     if let Some(turn) = &turn {
                         settling = Some(turn.assistant_message_id.clone());
                         spawn_settle(context.clone(), aborted, settled);
@@ -2328,11 +2367,17 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .to_string();
                         buffers.failed = true;
                         buffers.last_error = Some(message.clone());
-                        context.events.push(&session_id, PiEvent::Error { message });
+                        context.events.push(
+                            &session_id,
+                            PiEvent::Error {
+                                message: masking::mask_with(&message, &buffers.masking).text,
+                            },
+                        );
                         // The prompt never ran, so nothing streamed on this turn:
                         // only stderr written from here on could be a diagnostic.
                         buffers.stderr_mark = lock(&context.stderr_tail).len();
                         let settled = std::mem::take(&mut buffers);
+                        buffer_turn = None;
                         if let Some(turn) = &turn {
                             settling = Some(turn.assistant_message_id.clone());
                             spawn_settle(context.clone(), false, settled);
@@ -2347,6 +2392,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .unwrap_or("started");
                         if disposition == "handled" {
                             let settled = std::mem::take(&mut buffers);
+                            buffer_turn = None;
                             if let Some(turn) = &turn {
                                 settling = Some(turn.assistant_message_id.clone());
                                 spawn_settle(context.clone(), false, settled);
@@ -2367,7 +2413,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         context.events.push(
                             &session_id,
                             PiEvent::Error {
-                                message: message.to_string(),
+                                message: masking::mask_with(message, &buffers.masking).text,
                             },
                         );
                     }
@@ -2494,7 +2540,10 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
         );
         if !detail.trim().is_empty() {
             buffers.failed = true;
-            let message = format!("pi finished the turn without producing text. stderr:\n{detail}");
+            let message = masked_error_text(
+                &format!("pi finished the turn without producing text. stderr:\n{detail}"),
+                &turn.masking,
+            );
             buffers.last_error = Some(message.clone());
             context.events.push(&session_id, PiEvent::Error { message });
         }
@@ -2512,12 +2561,12 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
             .last_error
             .clone()
             .unwrap_or_else(|| "Model provider error".to_string());
-        if buffers.text.trim().is_empty() {
-            buffers.text = detail;
-        } else if !buffers.text.contains(&detail) {
-            buffers.text.push_str("\n\n");
-            buffers.text.push_str(&detail);
-        }
+        // stderr is raw: the turn policy masks it before it joins the answer and
+        // reaches SQLite.
+        buffers.text = append_error_detail(
+            std::mem::take(&mut buffers.text),
+            &masked_error_text(&detail, &turn.masking),
+        );
     }
     let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
     if let Err(err) =
@@ -2575,19 +2624,16 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
     } else {
         format!("pi exited before finishing the turn. stderr:\n{detail}")
     };
+    // The stderr tail is raw: mask it with the turn's categories before it is
+    // emitted or written to the assistant row.
+    let message = masked_error_text(&message, &turn.masking);
     context.events.push(
         &session_id,
         PiEvent::Error {
             message: message.clone(),
         },
     );
-    let mut text = buffers.text;
-    if text.trim().is_empty() {
-        text = message.clone();
-    } else if !text.contains(&message) {
-        text.push_str("\n\n");
-        text.push_str(&message);
-    }
+    let text = append_error_detail(buffers.text, &message);
     let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
     if let Err(err) =
         context
@@ -3072,7 +3118,7 @@ impl serde::Serialize for PromptImage {
 }
 
 /// MIME type of a supported image extension, case-insensitive. `None` means the
-/// attachment keeps the text path: the extension decides, never the front-end's
+/// extension is not an image format: the extension decides, never the front-end's
 /// `kind`, so a CSV renamed to `kind: "image"` is still not sent as an image.
 pub fn image_mime(name: &str) -> Option<&'static str> {
     let extension = Path::new(name).extension()?.to_str()?;
@@ -3098,13 +3144,21 @@ fn check_image_size(len: u64, max: u64) -> Result<(), AppError> {
 
 /// Reads every supported image attachment into an rpc image block. A missing,
 /// unreadable or oversized image is an explicit error: a turn that silently
-/// dropped the image would answer about something the model never saw.
+/// dropped the image would answer about something the model never saw. An
+/// attachment the front-end marks as `kind: "image"` with a format pi cannot
+/// accept is rejected for the same reason; it never falls back to the text path.
 pub fn prompt_images(attachments: &[Attachment]) -> Result<Vec<PromptImage>, AppError> {
     use base64::Engine as _;
 
     let mut images = Vec::new();
     for attachment in attachments {
         let Some(mime_type) = image_mime(&attachment.name) else {
+            if attachment.kind == "image" {
+                return Err(AppError::Other(format!(
+                    "attached image \"{}\" at \"{}\" is not a supported format; supported formats are png, jpg, jpeg, webp and gif",
+                    attachment.name, attachment.path
+                )));
+            }
             continue;
         };
         let path = Path::new(&attachment.path);
@@ -3544,6 +3598,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_image_kind_is_an_error_not_a_silent_text_attachment() {
+        let attachment = Attachment {
+            name: "scan.tiff".into(),
+            path: "C:/tmp/scan.tiff".into(),
+            size: 1,
+            kind: "image".into(),
+        };
+        let error = prompt_images(&[attachment]).expect_err("unsupported image must fail");
+        let message = error.to_string();
+        assert!(message.contains("scan.tiff"), "{message}");
+        assert!(message.contains("png"), "{message}");
+    }
+
+    #[test]
     fn an_oversized_image_is_rejected_by_the_size_limit() {
         // Faking a >10 MiB file on disk would make the test slow; the limit is
         // asserted through the same unit `prompt_images` calls.
@@ -3624,6 +3692,41 @@ mod tests {
         );
         assert!(!text.contains("a.sokolova@corp.local"), "{text}");
         assert!(text.contains("77012345678901"), "{text}");
+    }
+
+    #[test]
+    fn error_text_is_masked_with_the_turn_policy() {
+        // stderr and provider messages never pass through the streaming masker,
+        // so they have to be masked explicitly with the same project categories
+        // as the streamed answer before they are persisted or emitted.
+        let project = masking::MaskingPolicy {
+            email: false,
+            personal_id: true,
+            ..masking::MaskingPolicy::default()
+        };
+        let detail = "stderr: password=hunter2 for a.sokolova@corp.local id 77012345678901";
+        let masked = masked_error_text(detail, &project);
+        assert!(!masked.contains("hunter2"), "{masked}");
+        assert!(masked.contains("a.sokolova@corp.local"), "{masked}");
+        assert!(!masked.contains("77012345678901"), "{masked}");
+
+        let text = append_error_detail("the answer".to_string(), &masked);
+        assert!(text.starts_with("the answer\n\n"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+        // An empty answer is replaced by the detail, never left empty.
+        assert_eq!(append_error_detail(String::new(), &masked), masked);
+
+        // The built-in default is the other direction, so the assertion above
+        // really proves the turn policy was used.
+        let default_masked = masked_error_text(detail, &masking::MaskingPolicy::default());
+        assert!(
+            !default_masked.contains("a.sokolova@corp.local"),
+            "{default_masked}"
+        );
+        assert!(
+            default_masked.contains("77012345678901"),
+            "{default_masked}"
+        );
     }
 
     #[test]
