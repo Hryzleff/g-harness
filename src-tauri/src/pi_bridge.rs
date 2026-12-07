@@ -1687,11 +1687,37 @@ struct ReaderContext {
 struct TurnBuffers {
     text: String,
     thinking: String,
+    /// Masking waits for a complete line, so a delta that ends inside a secret
+    /// is held here until the line ends or the turn is flushed.
+    text_stream: masking::StreamingMasker,
+    thinking_stream: masking::StreamingMasker,
     failed: bool,
     last_error: Option<String>,
     usage_recorded: bool,
     /// stderr lines emitted before this turn started are not its diagnostics.
     stderr_mark: usize,
+}
+
+impl TurnBuffers {
+    /// Emit what the streaming maskers still hold back. Their tail has no `\n`
+    /// yet, and the turn is ending, so it must be masked and sent now or it
+    /// would never reach the UI.
+    fn flush_streamed(&mut self, app: &AppHandle, session_id: &str, has_turn: bool) {
+        let text = self.text_stream.finish();
+        if !text.is_empty() {
+            self.text.push_str(&text);
+            if has_turn {
+                emit(app, session_id, PiEvent::TextDelta { delta: text });
+            }
+        }
+        let thinking = self.thinking_stream.finish();
+        if !thinking.is_empty() {
+            self.thinking.push_str(&thinking);
+            if has_turn {
+                emit(app, session_id, PiEvent::ThinkingDelta { delta: thinking });
+            }
+        }
+    }
 }
 
 /// Clear the busy flag only while this process still owns the chat and the
@@ -1795,7 +1821,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .get("delta")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            let delta = masking::mask(delta).text;
+                            let delta = buffers.text_stream.push_delta(delta);
                             if !delta.is_empty() {
                                 buffers.text.push_str(&delta);
                                 if turn.is_some() {
@@ -1808,7 +1834,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .get("delta")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            let delta = masking::mask(delta).text;
+                            let delta = buffers.thinking_stream.push_delta(delta);
                             if !delta.is_empty() {
                                 buffers.thinking.push_str(&delta);
                                 if turn.is_some() {
@@ -1936,6 +1962,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     if role != "assistant" {
                         continue;
                     }
+                    // The authoritative message replaces the streamed text below;
+                    // send the masked tail first so the UI never loses its last
+                    // partial line.
+                    buffers.flush_streamed(&context.app, &session_id, turn.is_some());
                     apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
                     let Some(turn) = &turn else {
                         // A replaced process may still flush its last message; it
@@ -1990,6 +2020,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // The reader must keep draining stdout, so the settle work
                     // (stats, entries, finalization) runs beside it and awaits
                     // its responses through the router.
+                    buffers.flush_streamed(&context.app, &session_id, turn.is_some());
                     let settled = std::mem::take(&mut buffers);
                     if let Some(turn) = &turn {
                         settling = Some(turn.assistant_message_id.clone());
@@ -2077,6 +2108,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     .is_some_and(|turn| turn.assistant_message_id == message_id)
             });
             if !settle_owns {
+                // The process died mid-turn: the line the masker still holds
+                // must reach the UI before the turn is closed.
+                let has_turn = context.bridge.turn_for(&runtime).is_some();
+                buffers.flush_streamed(&context.app, &runtime.chat_id(), has_turn);
                 handle_exit(context, runtime, buffers);
             }
         }

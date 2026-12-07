@@ -148,6 +148,54 @@ pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
     }
 }
 
+/// Masks a token stream one complete line at a time.
+///
+/// A model delta can end in the middle of a secret (`"password="` then
+/// `"hunter2"`), so nothing is emitted until its line is terminated. Every rule
+/// is line-bounded (`[^\S\r\n]`), which makes an already-terminated line safe to
+/// mask on its own: a later delta cannot change how it matches. The trailing
+/// line is held back until [`StreamingMasker::finish`], because more text for it
+/// may still arrive.
+pub struct StreamingMasker {
+    policy: MaskingPolicy,
+    pending: String,
+}
+
+impl Default for StreamingMasker {
+    fn default() -> Self {
+        Self::new(MaskingPolicy::default())
+    }
+}
+
+impl StreamingMasker {
+    pub fn new(policy: MaskingPolicy) -> Self {
+        Self {
+            policy,
+            pending: String::new(),
+        }
+    }
+
+    /// Returns the newly safe text (complete lines only, already masked).
+    pub fn push_delta(&mut self, delta: &str) -> String {
+        self.pending.push_str(delta);
+        let Some(boundary) = self.pending.rfind('\n').map(|index| index + 1) else {
+            return String::new();
+        };
+        let tail = self.pending.split_off(boundary);
+        let ready = std::mem::replace(&mut self.pending, tail);
+        mask_with(&ready, &self.policy).text
+    }
+
+    /// Masks and returns whatever is still buffered.
+    pub fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let rest = std::mem::take(&mut self.pending);
+        mask_with(&rest, &self.policy).text
+    }
+}
+
 pub fn mask_value(value: &Value) -> Value {
     match value {
         Value::String(text) => Value::String(mask(text).text),
@@ -225,6 +273,23 @@ mod tests {
         let closed = mask_with(text, &MaskingPolicy::default());
         assert!(!closed.text.contains("hunter2"));
         assert!(closed.rules.contains(&"credential"));
+    }
+
+    #[test]
+    fn a_secret_split_across_two_deltas_never_reaches_the_ui() {
+        let mut masker = StreamingMasker::new(MaskingPolicy::default());
+        assert_eq!(masker.push_delta("password="), "");
+        assert_eq!(masker.push_delta("hunter2\nnext"), "password: ••••••\n");
+        assert_eq!(masker.push_delta(" line"), "");
+        assert_eq!(masker.finish(), "next line");
+    }
+
+    #[test]
+    fn finish_is_idempotent_when_called_twice() {
+        let mut masker = StreamingMasker::new(MaskingPolicy::default());
+        assert_eq!(masker.push_delta("tail without newline"), "");
+        assert_eq!(masker.finish(), "tail without newline");
+        assert_eq!(masker.finish(), "");
     }
 
     #[test]
