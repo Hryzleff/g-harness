@@ -5,8 +5,12 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::error::AppError;
+use crate::masking::MaskingPolicy;
 use crate::models::*;
 use crate::security;
+
+/// The `app_settings` key a session without a project falls back to.
+pub const MASKING_SETTING: &str = "masking_json";
 
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -178,6 +182,7 @@ impl Db {
                 rules_markdown              TEXT NOT NULL DEFAULT '',
                 rules_token_budget          INTEGER NOT NULL DEFAULT 20000,
                 customizations_token_budget INTEGER NOT NULL DEFAULT 20000,
+                masking_json                TEXT NOT NULL DEFAULT '{}',
                 sort_order                  INTEGER NOT NULL DEFAULT 0,
                 created_at                  TEXT NOT NULL,
                 updated_at                  TEXT NOT NULL
@@ -259,6 +264,12 @@ impl Db {
         if !column_exists(&conn, "sessions", "first_kept_entry_id") {
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN first_kept_entry_id TEXT",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "masking_json") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN masking_json TEXT NOT NULL DEFAULT '{}'",
                 [],
             )?;
         }
@@ -1123,6 +1134,45 @@ impl Db {
             )?;
         }
         self.project(id)
+    }
+
+    /// The masking categories that apply to a chat: the project's policy when
+    /// the chat belongs to one, otherwise the global setting. A missing,
+    /// empty or malformed document means the built-in defaults, and a partial
+    /// document fills the rest from those defaults.
+    pub fn project_masking(&self, project_id: Option<&str>) -> Result<MaskingPolicy, AppError> {
+        let raw = match project_id {
+            Some(project_id) => {
+                let conn = self.conn.lock().unwrap();
+                conn.query_row(
+                    "SELECT masking_json FROM projects WHERE id = ?1",
+                    params![project_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            }
+            None => self.get_setting(MASKING_SETTING)?,
+        };
+        let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
+            return Ok(MaskingPolicy::default());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn set_project_masking(
+        &self,
+        project_id: &str,
+        policy: &MaskingPolicy,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE projects SET masking_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id, serde_json::to_string(policy)?, now_iso()],
+        )?;
+        if updated == 0 {
+            return Err(AppError::Other("Project not found".into()));
+        }
+        Ok(())
     }
 
     pub fn skill(&self, id: &str) -> Result<Skill, AppError> {
@@ -2168,5 +2218,69 @@ mod tests {
             .expect("other");
         assert!(!db.has_settled_turn(&other.id).expect("other chat"));
         assert_eq!(db.message_count(&session.id).expect("count"), 2);
+    }
+
+    #[test]
+    fn masking_policy_round_trips_per_project() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(
+            db.project_masking(None).expect("global default"),
+            MaskingPolicy::default()
+        );
+
+        let masked = db
+            .insert_project(&CreateProjectInput {
+                name: "Masked".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let other = db
+            .insert_project(&CreateProjectInput {
+                name: "Other".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("other project");
+        assert_eq!(
+            db.project_masking(Some(&masked.id)).expect("fresh project"),
+            MaskingPolicy::default()
+        );
+
+        let policy = MaskingPolicy {
+            secrets: false,
+            email: true,
+            phone: false,
+            personal_id: true,
+        };
+        db.set_project_masking(&masked.id, &policy)
+            .expect("save project policy");
+        assert_eq!(
+            db.project_masking(Some(&masked.id)).expect("read project"),
+            policy
+        );
+        assert_eq!(
+            db.project_masking(Some(&other.id)).expect("other project"),
+            MaskingPolicy::default(),
+            "a project policy must not leak into another project"
+        );
+        assert_eq!(
+            db.project_masking(None).expect("global untouched"),
+            MaskingPolicy::default(),
+            "a project policy must not leak into the global setting"
+        );
+
+        db.set_setting(
+            MASKING_SETTING,
+            &serde_json::to_string(&policy).expect("policy json"),
+        )
+        .expect("save global");
+        assert_eq!(db.project_masking(None).expect("global read"), policy);
+        // A partial document fills the missing categories from the defaults.
+        db.set_setting(MASKING_SETTING, r#"{"personalId":true}"#)
+            .expect("partial global");
+        assert!(db.project_masking(None).expect("partial read").personal_id);
     }
 }

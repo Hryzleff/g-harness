@@ -48,6 +48,10 @@ struct TurnContext {
     head_lines: usize,
     tail_lines: usize,
     servers: Vec<McpServer>,
+    /// Frozen when the turn starts: the project's masking categories for the
+    /// streamed text, so a settings change mid-turn cannot split a line
+    /// between two different policies.
+    masking: masking::MaskingPolicy,
 }
 
 /// Lock a bridge mutex, ignoring poisoning. A panic in a settle task must not
@@ -299,6 +303,8 @@ pub struct GenerationContext {
     /// `/goal` is injected into the top layer of the system prompt.
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
+    /// The masking categories selected for this session's project.
+    pub masking: masking::MaskingPolicy,
 }
 
 /// `/btw` context: never written into the main dialogue history.
@@ -619,6 +625,8 @@ struct PreparedTurn {
     execution_mode: String,
     working_dir: Option<PathBuf>,
     builtin: BuiltinPolicy,
+    /// Resolved from the plan's project (or the global setting) at spawn time.
+    masking: masking::MaskingPolicy,
 }
 
 impl PreparedTurn {
@@ -747,6 +755,7 @@ fn prepare_turn_for(
         execution_mode: plan.execution_mode.clone(),
         working_dir: plan.working_dir.clone(),
         builtin: plan.builtin.clone(),
+        masking: db.project_masking(plan.project_id.as_deref())?,
     })
 }
 
@@ -1699,6 +1708,14 @@ struct TurnBuffers {
 }
 
 impl TurnBuffers {
+    fn with_policy(policy: masking::MaskingPolicy) -> Self {
+        Self {
+            text_stream: masking::StreamingMasker::new(policy),
+            thinking_stream: masking::StreamingMasker::new(policy),
+            ..Self::default()
+        }
+    }
+
     /// Emit what the streaming maskers still hold back. Their tail has no `\n`
     /// yet, and the turn is ending, so it must be masked and sent now or it
     /// would never reach the UI.
@@ -1753,6 +1770,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         let mut buffers = TurnBuffers::default();
+        // The assistant message the current buffers and maskers were built for.
+        // Every turn owns fresh buffers, and its project may select different
+        // masking categories than the last one on the same warm process.
+        let mut buffer_turn: Option<String> = None;
         // The assistant message a settle task was spawned for. Until that turn
         // is claimed, the reader must not race it with the process-exit path.
         let mut settling: Option<String> = None;
@@ -1772,6 +1793,12 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
             // so its trailing output is dropped instead of landing on the chat's
             // current turn.
             let turn = context.bridge.turn_for(&runtime);
+            if let Some(turn) = &turn {
+                if buffer_turn.as_deref() != Some(turn.assistant_message_id.as_str()) {
+                    buffers = TurnBuffers::with_policy(turn.masking);
+                    buffer_turn = Some(turn.assistant_message_id.clone());
+                }
+            }
 
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -2364,6 +2391,7 @@ impl PiBridge {
         let head_lines = prepared.head_lines;
         let tail_lines = prepared.tail_lines;
         let context_window = prepared.model.context_window;
+        let masking = prepared.masking;
         let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
 
         let turn = Arc::new(TurnContext {
@@ -2375,6 +2403,7 @@ impl PiBridge {
             head_lines,
             tail_lines,
             servers: ctx.servers.clone(),
+            masking,
         });
         if !self.begin_turn(turn) {
             // Another prompt claimed this process between the busy check and
@@ -3186,6 +3215,7 @@ mod tests {
             head_lines: 80,
             tail_lines: 120,
             servers: Vec::new(),
+            masking: masking::MaskingPolicy::default(),
         })
     }
 
@@ -3401,6 +3431,7 @@ mod tests {
             head_lines: 0,
             tail_lines: 0,
             servers: Vec::new(),
+            masking: masking::MaskingPolicy::default(),
         })));
 
         bridge

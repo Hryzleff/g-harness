@@ -8,6 +8,7 @@ import type {
   ContextStats,
   McpServer,
   McpServerInput,
+  MaskingPolicy,
   ModelConnection,
   ModelConnectionInput,
   PiEventEnvelope,
@@ -133,6 +134,8 @@ type AppStore = {
   projects: Project[];
   skills: Skill[];
   projectContexts: Record<string, ProjectContextBreakdown>;
+  /** Masking categories per project id, loaded when project settings open. */
+  maskingPolicies: Record<string, MaskingPolicy>;
   projectsExpanded: boolean;
   slashCommands: SlashCommand[];
   sideQuestions: Record<string, SideQuestion[]>;
@@ -198,6 +201,8 @@ type AppStore = {
   ) => Promise<void>;
   moveSession: (sessionId: string, projectId: string | null) => Promise<void>;
   refreshProjectContext: (projectId: string) => Promise<void>;
+  refreshMaskingPolicy: (projectId: string) => Promise<void>;
+  setProjectMasking: (projectId: string, policy: MaskingPolicy) => Promise<void>;
   refreshSlashCommands: () => Promise<void>;
   refreshSkills: () => Promise<void>;
   setGoal: (goal: string | null) => Promise<void>;
@@ -311,6 +316,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   projects: [],
   skills: [],
   projectContexts: {},
+  maskingPolicies: {},
   projectsExpanded: false,
   slashCommands: [],
   sideQuestions: {},
@@ -579,6 +585,9 @@ export const useApp = create<AppStore>()((set, get) => ({
         activeProjectId: get().activeProjectId === id ? null : get().activeProjectId,
         activeSessionId: get().activeProjectId === id ? null : get().activeSessionId,
         messages: get().activeProjectId === id ? [] : get().messages,
+        maskingPolicies: Object.fromEntries(
+          Object.entries(get().maskingPolicies).filter(([projectId]) => projectId !== id),
+        ),
       });
     } catch (error) {
       toast.error("Не удалось удалить проект", {
@@ -709,6 +718,43 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (!get().activeSessionId) void get().refreshContextPreview();
     } catch (error) {
       toast.error("Не удалось рассчитать контекст проекта", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  refreshMaskingPolicy: async (projectId) => {
+    try {
+      const policy = await api.getMaskingPolicy(projectId);
+      set({
+        maskingPolicies: { ...get().maskingPolicies, [projectId]: policy },
+      });
+    } catch (error) {
+      toast.error("Не удалось загрузить настройки маскирования", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setProjectMasking: async (projectId, policy) => {
+    const previous = get().maskingPolicies[projectId];
+    // Optimistic, like the other switches: the UI must react at once and roll
+    // back if the backend refuses the write.
+    set({
+      maskingPolicies: { ...get().maskingPolicies, [projectId]: policy },
+    });
+    try {
+      const saved = await api.setMaskingPolicy(projectId, policy);
+      set({
+        maskingPolicies: { ...get().maskingPolicies, [projectId]: saved },
+      });
+      toast.success("Маскирование проекта сохранено");
+    } catch (error) {
+      const rolledBack = { ...get().maskingPolicies };
+      if (previous) rolledBack[projectId] = previous;
+      else delete rolledBack[projectId];
+      set({ maskingPolicies: rolledBack });
+      toast.error("Не удалось сохранить маскирование", {
         description: error instanceof Error ? error.message : String(error),
       });
     }

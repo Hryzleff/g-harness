@@ -667,6 +667,35 @@ pub fn set_truncation(
 }
 
 #[tauri::command]
+pub fn get_masking_policy(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<masking::MaskingPolicy, AppError> {
+    state.db.project_masking(project_id.as_deref())
+}
+
+#[tauri::command]
+pub fn set_masking_policy(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    policy: masking::MaskingPolicy,
+) -> Result<masking::MaskingPolicy, AppError> {
+    match project_id.as_deref() {
+        Some(project_id) => state.db.set_project_masking(project_id, &policy)?,
+        None => state
+            .db
+            .set_setting(crate::db::MASKING_SETTING, &serde_json::to_string(&policy)?)?,
+    }
+    state.db.log_audit(
+        None,
+        project_id.as_deref(),
+        "masking_updated",
+        &serde_json::to_string(&policy)?,
+    )?;
+    Ok(policy)
+}
+
+#[tauri::command]
 pub fn get_warm_spare(state: State<'_, AppState>) -> Result<bool, AppError> {
     state.db.pi_warm_spare_enabled()
 }
@@ -858,16 +887,20 @@ pub async fn send_prompt(
     state: State<'_, AppState>,
     input: SendPromptInput,
 ) -> Result<SendPromptResult, AppError> {
-    let masked = masking::mask(input.text.trim());
-    let text = masked.text.trim().to_string();
-    if text.is_empty() {
-        return Err(AppError::Other("Empty request".into()));
-    }
     let db = state.db.clone();
     // A busy process (streaming turn or compaction) rejects the prompt anyway;
     // refuse before `cancel` and before the user/assistant rows are written.
     ensure_not_busy(&state.pool, &input.session_id)?;
     let session = db.get_session(&input.session_id)?;
+    // Masking categories are per project; a chat without one uses the global
+    // setting. The same policy masks the user's text and every streamed line of
+    // the turn, so the two sides of a run cannot disagree.
+    let masking_policy = db.project_masking(session.project_id.as_deref())?;
+    let masked = masking::mask_with(input.text.trim(), &masking_policy);
+    let text = masked.text.trim().to_string();
+    if text.is_empty() {
+        return Err(AppError::Other("Empty request".into()));
+    }
     let connection = state.db.model_connection(&session.connection_id)?;
     if !connection
         .models
@@ -1050,6 +1083,7 @@ pub async fn send_prompt(
                 project_id: project_id.clone(),
                 goal: session.goal.clone(),
                 builtin: builtin_policy,
+                masking: masking_policy,
             },
             db.clone(),
         )

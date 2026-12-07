@@ -22,15 +22,46 @@ import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
 import { useApp } from "@/lib/store";
-import type { BreakdownItem, BudgetBar } from "@/lib/types";
+import { defaultMaskingPolicy } from "@/lib/types";
+import type { BreakdownItem, BudgetBar, MaskingPolicy } from "@/lib/types";
 import { cn, formatNumber } from "@/lib/utils";
 
 type DetailTab = "rules" | "skills" | "mcp";
+
+const MASKING_ROWS: Array<{
+  key: keyof MaskingPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: "secrets",
+    label: "Секреты",
+    description: "Пароли, токены, API-ключи и строки подключения",
+  },
+  {
+    key: "email",
+    label: "Email",
+    description: "Адреса электронной почты",
+  },
+  {
+    key: "phone",
+    label: "Телефоны",
+    description: "Номера в российском формате, с +7 или 8",
+  },
+  {
+    key: "personalId",
+    label: "Личные идентификаторы",
+    description: "Длинные последовательности цифр: ИНН, СНИЛС, номера документов",
+  },
+];
 
 export function ProjectSettingsView() {
   const projectId = useApp((state) => state.projectSettingsId);
   const projects = useApp((state) => state.projects);
   const projectContexts = useApp((state) => state.projectContexts);
+  const maskingPolicies = useApp((state) => state.maskingPolicies);
+  const refreshMaskingPolicy = useApp((state) => state.refreshMaskingPolicy);
+  const setProjectMasking = useApp((state) => state.setProjectMasking);
   const skills = useApp((state) => state.skills);
   const servers = useApp((state) => state.servers);
   const closeProjectSettings = useApp((state) => state.closeProjectSettings);
@@ -44,6 +75,7 @@ export function ProjectSettingsView() {
 
   const project = projects.find((item) => item.id === projectId);
   const context = projectId ? projectContexts[projectId] : undefined;
+  const masking = (projectId ? maskingPolicies[projectId] : undefined) ?? defaultMaskingPolicy;
 
   const [editingName, setEditingName] = useState(false);
   const [name, setName] = useState("");
@@ -72,6 +104,10 @@ export function ProjectSettingsView() {
     setEditingName(false);
     setSkillFormOpen(false);
   }, [project?.id, project?.updatedAt]);
+
+  useEffect(() => {
+    if (projectId) void refreshMaskingPolicy(projectId);
+  }, [projectId, refreshMaskingPolicy]);
 
   const projectSkills = useMemo(
     () =>
@@ -166,6 +202,7 @@ export function ProjectSettingsView() {
           <SettingsNavItem label="Общие" section="project-general" />
           <SettingsNavItem label="Folders" section="project-folders" />
           <SettingsNavItem label="Customizations" section="project-customizations" />
+          <SettingsNavItem label="Маскирование" section="project-masking" />
           <SettingsNavItem label="Rules" section="project-rules" />
           <SettingsNavItem label="Skills" section="project-skills" />
           <SettingsNavItem label="MCP-коннекторы" section="project-mcp" />
@@ -349,6 +386,36 @@ export function ProjectSettingsView() {
                   </div>
                 ) : null}
               </div>
+            </section>
+
+            <section id="project-masking" className="mt-7 scroll-mt-6">
+              <SectionTitle
+                title="Маскирование"
+                description="Категории чувствительного текста, которые заменяются до отправки в модель и в потоке ответа"
+              />
+              <div className="mt-2 divide-y divide-border/50 overflow-hidden rounded-lg border border-border/75 bg-card/40">
+                {MASKING_ROWS.map((row) => (
+                  <div key={row.key} className="flex items-center gap-3 px-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11.5px] text-foreground/85">{row.label}</div>
+                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                        {row.description}
+                      </div>
+                    </div>
+                    <Switch
+                      checked={masking[row.key]}
+                      onCheckedChange={(value) =>
+                        void setProjectMasking(project.id, { ...masking, [row.key]: value })
+                      }
+                      aria-label={row.label}
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 px-1 text-[10px] leading-relaxed text-muted-foreground/50">
+                Личные идентификаторы выключены по умолчанию: длинные числовые последовательности
+                часто оказываются обычными бизнес-показателями.
+              </p>
             </section>
 
             <section id="project-rules" className="mt-7 scroll-mt-6">

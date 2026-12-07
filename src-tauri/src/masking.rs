@@ -14,7 +14,7 @@ pub struct MaskOutcome {
 /// Which categories of sensitive text are masked. `personal_id` is opt-in
 /// because long digit runs are frequently ordinary business numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct MaskingPolicy {
     pub secrets: bool,
     pub email: bool,

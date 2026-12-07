@@ -15,6 +15,7 @@ import type {
   McpServerInput,
   ModelConnection,
   ModelConnectionInput,
+  MaskingPolicy,
   PiEventEnvelope,
   PiStatus,
   Project,
@@ -257,6 +258,17 @@ export async function setBtwModel(modelId: string): Promise<void> {
 
 export async function setTruncation(headLines: number, tailLines: number): Promise<void> {
   await call<void>("set_truncation", { headLines, tailLines });
+}
+
+export async function getMaskingPolicy(projectId?: string | null): Promise<MaskingPolicy> {
+  return call<MaskingPolicy>("get_masking_policy", { projectId: projectId ?? null });
+}
+
+export async function setMaskingPolicy(
+  projectId: string | null,
+  policy: MaskingPolicy,
+): Promise<MaskingPolicy> {
+  return call<MaskingPolicy>("set_masking_policy", { projectId, policy });
 }
 
 export async function getWarmSpare(): Promise<boolean> {

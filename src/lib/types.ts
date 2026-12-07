@@ -178,6 +178,21 @@ export type Project = {
   updatedAt: string;
 };
 
+/** Which categories of sensitive text the harness masks before it reaches pi. */
+export type MaskingPolicy = {
+  secrets: boolean;
+  email: boolean;
+  phone: boolean;
+  personalId: boolean;
+};
+
+export const defaultMaskingPolicy: MaskingPolicy = {
+  secrets: true,
+  email: true,
+  phone: true,
+  personalId: false,
+};
+
 export type Skill = {
   id: string;
   name: string;

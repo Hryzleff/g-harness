@@ -95,6 +95,8 @@ pub fn run() {
             commands::set_truncation,
             commands::get_warm_spare,
             commands::set_warm_spare,
+            commands::get_masking_policy,
+            commands::set_masking_policy,
             commands::upsert_model_connection,
             commands::delete_model_connection,
             commands::fetch_remote_models,
