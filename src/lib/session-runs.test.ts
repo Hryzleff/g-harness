@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { applyPiEvent, approvalFor, emptyRun, statusOf } from "./session-runs";
+
+const runs = { a: emptyRun(), b: emptyRun() };
+
+describe("applyPiEvent", () => {
+  it("keeps streaming state per session", () => {
+    const afterA = applyPiEvent(runs, "a", { type: "text_delta", delta: "hello" });
+    expect(afterA.a.text).toBe("hello");
+    expect(afterA.b.text).toBe("");
+    expect(afterA.a.status).toBe("streaming");
+    expect(afterA.b.status).toBe("idle");
+  });
+
+  it("done for one session leaves the other streaming", () => {
+    const streaming = applyPiEvent(runs, "a", { type: "text_delta", delta: "x" });
+    const both = applyPiEvent(streaming, "b", { type: "text_delta", delta: "y" });
+    const doneA = applyPiEvent(both, "a", { type: "done", messageId: "m1", stopped: false });
+    expect(doneA.a.status).toBe("idle");
+    expect(doneA.b.status).toBe("streaming");
+    expect(doneA.b.text).toBe("y");
+  });
+
+  it("keeps both approvals independent", () => {
+    const withA = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    const withBoth = applyPiEvent(withA, "b", {
+      type: "tool_approval_request",
+      approvalId: "ap-b",
+      title: "t",
+      message: "m",
+    });
+    expect(withBoth.a.approvals.map((a) => a.approvalId)).toEqual(["ap-a"]);
+    expect(withBoth.b.approvals.map((a) => a.approvalId)).toEqual(["ap-b"]);
+    expect(withBoth.a.status).toBe("waiting-approval");
+  });
+
+  it("creates an empty run for an unknown session", () => {
+    const after = applyPiEvent(runs, "c", { type: "text_delta", delta: "hi" });
+    expect(after.c.text).toBe("hi");
+    expect(after.c.thinking).toBe("");
+    expect(after.c.approvals).toEqual([]);
+    expect(after.a.text).toBe("");
+  });
+
+  it("does not mutate the runs it was given", () => {
+    const before = applyPiEvent(runs, "a", { type: "text_delta", delta: "hello" });
+    applyPiEvent(before, "a", { type: "text_delta", delta: " world" });
+    expect(before.a.text).toBe("hello");
+    expect(runs.a.text).toBe("");
+  });
+
+  it("keeps the accumulated text when an error arrives", () => {
+    const streaming = applyPiEvent(runs, "a", { type: "text_delta", delta: "part" });
+    const failed = applyPiEvent(streaming, "a", { type: "error", message: "boom" });
+    expect(failed.a.status).toBe("error");
+    expect(failed.a.lastError).toBe("boom");
+    expect(failed.a.text).toBe("part");
+    expect(failed.b.status).toBe("idle");
+  });
+
+  it("done clears approvals and the streaming message id", () => {
+    const pending = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    const withMessage = { ...pending, a: { ...pending.a, streamingMessageId: "m1" } };
+    const done = applyPiEvent(withMessage, "a", {
+      type: "done",
+      messageId: "m1",
+      stopped: false,
+    });
+    expect(done.a.approvals).toEqual([]);
+    expect(done.a.streamingMessageId).toBeNull();
+    expect(done.a.status).toBe("idle");
+  });
+
+  it("keeps a pending approval while the tool call is still running", () => {
+    const pending = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    const delta = applyPiEvent(pending, "a", { type: "text_delta", delta: "x" });
+    expect(delta.a.status).toBe("waiting-approval");
+    expect(delta.a.approvals.map((a) => a.approvalId)).toEqual(["ap-a"]);
+  });
+});
+
+describe("statusOf", () => {
+  it("defaults to idle for a session without a run", () => {
+    expect(statusOf(runs, "missing")).toBe("idle");
+    expect(statusOf(runs, "a")).toBe("idle");
+  });
+
+  it("reports the status of the given session only", () => {
+    const both = applyPiEvent(runs, "b", { type: "text_delta", delta: "y" });
+    expect(statusOf(both, "b")).toBe("streaming");
+    expect(statusOf(both, "a")).toBe("idle");
+  });
+});
+
+describe("approvalFor", () => {
+  it("finds an approval only inside its own session", () => {
+    const withA = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    expect(approvalFor(withA, "a", "ap-a")?.title).toBe("t");
+    expect(approvalFor(withA, "b", "ap-a")).toBeUndefined();
+    expect(approvalFor(withA, "a", "missing")).toBeUndefined();
+  });
+});
