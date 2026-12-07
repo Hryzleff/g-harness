@@ -23,6 +23,15 @@ import type {
   ToolCall,
   UpdateProjectInput,
 } from "./types";
+import {
+  applyPiEvent,
+  emptyRun,
+  statusOf,
+  type Approval,
+  type Runs,
+  type SessionRun,
+  type SessionStatus,
+} from "./session-runs";
 
 type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
@@ -39,6 +48,29 @@ function applyTheme(theme: Theme) {
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.style.colorScheme = theme;
   window.localStorage.setItem(THEME_KEY, theme);
+}
+
+function busyStatus(status: SessionStatus): boolean {
+  // A run that waits for an approval is still occupied by the agent turn.
+  return status === "streaming" || status === "waiting-approval";
+}
+
+/**
+ * Component-facing projections of the per-session run state. They only describe
+ * the active chat: another session streaming in the background must never make
+ * the visible composer look busy.
+ */
+function runProjection(
+  runs: Runs,
+  activeSessionId: string | null,
+): Pick<AppStore, "streamingSessionId" | "pendingApproval"> {
+  const run = activeSessionId ? runs[activeSessionId] : undefined;
+  if (!run) return { streamingSessionId: null, pendingApproval: null };
+  return {
+    streamingSessionId: busyStatus(run.status) ? activeSessionId : null,
+    pendingApproval:
+      run.status === "waiting-approval" ? (run.approvals[0] ?? null) : null,
+  };
 }
 
 function patchStreaming(messages: ChatMessage[], patch: (message: ChatMessage) => ChatMessage) {
@@ -102,8 +134,10 @@ type AppStore = {
   dbPath: string;
   sessionMcp: string[];
 
+  runStates: Runs;
+  /** Derived view of `runStates[activeSessionId]`, read by the existing UI. */
   streamingSessionId: string | null;
-  pendingApproval: { approvalId: string; title: string; message: string } | null;
+  pendingApproval: Approval | null;
   draft: string;
   attachments: Attachment[];
   search: string;
@@ -159,6 +193,9 @@ type AppStore = {
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
   respondApproval: (approved: boolean) => Promise<void>;
+  sessionStatus: (id: string) => SessionStatus;
+  isSessionBusy: (id: string) => boolean;
+  setRunState: (id: string, run: SessionRun) => void;
 
   togglePin: (id: string) => Promise<void>;
   removeSession: (id: string) => Promise<void>;
@@ -211,8 +248,7 @@ async function ensureSession(
       activeModelId: session.modelId,
       thinkingLevel: session.thinkingLevel as ThinkingLevel,
       executionMode: session.executionMode as "manual" | "smart" | "auto",
-      streamingSessionId: null,
-      pendingApproval: null,
+      ...runProjection(get().runStates, session.id),
       projects: get().projects.map((project) =>
         project.id === session.projectId
           ? { ...project, chatCount: project.chatCount + 1 }
@@ -273,6 +309,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   dbPath: "",
   sessionMcp: [],
 
+  runStates: {},
   streamingSessionId: null,
   pendingApproval: null,
   draft: "",
@@ -320,8 +357,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         dbPath: data.dbPath,
         activeProjectId,
         sessionMcp: defaultMcp,
-        streamingSessionId: null,
-        pendingApproval: null,
+        ...runProjection(get().runStates, get().activeSessionId),
       });
 
       if (activeProjectId) {
@@ -352,8 +388,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       sessionMcp: session?.mcpIds ?? [],
       pendingSideQuestion: null,
-      streamingSessionId: null,
-      pendingApproval: null,
+      ...runProjection(get().runStates, id),
       activeConnectionId: session?.connectionId ?? get().defaultConnectionId,
       activeModelId: session?.modelId ?? get().defaultModelId,
       thinkingLevel: (session?.thinkingLevel as ThinkingLevel) ?? "medium",
@@ -400,8 +435,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      streamingSessionId: null,
-      pendingApproval: null,
+      ...runProjection(get().runStates, null),
       activeConnectionId: get().defaultConnectionId,
       activeModelId: get().defaultModelId,
       thinkingLevel: "medium",
@@ -441,8 +475,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      streamingSessionId: null,
-      pendingApproval: null,
+      ...runProjection(get().runStates, null),
       activeConnectionId: get().defaultConnectionId,
       activeModelId: get().defaultModelId,
       thinkingLevel: "medium",
@@ -826,10 +859,19 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
+  sessionStatus: (id) => statusOf(get().runStates, id),
+
+  isSessionBusy: (id) => busyStatus(statusOf(get().runStates, id)),
+
+  setRunState: (id, run) => {
+    const runStates = { ...get().runStates, [id]: run };
+    set({ runStates, ...runProjection(runStates, get().activeSessionId) });
+  },
+
   send: async (explicitText) => {
     const explicit = explicitText?.trim() ?? "";
     const text = explicit || get().draft.trim();
-    if (!text || get().streamingSessionId) return;
+    if (!text) return;
 
     if (!explicit) {
       // Harness-level commands are intercepted before any messages are created.
@@ -862,6 +904,9 @@ export const useApp = create<AppStore>()((set, get) => ({
     const session = await ensureSession(get, set);
     if (!session) return;
     const sessionId = session.id;
+    // The gate is scoped to this chat: another session streaming in the
+    // background must not stop the user from sending here.
+    if (get().isSessionBusy(sessionId)) return;
 
     const attachments = explicit ? [] : get().attachments;
     const now = new Date().toISOString();
@@ -888,12 +933,20 @@ export const useApp = create<AppStore>()((set, get) => ({
       status: "streaming",
     };
 
+    const runStates: Runs = {
+      ...get().runStates,
+      [sessionId]: {
+        ...emptyRun(),
+        status: "streaming",
+        streamingMessageId: placeholder.id,
+      },
+    };
     set({
       messages: [...get().messages, localUser, placeholder],
       draft: explicit ? get().draft : "",
       attachments: explicit ? get().attachments : [],
-      streamingSessionId: sessionId,
-      pendingApproval: null,
+      runStates,
+      ...runProjection(runStates, sessionId),
     });
 
     try {
@@ -904,16 +957,30 @@ export const useApp = create<AppStore>()((set, get) => ({
         if (message.id === placeholder.id) return { ...message, id: result.assistantMessageId };
         return message;
       });
+      const run = current.runStates[sessionId];
+      const withMessageId: Runs =
+        run && busyStatus(run.status)
+          ? {
+              ...current.runStates,
+              [sessionId]: { ...run, streamingMessageId: result.assistantMessageId },
+            }
+          : current.runStates;
       set({
         messages,
         sessions: current.sessions.map((item) => (item.id === result.session.id ? result.session : item)),
+        runStates: withMessageId,
+        ...runProjection(withMessageId, current.activeSessionId),
       });
       void get().refreshContextStats(sessionId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const runStates: Runs = {
+        ...get().runStates,
+        [sessionId]: { ...emptyRun(), status: "error", lastError: message },
+      };
       set({
-        streamingSessionId: null,
-        pendingApproval: null,
+        runStates,
+        ...runProjection(runStates, get().activeSessionId),
         messages: get().messages.map((item) =>
           item.id === placeholder.id
             ? { ...item, content: message, error: message, status: "error" }
@@ -925,8 +992,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   cancel: async () => {
-    const sessionId = get().streamingSessionId;
-    if (!sessionId) return;
+    const sessionId = get().activeSessionId;
+    if (!sessionId || !get().isSessionBusy(sessionId)) return;
     try {
       await api.cancelGeneration(sessionId);
       toast.message("Останавливаю ответ…");
@@ -938,10 +1005,22 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   respondApproval: async (approved) => {
-    const approval = get().pendingApproval;
     const sessionId = get().activeSessionId;
-    if (!approval || !sessionId) return;
-    set({ pendingApproval: null });
+    if (!sessionId) return;
+    const run = get().runStates[sessionId];
+    if (!run || run.status !== "waiting-approval") return;
+    const approval = run.approvals[0];
+    if (!approval) return;
+    // Optimistic: the prompt disappears at once; a background session's own
+    // approval stays untouched because the lookup is scoped by `sessionId`.
+    const runStates: Runs = {
+      ...get().runStates,
+      [sessionId]: {
+        ...run,
+        approvals: run.approvals.filter((item) => item.approvalId !== approval.approvalId),
+      },
+    };
+    set({ runStates, ...runProjection(runStates, sessionId) });
     try {
       await api.respondToolApproval(sessionId, approval.approvalId, approved);
     } catch (error) {
@@ -974,8 +1053,12 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const removed = get().sessions.find((item) => item.id === id);
       await api.deleteSession(id);
+      const runStates = { ...get().runStates };
+      delete runStates[id];
       set({
         sessions: get().sessions.filter((item) => item.id !== id),
+        runStates,
+        ...runProjection(runStates, get().activeSessionId),
         projects: removed?.projectId
           ? get().projects.map((project) =>
               project.id === removed.projectId
@@ -1309,11 +1392,14 @@ function handlePiEvent(
     void get().refreshContextStats(sessionId);
   }
 
+  // Every event belongs to exactly one session: apply it to that session's run
+  // whether the chat is on screen or not. The old global gate is gone, and with
+  // it the auto-deny: a background chat keeps streaming and its approval waits
+  // for the user instead of being rejected behind their back.
+  const runStates = applyPiEvent(state.runStates, sessionId, event);
+  set({ runStates, ...runProjection(runStates, state.activeSessionId) });
+
   if (state.activeSessionId !== sessionId) {
-    if (event.type === "tool_approval_request") {
-      // The session is no longer on screen, so the safest decision is to deny.
-      void api.respondToolApproval(sessionId, event.approvalId, false);
-    }
     if (event.type === "done") {
       void api.listSessions().then((sessions) => set({ sessions }));
       void get().refreshSkills();
@@ -1325,7 +1411,7 @@ function handlePiEvent(
   switch (event.type) {
     case "text_delta":
       set({
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           content: message.content + event.delta,
         })),
@@ -1333,7 +1419,7 @@ function handlePiEvent(
       break;
     case "thinking_delta":
       set({
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           thinking: (message.thinking ?? "") + event.delta,
         })),
@@ -1341,7 +1427,7 @@ function handlePiEvent(
       break;
     case "tool_call_start":
       set({
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           toolCalls: upsertToolCall(message.toolCalls, event.toolCall),
         })),
@@ -1349,7 +1435,7 @@ function handlePiEvent(
       break;
     case "tool_call_result":
       set({
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           toolCalls: message.toolCalls.map((call) =>
             call.id === event.toolCallId
@@ -1365,13 +1451,8 @@ function handlePiEvent(
       });
       break;
     case "tool_approval_request":
-      set({
-        pendingApproval: {
-          approvalId: event.approvalId,
-          title: event.title,
-          message: event.message,
-        },
-      });
+      // `applyPiEvent` already stored the approval in this session's run; the
+      // projection above surfaces it only while this chat is the active one.
       break;
     case "usage_updated":
       void get().refreshContextStats(sessionId);
@@ -1382,8 +1463,7 @@ function handlePiEvent(
     case "error":
       toast.error("Ошибка агента", { description: event.message });
       set({
-        pendingApproval: null,
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           error: event.message,
           status: "error",
@@ -1393,9 +1473,7 @@ function handlePiEvent(
       break;
     case "done": {
       set({
-        streamingSessionId: null,
-        pendingApproval: null,
-        messages: patchStreaming(state.messages, (message) => ({
+        messages: patchStreaming(get().messages, (message) => ({
           ...message,
           id: event.messageId || message.id,
           status: message.error ? "error" : event.stopped ? "stopped" : "done",
