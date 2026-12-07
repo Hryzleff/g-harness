@@ -67,6 +67,9 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
       // Tool activity carries no transcript text of its own, it only proves the
       // session is busy. A pending approval keeps priority over "streaming".
       return working(run);
+    case "tool_execution_update":
+      // Tool progress is not rendered yet: it must not repaint or end a run.
+      return run;
     case "tool_approval_request": {
       const approval: Approval = {
         approvalId: event.approvalId,

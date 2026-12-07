@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 use crate::builtin;
 use crate::customizations;
@@ -1136,13 +1136,9 @@ pub async fn respond_tool_approval(
 }
 
 fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
-    let _ = app.emit(
-        "pi://event",
-        PiEventEnvelope {
-            session_id: session_id.to_string(),
-            event,
-        },
-    );
+    // No reader owns these tool events, so they leave at once; going through the
+    // same batcher keeps one channel and one cap for every producer.
+    crate::pi_bridge::emit_now(app, session_id, event);
 }
 
 fn normalize_folder(path: &str) -> Result<String, AppError> {

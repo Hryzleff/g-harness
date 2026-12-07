@@ -4,6 +4,7 @@ mod connections;
 mod customizations;
 mod db;
 mod error;
+mod event_batcher;
 mod limits;
 mod local_tools;
 mod masking;

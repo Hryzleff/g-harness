@@ -14,6 +14,7 @@ use crate::builtin::{self, BuiltinPolicy};
 use crate::customizations;
 use crate::db::{now_iso, Db};
 use crate::error::AppError;
+use crate::event_batcher::{BatchAction, EventBatcher, BATCH_INTERVAL_MS};
 use crate::masking;
 use crate::mcp_registry;
 use crate::models::*;
@@ -259,7 +260,7 @@ impl PiBridge {
         if let Err(err) = db.update_message(&turn.assistant_message_id, &message, None, "error") {
             // The row could not be closed: report that instead of a `Done` for a
             // message the UI could never read back.
-            emit(
+            emit_now(
                 app,
                 session_id,
                 PiEvent::Error {
@@ -269,7 +270,7 @@ impl PiBridge {
             self.clear_approvals(session_id);
             return;
         }
-        emit(
+        emit_now(
             app,
             session_id,
             PiEvent::Done {
@@ -501,14 +502,62 @@ fn local_endpoint_available(endpoint: &str) -> bool {
     std::net::TcpStream::connect_timeout(&address, Duration::from_millis(350)).is_ok()
 }
 
-fn emit(app: &AppHandle, session_id: &str, event: PiEvent) {
+/// Buffers one process's events so the UI receives them as one `pi://events`
+/// batch. The reader task ticks it; a terminal event drains it in place.
+struct EventSink {
+    app: AppHandle,
+    batcher: Mutex<EventBatcher>,
+}
+
+impl EventSink {
+    fn new(app: AppHandle) -> Self {
+        Self {
+            app,
+            batcher: Mutex::new(EventBatcher::new()),
+        }
+    }
+
+    /// Buffer one event and, when it cannot wait for a tick, send the batch now.
+    fn push(&self, session_id: &str, event: PiEvent) {
+        let action = { lock(&self.batcher).push(event) };
+        if action != BatchAction::Queue {
+            self.flush(session_id);
+        }
+    }
+
+    /// Hand whatever is buffered to the UI in one event.
+    fn flush(&self, session_id: &str) {
+        let events = { lock(&self.batcher).take() };
+        if !events.is_empty() {
+            emit_batch(&self.app, session_id, events);
+        }
+    }
+
+    /// Drop whatever is buffered. A turn that closed behind the reader's back
+    /// (an abandoned or replaced process) must not get its stale deltas after
+    /// the `done` that already went out.
+    fn discard(&self) {
+        let _ = lock(&self.batcher).take();
+    }
+}
+
+fn emit_batch(app: &AppHandle, session_id: &str, events: Vec<PiEvent>) {
     let _ = app.emit(
-        "pi://event",
-        PiEventEnvelope {
+        "pi://events",
+        PiEventsEnvelope {
             session_id: session_id.to_string(),
-            event,
+            events,
         },
     );
+}
+
+/// Emit from a path that owns no reader — a command, an abandoned turn: there
+/// is no tick behind it, so the event leaves at once (still through the
+/// batcher, so the cap and the action table stay the only routing rules).
+pub(crate) fn emit_now(app: &AppHandle, session_id: &str, event: PiEvent) {
+    let mut batcher = EventBatcher::new();
+    let _ = batcher.push(event);
+    emit_batch(app, session_id, batcher.take());
 }
 
 /// Everything needed to (re)spawn a process for a chat: the session row plus the
@@ -1188,7 +1237,7 @@ async fn ensure_runtime(
             let reason = restart_reason(reason);
             // §9.1: a revision drain is never silent. Tell the UI before the
             // process (and its warm context) goes away.
-            emit(
+            emit_now(
                 app,
                 session_id,
                 PiEvent::ContextRestarted {
@@ -1405,6 +1454,7 @@ async fn spawn_pi(
             // A weak handle: the reader must not keep `pi` alive on teardown.
             runtime: Arc::downgrade(&runtime),
             stderr_tail,
+            events: Arc::new(EventSink::new(app.clone())),
         },
         stdout,
     );
@@ -1526,14 +1576,14 @@ async fn adopt_spare(
                 pool.discard_spare(&spare_id);
                 let reason = format!("the warm spare could not switch to this session: {value}");
                 eprintln!("[g-harness] {reason}");
-                emit(app, session_id, PiEvent::ContextRestarted { reason });
+                emit_now(app, session_id, PiEvent::ContextRestarted { reason });
                 return Ok(None);
             }
             Err(err) => {
                 pool.discard_spare(&spare_id);
                 let reason = format!("the warm spare could not switch to this session: {err}");
                 eprintln!("[g-harness] {reason}");
-                emit(app, session_id, PiEvent::ContextRestarted { reason });
+                emit_now(app, session_id, PiEvent::ContextRestarted { reason });
                 return Ok(None);
             }
         }
@@ -1688,6 +1738,9 @@ struct ReaderContext {
     pool: Arc<PiPool>,
     runtime: std::sync::Weak<PiRuntime>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
+    /// One batcher per process: the reader ticks it, the settle tasks that share
+    /// the context flush it through terminal events.
+    events: Arc<EventSink>,
 }
 
 /// Per-turn accumulation. Reset on every settle so the next turn starts clean
@@ -1716,22 +1769,23 @@ impl TurnBuffers {
         }
     }
 
-    /// Emit what the streaming maskers still hold back. Their tail has no `\n`
-    /// yet, and the turn is ending, so it must be masked and sent now or it
-    /// would never reach the UI.
-    fn flush_streamed(&mut self, app: &AppHandle, session_id: &str, has_turn: bool) {
+    /// Queue what the streaming maskers still hold back. Their tail has no
+    /// `\n` yet, and the turn is ending, so it must be masked and sent now or
+    /// it would never reach the UI. It goes through the same batcher as every
+    /// other delta, so it can never overtake the deltas queued before it.
+    fn flush_streamed(&mut self, events: &EventSink, session_id: &str, has_turn: bool) {
         let text = self.text_stream.finish();
         if !text.is_empty() {
             self.text.push_str(&text);
             if has_turn {
-                emit(app, session_id, PiEvent::TextDelta { delta: text });
+                events.push(session_id, PiEvent::TextDelta { delta: text });
             }
         }
         let thinking = self.thinking_stream.finish();
         if !thinking.is_empty() {
             self.thinking.push_str(&thinking);
             if has_turn {
-                emit(app, session_id, PiEvent::ThinkingDelta { delta: thinking });
+                events.push(session_id, PiEvent::ThinkingDelta { delta: thinking });
             }
         }
     }
@@ -1759,8 +1813,10 @@ fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
         .join("\n")
 }
 
-/// Owns stdout for the life of the process. Events are forwarded to the single
-/// `pi://event` channel; `response` lines are routed to their waiting request.
+/// Owns stdout for the life of the process. Events are buffered in this
+/// process's [`EventBatcher`] and leave every 32 ms on `pi://events`, or at once
+/// when the event cannot wait; `response` lines are routed to their waiting
+/// request.
 ///
 /// The context holds only a weak handle, and the chat id is read from the
 /// process on every line: app teardown must be able to drop the last strong
@@ -1778,10 +1834,29 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
         // is claimed, the reader must not race it with the process-exit path.
         let mut settling: Option<String> = None;
 
+        // One tick per batch interval: queued deltas leave together instead of
+        // re-rendering the chat for every token.
+        let mut tick = tokio::time::interval(Duration::from_millis(BATCH_INTERVAL_MS));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         loop {
-            let line = match lines.next_line().await {
-                Ok(Some(line)) => line,
-                Ok(None) | Err(_) => break,
+            let line = tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => line,
+                    Ok(None) | Err(_) => break,
+                },
+                _ = tick.tick() => {
+                    if let Some(runtime) = context.runtime.upgrade() {
+                        // Deltas only queue while a turn owns them; once it is
+                        // gone the batch would land on a closed message.
+                        if context.bridge.turn_for(&runtime).is_some() {
+                            context.events.flush(&runtime.chat_id());
+                        } else {
+                            context.events.discard();
+                        }
+                    }
+                    continue;
+                }
             };
             let Some(runtime) = context.runtime.upgrade() else {
                 // The pool forgot this process; nothing can be attributed.
@@ -1811,8 +1886,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     buffers.text.push_str(trimmed);
                     buffers.text.push('\n');
                     if turn.is_some() {
-                        emit(
-                            &context.app,
+                        context.events.push(
                             &session_id,
                             PiEvent::TextDelta {
                                 delta: format!("{trimmed}\n"),
@@ -1852,7 +1926,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             if !delta.is_empty() {
                                 buffers.text.push_str(&delta);
                                 if turn.is_some() {
-                                    emit(&context.app, &session_id, PiEvent::TextDelta { delta });
+                                    context
+                                        .events
+                                        .push(&session_id, PiEvent::TextDelta { delta });
                                 }
                             }
                         }
@@ -1865,11 +1941,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             if !delta.is_empty() {
                                 buffers.thinking.push_str(&delta);
                                 if turn.is_some() {
-                                    emit(
-                                        &context.app,
-                                        &session_id,
-                                        PiEvent::ThinkingDelta { delta },
-                                    );
+                                    context
+                                        .events
+                                        .push(&session_id, PiEvent::ThinkingDelta { delta });
                                 }
                             }
                         }
@@ -1882,7 +1956,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             buffers.failed = true;
                             buffers.last_error = Some(message.clone());
                             if turn.is_some() {
-                                emit(&context.app, &session_id, PiEvent::Error { message });
+                                context.events.push(&session_id, PiEvent::Error { message });
                             }
                         }
                         _ => {}
@@ -1916,8 +1990,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    emit(
-                        &context.app,
+                    context.events.push(
                         &session_id,
                         PiEvent::ToolApprovalRequest {
                             approval_id: approval_id.to_string(),
@@ -1942,10 +2015,36 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         eprintln!("[g-harness] tool_call was not saved: {err}");
                         continue;
                     }
-                    emit(
-                        &context.app,
+                    context
+                        .events
+                        .push(&session_id, PiEvent::ToolCallStart { tool_call: call });
+                }
+                // A tool reporting progress. The UI ignores it for now, but it
+                // is the only event the batcher is allowed to drop under load.
+                "tool_execution_update" => {
+                    let Some(turn) = &turn else {
+                        continue;
+                    };
+                    let tool_call_id = value
+                        .get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    if tool_call_id.is_empty() {
+                        continue;
+                    }
+                    let partial = value.get("partialResult").cloned().unwrap_or(Value::Null);
+                    let output = runtime_guard::truncate_output_with(
+                        &tool_result_text(&partial),
+                        turn.head_lines,
+                        turn.tail_lines,
+                    );
+                    context.events.push(
                         &session_id,
-                        PiEvent::ToolCallStart { tool_call: call },
+                        PiEvent::ToolExecutionUpdate {
+                            tool_call_id,
+                            output: masking::mask(&output).text,
+                        },
                     );
                 }
                 "tool_execution_end" => {
@@ -1967,8 +2066,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             eprintln!("[g-harness] tool_call result was not saved: {err}");
                         }
                     }
-                    emit(
-                        &context.app,
+                    context.events.push(
                         &session_id,
                         PiEvent::ToolCallResult {
                             tool_call_id: call_id,
@@ -1992,7 +2090,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // The authoritative message replaces the streamed text below;
                     // send the masked tail first so the UI never loses its last
                     // partial line.
-                    buffers.flush_streamed(&context.app, &session_id, turn.is_some());
+                    buffers.flush_streamed(&context.events, &session_id, turn.is_some());
                     apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
                     let Some(turn) = &turn else {
                         // A replaced process may still flush its last message; it
@@ -2004,8 +2102,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         if let Err(err) = context.db.record_usage(&session_id, &usage) {
                             eprintln!("[g-harness] usage was not saved: {err}");
                         }
-                        emit(
-                            &context.app,
+                        context.events.push(
                             &session_id,
                             PiEvent::UsageUpdated {
                                 context_tokens: usage.context_tokens,
@@ -2025,8 +2122,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .unwrap_or("Model provider returned an error");
                             buffers.failed = true;
                             buffers.last_error = Some(message.to_string());
-                            emit(
-                                &context.app,
+                            context.events.push(
                                 &session_id,
                                 PiEvent::Error {
                                     message: message.to_string(),
@@ -2047,7 +2143,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // The reader must keep draining stdout, so the settle work
                     // (stats, entries, finalization) runs beside it and awaits
                     // its responses through the router.
-                    buffers.flush_streamed(&context.app, &session_id, turn.is_some());
+                    buffers.flush_streamed(&context.events, &session_id, turn.is_some());
                     let settled = std::mem::take(&mut buffers);
                     if let Some(turn) = &turn {
                         settling = Some(turn.assistant_message_id.clone());
@@ -2071,7 +2167,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .to_string();
                         buffers.failed = true;
                         buffers.last_error = Some(message.clone());
-                        emit(&context.app, &session_id, PiEvent::Error { message });
+                        context.events.push(&session_id, PiEvent::Error { message });
                         // The prompt never ran, so nothing streamed on this turn:
                         // only stderr written from here on could be a diagnostic.
                         buffers.stderr_mark = lock(&context.stderr_tail).len();
@@ -2107,8 +2203,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .and_then(Value::as_str)
                         .unwrap_or("pi extension error");
                     if turn.is_some() {
-                        emit(
-                            &context.app,
+                        context.events.push(
                             &session_id,
                             PiEvent::Error {
                                 message: message.to_string(),
@@ -2123,6 +2218,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
         // stdout closed: the process is gone. The handle is still registered in
         // the pool unless something dropped it, so the exit can be attributed.
         if let Some(runtime) = context.runtime.upgrade() {
+            // The batcher holds the last deltas: flush before the turn closes,
+            // so nothing ends on an unflushed tail.
+            context.events.flush(&runtime.chat_id());
             runtime.responses.fail_all();
             // A settle task already spawned for the turn still in the map owns
             // it: it carries the finished answer and will close the turn. The
@@ -2138,7 +2236,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                 // The process died mid-turn: the line the masker still holds
                 // must reach the UI before the turn is closed.
                 let has_turn = context.bridge.turn_for(&runtime).is_some();
-                buffers.flush_streamed(&context.app, &runtime.chat_id(), has_turn);
+                buffers.flush_streamed(&context.events, &runtime.chat_id(), has_turn);
                 handle_exit(context, runtime, buffers);
             }
         }
@@ -2188,8 +2286,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
                         if let Err(err) = context.db.record_usage(&session_id, &usage) {
                             eprintln!("[g-harness] usage was not saved: {err}");
                         }
-                        emit(
-                            &context.app,
+                        context.events.push(
                             &session_id,
                             PiEvent::UsageUpdated {
                                 context_tokens: usage.context_tokens,
@@ -2238,7 +2335,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
             buffers.failed = true;
             let message = format!("pi finished the turn without producing text. stderr:\n{detail}");
             buffers.last_error = Some(message.clone());
-            emit(&context.app, &session_id, PiEvent::Error { message });
+            context.events.push(&session_id, PiEvent::Error { message });
         }
     }
 
@@ -2270,8 +2367,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
         // An unsaved message is not a finished one: report the failure instead
         // of a `Done` the UI could never read back from the database.
         context.bridge.clear_if(&session_id, &turn.cancel);
-        emit(
-            &context.app,
+        context.events.push(
             &session_id,
             PiEvent::Error {
                 message: format!("assistant message was not saved: {err}"),
@@ -2286,8 +2382,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
     // Order matters: the assistant row is written and `done` is emitted before
     // the chat is released. Otherwise `send_prompt` could start the next turn as
     // soon as `busy` clears and then receive the previous turn's `done`.
-    emit(
-        &context.app,
+    context.events.push(
         &session_id,
         PiEvent::Done {
             message_id: turn.assistant_message_id.clone(),
@@ -2319,8 +2414,7 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
     } else {
         format!("pi exited before finishing the turn. stderr:\n{detail}")
     };
-    emit(
-        &context.app,
+    context.events.push(
         &session_id,
         PiEvent::Error {
             message: message.clone(),
@@ -2342,8 +2436,7 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
         // Do not report a message as finished when its final row was not saved.
         context.bridge.clear_if(&session_id, &turn.cancel);
         settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
-        emit(
-            &context.app,
+        context.events.push(
             &session_id,
             PiEvent::Error {
                 message: format!("assistant message was not saved: {err}"),
@@ -2351,8 +2444,7 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
         );
         return;
     }
-    emit(
-        &context.app,
+    context.events.push(
         &session_id,
         PiEvent::Done {
             message_id: turn.assistant_message_id.clone(),

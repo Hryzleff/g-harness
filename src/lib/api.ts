@@ -16,7 +16,7 @@ import type {
   ModelConnection,
   ModelConnectionInput,
   MaskingPolicy,
-  PiEventEnvelope,
+  PiEventsEnvelope,
   PiStatus,
   Project,
   ProjectContextBreakdown,
@@ -310,11 +310,11 @@ export async function runSideQuestion(
   return call<SideQuestion>("run_side_question", { sessionId, question });
 }
 
-export async function onPiEvent(
-  handler: (payload: PiEventEnvelope) => void,
+export async function onPiEvents(
+  handler: (payload: PiEventsEnvelope) => void,
 ): Promise<() => void> {
   requireTauri();
-  return listen<PiEventEnvelope>("pi://event", (event) => handler(event.payload));
+  return listen<PiEventsEnvelope>("pi://events", (event) => handler(event.payload));
 }
 
 function extensionOf(name: string): string {

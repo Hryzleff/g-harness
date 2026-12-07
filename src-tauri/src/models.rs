@@ -331,6 +331,12 @@ pub enum PiEvent {
         status: String,
         duration_ms: i64,
     },
+    /// Progress of a running tool. Intermediate by definition: the reader may
+    /// drop it when the UI falls behind, because `tool_call_result` follows.
+    ToolExecutionUpdate {
+        tool_call_id: String,
+        output: String,
+    },
     ToolApprovalRequest {
         approval_id: String,
         title: String,
@@ -357,9 +363,9 @@ pub enum PiEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PiEventEnvelope {
+pub struct PiEventsEnvelope {
     pub session_id: String,
-    pub event: PiEvent,
+    pub events: Vec<PiEvent>,
 }
 
 /// Cumulative provider usage stored per harness session.

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Session } from "./types";
 import { emptyRun } from "./session-runs";
-import { handlePiEvent, useApp } from "./store";
+import { handlePiEvent, handlePiEvents, useApp } from "./store";
 
 const mocks = vi.hoisted(() => ({
   sendPrompt: vi.fn(),
@@ -572,5 +572,73 @@ describe("turn completion", () => {
 
     expect(useApp.getState().runStates.gone).toBeUndefined();
     expect(useApp.getState().messagesBySession.gone).toBeUndefined();
+  });
+});
+
+describe("a batched payload is replayed event by event", () => {
+  it("applies every event of one batch to the session in order", () => {
+    const transcript = [message("m-a", "a")];
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      messages: transcript,
+      messagesBySession: { a: transcript },
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: "m-a",
+        },
+      },
+    });
+
+    handlePiEvents(
+      {
+        sessionId: "a",
+        events: [
+          { type: "text_delta", delta: "bat" },
+          { type: "text_delta", delta: "ched" },
+          { type: "done", messageId: "m-a", stopped: false },
+        ],
+      },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    const after = useApp.getState();
+    expect(after.bufferedText("a")).toBe("batched");
+    expect(after.messagesBySession.a[0].content).toBe("batched");
+    expect(after.messagesBySession.a[0].status).toBe("done");
+    expect(after.sessionStatus("a")).toBe("idle");
+  });
+
+  it("ignores a tool_execution_update without touching the run", () => {
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: null,
+          text: "live",
+        },
+      },
+    });
+
+    handlePiEvents(
+      {
+        sessionId: "a",
+        events: [{ type: "tool_execution_update", toolCallId: "c1", output: "partial" }],
+      },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    const run = useApp.getState().runStates.a;
+    expect(run.text).toBe("live");
+    expect(run.status).toBe("streaming");
   });
 });

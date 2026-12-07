@@ -310,14 +310,16 @@ export type PiEvent =
       durationMs: number;
     }
   | { type: "tool_approval_request"; approvalId: string; title: string; message: string }
+  | { type: "tool_execution_update"; toolCallId: string; output: string }
   | { type: "error"; message: string }
   | { type: "usage_updated"; contextTokens: number; contextWindow?: number | null }
   | { type: "context_restarted"; reason: string }
   | { type: "done"; messageId: string; stopped: boolean };
 
-export type PiEventEnvelope = {
+/** One batch off `pi://events`: the events belong to one session, in order. */
+export type PiEventsEnvelope = {
   sessionId: string;
-  event: PiEvent;
+  events: PiEvent[];
 };
 
 export type SessionUsage = {

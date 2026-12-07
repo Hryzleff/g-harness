@@ -11,7 +11,8 @@ import type {
   MaskingPolicy,
   ModelConnection,
   ModelConnectionInput,
-  PiEventEnvelope,
+  PiEvent,
+  PiEventsEnvelope,
   PiStatus,
   Project,
   ProjectContextBreakdown,
@@ -401,7 +402,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       void get().refreshSlashCommands();
 
       if (!unsubscribe) {
-        unsubscribe = await api.onPiEvent((payload) => handlePiEvent(payload, get, set));
+        unsubscribe = await api.onPiEvents((payload) => handlePiEvents(payload, get, set));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1523,11 +1524,25 @@ export const useApp = create<AppStore>()((set, get) => ({
 }));
 
 /**
- * The single `pi://event` reducer. Exported for the store tests; `init` hands
- * the same function to the Tauri listener.
+ * One `pi://events` batch: the events belong to a single session and must be
+ * replayed in order. Every per-event rule stays in `handlePiEvent`.
+ */
+export function handlePiEvents(
+  payload: PiEventsEnvelope,
+  get: () => AppStore,
+  set: (partial: Partial<AppStore>) => void,
+) {
+  for (const event of payload.events) {
+    handlePiEvent({ sessionId: payload.sessionId, event }, get, set);
+  }
+}
+
+/**
+ * The single per-event reducer. Exported for the store tests; the batched
+ * listener hands every event of a batch here.
  */
 export function handlePiEvent(
-  payload: PiEventEnvelope,
+  payload: { sessionId: string; event: PiEvent },
   get: () => AppStore,
   set: (partial: Partial<AppStore>) => void,
 ) {

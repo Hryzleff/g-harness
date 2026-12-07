@@ -216,6 +216,7 @@ RPC returns `response` replies for commands and a stream of session events. The 
 | `message_update.assistantMessageEvent.thinking_delta` | `thinking_delta` |
 | `message_update.assistantMessageEvent.error` | `error` |
 | `tool_execution_start` | creates a `ToolCall`, stores it in SQLite, emits `tool_call_start` |
+| `tool_execution_update` | `partialResult` → `tool_execution_update` (progress only; the event the batcher may drop) |
 | `tool_execution_end` | result → `tool_call_result`, stores it in SQLite |
 | `message_end` | authoritative assistant text/thinking replaces the deltas; usage is recorded |
 | `agent_settled` | closes the turn: final stats, `pi_leaf_id`, assistant row, `done`; the process stays warm |
@@ -238,21 +239,28 @@ block.
 
 ## Tauri events
 
-Channel `pi://event`:
+Channel `pi://events`, one batch per 32 ms tick and one batch per terminal event:
 
 ```ts
 {
   sessionId: string,
-  event:
+  events: Array<
     | { type: "text_delta"; delta: string }
     | { type: "thinking_delta"; delta: string }
     | { type: "tool_call_start"; toolCall: ToolCall }
     | { type: "tool_call_result"; toolCallId: string; result: ToolResult; status: string; durationMs: number }
+    | { type: "tool_execution_update"; toolCallId: string; output: string }
     | { type: "error"; message: string }
     | { type: "context_restarted"; reason: string }
     | { type: "done"; messageId: string; stopped: boolean }
+  >
 }
 ```
+
+`text_delta` and `thinking_delta` are queued and coalesced; every other event flushes the batch
+immediately, so a turn never ends on a buffered tail. The queue is capped at 1000 events and the
+only event dropped at the cap is `tool_execution_update` (tool progress, superseded by
+`tool_call_result`). The frontend ignores `tool_execution_update` for now.
 
 `send_prompt` returns `userMessage`, `assistantMessageId`, `session`, and `mode` (`rpc`) before
 the first event. `done` finalizes one turn; the chat's process stays warm for the next one. A
