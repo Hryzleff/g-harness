@@ -48,4 +48,24 @@ describe("markdown pipeline smoke", () => {
     expect(render("```js\nconst a = 1;\n```")).toContain("hljs");
     expect(render("```js\nconst a = 1;")).not.toContain("hljs");
   });
+
+  it("shows the source of an html fence while it is still streaming", () => {
+    // A live `srcDoc` would restart the half-written script on every chunk.
+    const streaming = render("```html\n<button>go</button>");
+    expect(streaming).not.toContain("<iframe");
+    expect(streaming).not.toContain("Content-Security-Policy");
+    expect(streaming).toContain("&lt;button&gt;go&lt;/button&gt;");
+
+    // Once the fence closes the preview is mounted exactly as before.
+    const closed = render("```html\n<button>go</button>\n```");
+    expect(closed).toContain("<iframe");
+    expect(closed).toContain("Content-Security-Policy");
+  });
+
+  it("does not mount the mermaid preview while its fence is streaming", () => {
+    const streaming = render("```mermaid\ngraph TD; A-->B");
+    expect(streaming).not.toContain("mermaid-svg");
+    expect(streaming).toContain("Mermaid");
+    expect(render("```mermaid\ngraph TD; A-->B\n```")).toContain("mermaid-svg");
+  });
 });

@@ -3,6 +3,15 @@ import type { ToolCall, ToolResult } from "./types";
 /** pi's built-in read-only tools — the only ones a `ReadGroupCard` may collapse. */
 export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"] as const;
 
+/**
+ * Server id `pi_bridge::tool_call_from_execution` stamps on every built-in tool
+ * call (name `pi`, label `pi · built-in tool`). MCP calls keep their own server
+ * id and only their *name* arrives with the `mcp__server__` prefix stripped, so a
+ * name-only test would fold an MCP server's own `read`/`grep`/`ls` into the
+ * built-in group and its card would disappear.
+ */
+export const BUILTIN_TOOL_SERVER_ID = "pi";
+
 export type ToolItem = {
   toolCall: ToolCall;
   result?: ToolResult;
@@ -30,6 +39,10 @@ export function toToolItem(call: ToolCall): ToolItem {
  * `tool_call_result` of another kind).
  */
 function isReadOnly(item: ToolItem): boolean {
+  // A built-in call is identified by its server id, not by its name alone: an
+  // MCP tool is already stripped of its `mcp__server__` prefix by the time it
+  // reaches the transcript.
+  if (item.toolCall.serverId !== BUILTIN_TOOL_SERVER_ID) return false;
   const name = item.toolCall.toolName.trim().toLowerCase();
   if (!(READ_ONLY_TOOLS as readonly string[]).includes(name)) return false;
   return item.result?.kind !== "table";

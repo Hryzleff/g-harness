@@ -48,6 +48,19 @@ export function statusOf(runs: Runs, sessionId: string): SessionStatus {
   return runs[sessionId]?.status ?? "idle";
 }
 
+/**
+ * Liveness, not display status: a mid-turn `error` keeps the turn busy, and a
+ * pending approval blocks the chat even before the first delta arrives. Scoped
+ * to one session, so a background turn never freezes another chat's composer.
+ *
+ * The UI selects this through a scalar value (`isSessionBusy(id)`), never by
+ * subscribing to the function itself: a stable function reference never changes,
+ * so zustand would never re-render on a run-state transition.
+ */
+export function runBusy(run: SessionRun | undefined): boolean {
+  return run !== undefined && (run.active || run.approvals.length > 0);
+}
+
 export function approvalFor(
   runs: Runs,
   sessionId: string,

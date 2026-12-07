@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   FileText,
+  Image as ImageIcon,
   Loader2,
   Square,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/reui/collapsible";
+import { isImageAttachment } from "@/lib/api";
 import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
 import { useApp } from "@/lib/store";
 import type { ChatMessage } from "@/lib/types";
@@ -45,7 +47,11 @@ export function MessageItem({
                   className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1 text-[10.5px] text-muted-foreground"
                   title={file.path}
                 >
-                  <FileText className="size-3 text-muted-foreground/70" />
+                  {isImageAttachment(file.name) ? (
+                    <ImageIcon className="size-3 text-muted-foreground/70" />
+                  ) : (
+                    <FileText className="size-3 text-muted-foreground/70" />
+                  )}
                   <span className="max-w-[180px] truncate">{file.name}</span>
                   {file.size ? (
                     <span className="font-mono text-[9px] text-muted-foreground/50">

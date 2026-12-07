@@ -8,8 +8,8 @@ function item(toolName: string, extra: Partial<ToolCall> = {}): ToolItem {
   seq += 1;
   const toolCall: ToolCall = {
     id: `call-${seq}`,
-    serverId: "local",
-    serverName: "local",
+    serverId: "pi",
+    serverName: "pi · built-in tool",
     toolName,
     args: {},
     status: "success",
@@ -59,6 +59,30 @@ describe("groupToolCalls", () => {
   it("keeps mcp and sql calls out of the run", () => {
     const groups = groupToolCalls([item("sql-result"), item("grep"), item("mcp__db__query")]);
     expect(groups.map((g) => g.kind)).toEqual(["single", "read-group", "single"]);
+  });
+
+  it("does not fold an MCP tool whose stripped name is a built-in read", () => {
+    // The backend strips `mcp__<server>__` before the transcript sees the name, so
+    // an MCP server that exposes `read`/`grep`/`ls` must be told apart by its
+    // server id; otherwise its call disappears into the built-in read group.
+    const mcp = { serverId: "files-mcp", serverName: "Files MCP" };
+    const groups = groupToolCalls([
+      item("read"),
+      item("grep"),
+      item("read", mcp),
+      item("ls", mcp),
+      item("find"),
+    ]);
+    expect(groups.map((g) => g.kind)).toEqual([
+      "read-group",
+      "single",
+      "single",
+      "read-group",
+    ]);
+    expect(groups[1].kind === "single" && groups[1].item.toolCall.serverId).toBe("files-mcp");
+    expect(groups[2].kind === "single" && groups[2].item.toolCall.toolName).toBe("ls");
+    expect(groups[0].kind === "read-group" && groups[0].items).toHaveLength(2);
+    expect(groups[3].kind === "read-group" && groups[3].items).toHaveLength(1);
   });
 
   it("returns nothing for an empty message", () => {

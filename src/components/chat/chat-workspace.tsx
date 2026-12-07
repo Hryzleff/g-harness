@@ -129,7 +129,7 @@ export function ChatWorkspace() {
               className="relative flex-1 overflow-y-auto"
             >
               <div className="mx-auto w-full max-w-[880px] px-8 pb-6 pt-6">
-                {loadingMessages ? (
+                {loadingMessages && messages.length === 0 ? (
                   <MessageSkeleton />
                 ) : messages.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-28 text-center">

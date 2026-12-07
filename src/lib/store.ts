@@ -29,6 +29,7 @@ import {
   applyPiEvent,
   approvalFor,
   emptyRun,
+  runBusy,
   statusOf,
   type Approval,
   type Runs,
@@ -422,9 +423,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeProjectId: session?.projectId ?? null,
       projectSettingsId: null,
       // A transcript already in memory shows at once, so switching back never
-      // blanks a chat whose text is still known.
+      // blanks a chat whose text is still known. A live turn with nothing cached
+      // has neither history to show nor anything reloadable yet (the turn owns
+      // its transcript), so it shows the skeleton instead of a lying empty state.
       messages: cached ?? [],
-      loadingMessages: cached === undefined && !busy,
+      loadingMessages: cached === undefined || (busy && cached.length === 0),
       attachments: [],
       sessionMcp: session?.mcpIds ?? [],
       pendingSideQuestion: null,
@@ -923,10 +926,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   // Liveness, not display status: a mid-turn `error` keeps the turn busy, and a
   // pending approval blocks the chat even before the first delta arrives.
-  isSessionBusy: (id) => {
-    const run = get().runStates[id];
-    return run !== undefined && (run.active || run.approvals.length > 0);
-  },
+  isSessionBusy: (id) => runBusy(get().runStates[id]),
 
   bufferedText: (id) => get().runStates[id]?.text ?? "",
 
@@ -1153,22 +1153,28 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.respondToolApproval(sessionId, approvalId, approved);
     } catch (error) {
       // The decision never reached pi: put the approval back where it was so
-      // the user can answer it again instead of losing the turn silently.
+      // the user can answer it again instead of losing the turn silently. Only a
+      // run that is still live can be re-armed: a `done` (or cancel) that landed
+      // while the answer was in flight already settled the turn, and restoring a
+      // "waiting-approval" status there would resurrect a dead run and re-lock
+      // the composer for a turn that no longer exists.
       const latest = get().runStates[sessionId];
-      const restored = [...(latest?.approvals ?? [])];
-      if (!restored.some((item) => item.approvalId === approvalId)) {
-        restored.splice(Math.min(Math.max(index, 0), restored.length), 0, approval);
-      }
-      set({
-        runStates: {
-          ...get().runStates,
-          [sessionId]: {
-            ...(latest ?? run),
-            status: "waiting-approval",
-            approvals: restored,
+      if (latest?.active) {
+        const restored = [...latest.approvals];
+        if (!restored.some((item) => item.approvalId === approvalId)) {
+          restored.splice(Math.min(Math.max(index, 0), restored.length), 0, approval);
+        }
+        set({
+          runStates: {
+            ...get().runStates,
+            [sessionId]: {
+              ...latest,
+              status: "waiting-approval",
+              approvals: restored,
+            },
           },
-        },
-      });
+        });
+      }
       toast.error("Не удалось передать решение по инструменту", {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -1666,9 +1672,18 @@ export function handlePiEvent(
         }),
         finishedId,
       );
-      void api.listSessions().then((sessions) => {
-        set({ sessions });
-      });
+      void api
+        .listSessions()
+        .then((sessions) => {
+          set({ sessions });
+        })
+        .catch((error) => {
+          // The turn is already settled; only the sidebar refresh failed. Say so
+          // instead of leaving an unhandled rejection in the console.
+          toast.error("Не удалось обновить список чатов", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+        });
       void get().refreshSkills();
       void get().refreshSlashCommands();
       // A chat opened (or reloaded) mid-turn skipped its settled history and

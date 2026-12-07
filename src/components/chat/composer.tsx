@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   Hand,
+  Image as ImageIcon,
   MessageCircleQuestion,
   Paperclip,
   Plus,
@@ -33,6 +34,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
+import { isImageAttachment } from "@/lib/api";
 import { protocolMeta, protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
@@ -54,7 +56,6 @@ export function Composer() {
   const executionMode = useApp((state) => state.executionMode);
   const setThinking = useApp((state) => state.setThinking);
   const setExecutionMode = useApp((state) => state.setExecutionMode);
-  const isSessionBusy = useApp((state) => state.isSessionBusy);
   const setDraft = useApp((state) => state.setDraft);
   const addAttachments = useApp((state) => state.addAttachments);
   const removeAttachment = useApp((state) => state.removeAttachment);
@@ -115,7 +116,13 @@ export function Composer() {
     .filter((entry) => entry.models.length > 0);
   // Only the visible chat decides whether the composer is blocked: a background
   // session streaming on its own must not freeze this input.
-  const busy = activeSessionId !== null && isSessionBusy(activeSessionId);
+  //
+  // The selector returns a scalar, never `state.isSessionBusy` itself: a stable
+  // function reference never changes, so zustand would keep this component from
+  // re-rendering and the stop button would stay "Остановить ответ" after Stop.
+  const busy = useApp((state) =>
+    state.activeSessionId ? state.isSessionBusy(state.activeSessionId) : false,
+  );
   const streamingHere = busy;
 
   const slashQuery = /^\/([^\s]*)$/.exec(draft)?.[1].toLowerCase() ?? null;
@@ -254,7 +261,13 @@ export function Composer() {
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {attachments.map((file) => {
-                const Icon = /csv|xls/i.test(file.kind) ? FileSpreadsheet : FileText;
+                // The picker accepts images as well as documents, so an image
+                // must not wear a document icon.
+                const Icon = isImageAttachment(file.name)
+                  ? ImageIcon
+                  : /csv|xls/i.test(file.kind)
+                    ? FileSpreadsheet
+                    : FileText;
                 return (
                   <div
                     key={file.path}
@@ -605,7 +618,7 @@ export function Composer() {
                 streaming={streamingHere}
                 onCompact={compactContext}
               />
-              <Tooltip content="Прикрепить файл · csv, xlsx, sql, json, txt, md">
+              <Tooltip content="Прикрепить файл · изображения: png, jpg, webp, gif · документы: csv, xlsx, sql, json, txt, md">
                 <Button
                   variant="ghost"
                   size="icon-sm"

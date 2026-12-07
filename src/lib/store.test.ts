@@ -480,6 +480,108 @@ describe("a mid-turn error does not end the turn", () => {
   });
 });
 
+describe("a failed approval cannot re-arm a settled turn", () => {
+  it("leaves an already ended run settled", async () => {
+    // A cancelled turn keeps its approval answerable, but `active` is already
+    // false; a rejected answer must not put "waiting-approval" back on a run
+    // that no longer exists and re-lock the composer.
+    useApp.setState({
+      runStates: {
+        a: { ...emptyRun(), status: "idle", active: false, approvals: [approvalA] },
+      },
+    });
+    mocks.respondToolApproval.mockRejectedValue(new Error("offline"));
+
+    await useApp.getState().approveTool("a", "ap-a", true);
+
+    const after = useApp.getState();
+    expect(after.runStates.a.approvals).toEqual([]);
+    expect(after.sessionStatus("a")).toBe("idle");
+    expect(after.isSessionBusy("a")).toBe(false);
+  });
+
+  it("does not resurrect a turn that ended while the answer was in flight", async () => {
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          streamingMessageId: "m-a",
+          approvals: [approvalA],
+        },
+      },
+    });
+    let rejectAnswer: (error: Error) => void = () => {};
+    mocks.respondToolApproval.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectAnswer = reject;
+        }),
+    );
+
+    const pending = useApp.getState().approveTool("a", "ap-a", true);
+    // pi closes the turn before the rejected answer gets back to the store.
+    handlePiEvent(
+      { sessionId: "a", event: { type: "done", messageId: "m-a", stopped: false } },
+      useApp.getState,
+      useApp.setState,
+    );
+    rejectAnswer(new Error("offline"));
+    await pending;
+
+    const after = useApp.getState();
+    expect(after.runStates.a.approvals).toEqual([]);
+    expect(after.sessionStatus("a")).toBe("idle");
+    expect(after.isSessionBusy("a")).toBe(false);
+  });
+});
+
+describe("opening a chat mid-turn", () => {
+  it("shows a skeleton instead of an empty dialog when nothing is cached", async () => {
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: [],
+      messagesBySession: {},
+      runStates: {
+        b: { ...emptyRun(), status: "streaming", active: true, streamingMessageId: "m-b" },
+      },
+    });
+
+    await useApp.getState().selectSession("b");
+
+    const after = useApp.getState();
+    expect(after.activeSessionId).toBe("b");
+    expect(after.messages).toEqual([]);
+    // The live turn owns its transcript, so history is not reloaded; the empty
+    // array must read as "loading", never as "this chat is empty".
+    expect(after.loadingMessages).toBe(true);
+    expect(mocks.getMessages).not.toHaveBeenCalled();
+  });
+
+  it("keeps a cached transcript visible and does not flag it as loading", async () => {
+    const cached = [message("m-b", "b", { content: "settled" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: [],
+      messagesBySession: { b: cached },
+      runStates: {
+        b: { ...emptyRun(), status: "streaming", active: true, streamingMessageId: "m-b" },
+      },
+    });
+
+    await useApp.getState().selectSession("b");
+
+    const after = useApp.getState();
+    expect(after.messages).toBe(cached);
+    expect(after.loadingMessages).toBe(false);
+  });
+});
+
 describe("approval safety", () => {
   it("leaves a background approval for the user instead of answering it", () => {
     useApp.setState({

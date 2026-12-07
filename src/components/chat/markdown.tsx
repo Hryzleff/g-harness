@@ -1,6 +1,8 @@
 import { Check, Code2, Copy, Eye, TriangleAlert } from "lucide-react";
 import {
+  createContext,
   isValidElement,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -130,8 +132,33 @@ function CodeSource({ code }: { code: string }) {
   );
 }
 
+/**
+ * True while the message still has an open fence. Preview-triggered blocks then
+ * render their source instead: rebuilding an iframe `srcDoc` re-runs a possibly
+ * half-written script on every chunk, and re-rendering Mermaid on every chunk is
+ * pure waste. The preview appears once the fence closes.
+ */
+const StreamingMarkdownContext = createContext(false);
+
+/** Source view of a preview block whose fence is still streaming in. */
+function StreamingFence({ label, code }: { label: string; code: string }) {
+  return (
+    <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
+      <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
+        <span className="flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted-foreground">
+          {label}
+          <span className="normal-case tracking-normal text-muted-foreground/50">· поток</span>
+        </span>
+        <CopyButton text={code} />
+      </div>
+      <CodeSource code={code} />
+    </div>
+  );
+}
+
 function MermaidBlock({ code }: { code: string }) {
   const dark = useDarkTheme();
+  const streaming = useContext(StreamingMarkdownContext);
   const [view, setView] = useState<"preview" | "source">("preview");
   const [svg, setSvg] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -139,6 +166,9 @@ function MermaidBlock({ code }: { code: string }) {
   const renderCounter = useRef(0);
 
   useEffect(() => {
+    // A half-written diagram is never rendered: it would be replaced on the next
+    // chunk anyway, and an incomplete source usually fails just to flash an error.
+    if (streaming) return;
     let active = true;
     setError(null);
     void (async () => {
@@ -166,7 +196,9 @@ function MermaidBlock({ code }: { code: string }) {
     return () => {
       active = false;
     };
-  }, [code, dark, baseId]);
+  }, [code, dark, baseId, streaming]);
+
+  if (streaming) return <StreamingFence label="Mermaid" code={code} />;
 
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
@@ -202,7 +234,11 @@ function MermaidBlock({ code }: { code: string }) {
 }
 
 function HtmlBlock({ code }: { code: string }) {
+  const streaming = useContext(StreamingMarkdownContext);
   const [view, setView] = useState<"preview" | "source">("preview");
+  // `srcDoc` is a fresh document on every render: while the fence streams, a
+  // rewrite would restart the half-written script on each chunk.
+  if (streaming) return <StreamingFence label="HTML" code={code} />;
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
@@ -287,11 +323,14 @@ const components: Components = {
   a: ({ href, children }) => {
     const target = fileLinkTarget(href);
     if (target) {
+      // The `gh-file:` grammar keeps a `:line` suffix, but `open_project_path`
+      // takes a path only: advertising a jump the command cannot perform would be
+      // a lie, so the tooltip (and the click) stay path-only.
       return (
         <a
           href={href}
           role="button"
-          title={target.line ? `Открыть ${target.path}:${target.line}` : `Открыть ${target.path}`}
+          title={`Открыть ${target.path}`}
           onClick={(event) => {
             event.preventDefault();
             void openProjectPath(target.path).catch((cause) => {
@@ -326,17 +365,21 @@ const HIGHLIGHT_PLUGINS: RehypePlugins = [
 export function Markdown({ content, className }: { content: string; className?: string }) {
   // A fence that has not closed yet is still streaming: skip highlighting the
   // whole message (the block would be re-highlighted on every chunk) and keep
-  // the plain `<pre><code>`.
-  const rehypePlugins = isFenceClosed(content) ? HIGHLIGHT_PLUGINS : BASE_REHYPE_PLUGINS;
+  // the plain `<pre><code>`. The same signal makes `html`/`mermaid` blocks show
+  // their source until the preview can be trusted.
+  const fenceClosed = isFenceClosed(content);
+  const rehypePlugins = fenceClosed ? HIGHLIGHT_PLUGINS : BASE_REHYPE_PLUGINS;
   return (
     <div className={cn("markdown", className)}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkFilePaths]}
-        rehypePlugins={rehypePlugins}
-        components={components}
-      >
-        {content}
-      </ReactMarkdown>
+      <StreamingMarkdownContext.Provider value={!fenceClosed}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkFilePaths]}
+          rehypePlugins={rehypePlugins}
+          components={components}
+        >
+          {content}
+        </ReactMarkdown>
+      </StreamingMarkdownContext.Provider>
     </div>
   );
 }

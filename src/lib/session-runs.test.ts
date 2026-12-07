@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPiEvent, approvalFor, emptyRun, statusOf } from "./session-runs";
+import { applyPiEvent, approvalFor, emptyRun, runBusy, statusOf } from "./session-runs";
 
 const runs = { a: emptyRun(), b: emptyRun() };
 
@@ -210,6 +210,45 @@ describe("turn liveness", () => {
     });
     expect(pending.a.active).toBe(true);
     expect(pending.a.status).toBe("waiting-approval");
+  });
+});
+
+describe("runBusy", () => {
+  it("is false for a missing or settled run", () => {
+    expect(runBusy(undefined)).toBe(false);
+    expect(runBusy(emptyRun())).toBe(false);
+  });
+
+  it("keeps a mid-turn error busy so the composer stays locked", () => {
+    const streaming = applyPiEvent(runs, "a", { type: "text_delta", delta: "x" });
+    const failed = applyPiEvent(streaming, "a", { type: "error", message: "boom" });
+    expect(failed.a.active).toBe(true);
+    expect(runBusy(failed.a)).toBe(true);
+    const done = applyPiEvent(failed, "a", { type: "done", messageId: "m1", stopped: false });
+    expect(runBusy(done.a)).toBe(false);
+  });
+
+  it("is busy while an approval waits, even before the first delta", () => {
+    const pending = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    expect(runBusy(pending.a)).toBe(true);
+    expect(runBusy(pending.b)).toBe(false);
+  });
+
+  it("stays busy on a cancelled turn that still has an open approval", () => {
+    // `cancel` clears liveness but never drops an approval silently, so the
+    // scalar the composer subscribes to must stay true for that session.
+    const pending = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    expect(runBusy({ ...pending.a, active: false })).toBe(true);
   });
 });
 
