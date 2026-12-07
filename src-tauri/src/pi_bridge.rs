@@ -330,6 +330,15 @@ pub struct SideQuestionContext {
     pub masking: masking::MaskingPolicy,
 }
 
+/// The harness contour is read-only: `read`, `grep`, `find` and `ls` are always
+/// granted, never `write`, `edit` or `bash`. Granted even for a chat without a
+/// project folder, because prompt-listed `SKILL.md` paths must stay readable.
+pub const READ_ONLY_TOOLS: &str = "read,grep,find,ls";
+
+pub(crate) fn apply_read_only_tools(command: &mut Command) {
+    command.arg("--tools").arg(READ_ONLY_TOOLS);
+}
+
 /// Raw `PI_BIN` value; an empty or whitespace-only value counts as unset.
 fn pi_bin() -> Option<String> {
     std::env::var("PI_BIN")
@@ -1502,10 +1511,7 @@ async fn spawn_pi(
         .arg("--no-builtin-tools")
         .arg("--thinking")
         .arg(&plan.thinking_level);
-    if plan.working_dir.as_ref().is_some_and(|path| path.is_dir()) && plan.builtin.any_files() {
-        // Read-only tool set: no write, edit, or bash.
-        command.arg("--tools").arg("read,grep,find,ls");
-    }
+    apply_read_only_tools(&mut command);
     command
         .arg("--no-extensions")
         .arg("-e")
@@ -2841,9 +2847,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         .arg("--no-extensions")
         .arg("--no-skills")
         .arg("--no-prompt-templates");
-    if ctx.builtin.any_files() {
-        command.arg("--tools").arg("read,grep,find,ls");
-    }
+    apply_read_only_tools(&mut command);
     if let Some(prompts_dir) = &prepared.prompts_dir {
         command.arg("--prompt-template").arg(prompts_dir);
     }
@@ -4168,5 +4172,29 @@ mod tests {
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
+    }
+
+    /// Skills reach the prompt as absolute `SKILL.md` paths, so `read` must be
+    /// available even when the chat has no project folder to walk.
+    #[test]
+    fn the_read_only_tool_set_is_always_granted() {
+        let mut command = Command::new("pi");
+        apply_read_only_tools(&mut command);
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--tools" && pair[1] == READ_ONLY_TOOLS),
+            "expected --tools {READ_ONLY_TOOLS}, got {args:?}"
+        );
+        for forbidden in ["write", "edit", "bash"] {
+            assert!(
+                !READ_ONLY_TOOLS.split(',').any(|tool| tool == forbidden),
+                "{forbidden} must stay out of the read-only contour"
+            );
+        }
     }
 }

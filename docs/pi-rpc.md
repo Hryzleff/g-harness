@@ -119,7 +119,9 @@ Notes:
 - `--prompt-template <agent-dir>/prompts` enables only the copied global and project templates
   (`/learn` and others); `--no-prompt-templates` disables everything else.
 - `--thinking` receives the native `pi` level selected in the composer.
-- When the builtin file tools are enabled, `--tools read,grep,find,ls` limits the tool set.
+- `--tools read,grep,find,ls` is always passed: the contour is read-only, and `read` must stay
+  available even for a chat without a project folder, because active skills are listed in the prompt
+  with the absolute path of their `SKILL.md`.
 - The `/goal` text is the top layer of `system-<session>.md`, followed by the base prompt and
   the project context.
 - The process working directory is the project folder when one exists, otherwise the isolated
@@ -389,10 +391,10 @@ Before starting `pi`, the harness assembles a layered system prompt:
 5. the catalog of active project MCP servers;
 6. sandbox limits.
 
-For a project with an existing folder, `pi` receives that folder as `current_dir` and only the
-read-only tools `read`, `grep`, `find`, and `ls`. `--no-builtin-tools` disables `write`, `edit`,
-and `bash`; `--no-extensions`, `--no-skills`, and `--no-context-files` exclude user extensions
-and `pi` project files.
+For a project with an existing folder, `pi` receives that folder as `current_dir`. Every chat — with
+or without a project folder — gets only the read-only tools `read`, `grep`, `find`, and `ls`:
+`--no-builtin-tools` disables `write`, `edit`, and `bash`; `--no-extensions`, `--no-skills`, and
+`--no-context-files` exclude user extensions and `pi` project files.
 
 The built-in `local_tools` adapter parses CSV/TSV/JSON/SQL/MD from attachments and project
 folders and returns a tabular `ToolResult` without external MCP. Prompts and tool results pass

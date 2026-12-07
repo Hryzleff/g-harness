@@ -624,9 +624,17 @@ pub fn set_builtin_tool_enabled(
 }
 
 #[tauri::command]
-pub fn get_pi_status(state: State<'_, AppState>) -> Result<PiStatus, AppError> {
-    let connection_id = state.db.active_connection_id()?.unwrap_or_default();
-    Ok(pi_bridge::detect_status_for(&state.db, &connection_id))
+pub async fn get_pi_status(state: State<'_, AppState>) -> Result<PiStatus, AppError> {
+    // The first call probes the login shell (up to 4 s on unix) and runs
+    // `pi --version`; keep it off the UI thread.
+    let db = state.db.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        let connection_id = db.active_connection_id()?.unwrap_or_default();
+        Ok::<_, AppError>(pi_bridge::detect_status_for(&db, &connection_id))
+    })
+    .await
+    .map_err(|err| AppError::Other(format!("pi status task failed: {err}")))?;
+    status
 }
 
 #[tauri::command]
