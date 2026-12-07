@@ -20,14 +20,20 @@ back to mock data.
 - **Native thinking levels** — `off`, `minimal`, `low`, `medium`, `high`, and `xhigh`, passed
   to `pi` as `--thinking <level>`.
 - **Skills** — read from `~/.pi/agent/skills` and `.pi/skills` in project folders; new project
-  skills are written as real `SKILL.md` files.
+  skills are written as real `SKILL.md` files. Active skills reach the system prompt with the
+  absolute path of their `SKILL.md`, so the agent reads the full text on demand.
 - **MCP servers** — real stdio and HTTP servers read from on-disk configs, with health checks,
   enable/disable, and per-session selection.
 - **Session memory** — a built-in `search_sessions` tool searches the current and past chats.
 - **Local audit** — sessions, messages, tool calls, and audit events live in SQLite.
-- **Masking** — credentials, connection strings, bearer tokens, emails, phones, and long
-  personal identifiers are masked before they reach a model or the log.
-- **Chat rendering** — Markdown, highlighted code, Mermaid diagrams, and sandboxed HTML previews.
+- **Parallel chats** — every chat has its own stream, transcript and tool approvals; switching
+  chats neither cancels a running answer nor answers a pending confirmation.
+- **Masking** — credentials, connection strings, bearer tokens, emails, phones, and long personal
+  identifiers are masked before they reach a model, the UI, or the log. The categories are
+  configurable per project; the long-number rule is off by default.
+- **Chat rendering** — Markdown with sanitized links, highlighted code, Mermaid diagrams, sandboxed
+  HTML previews, clickable `path/to/file:line` references, grouped read-only tool runs, and native
+  image attachments (`png`, `jpg`, `webp`, `gif`). Long chats render through a virtual list.
 
 A fresh database starts empty: on first launch the workspace asks you to add a model connection.
 

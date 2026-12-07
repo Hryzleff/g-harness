@@ -387,7 +387,8 @@ Before starting `pi`, the harness assembles a layered system prompt:
 1. the base G Harness prompt from `system.md`;
 2. project rules from SQLite;
 3. discovered `AGENTS.md`, `CLAUDE.md`, and `.pi/rules/*.md` (full text or a path pointer);
-4. metadata of active global/project skills (progressive loading);
+4. active global and project skills — one line each: name, description, and the absolute path of the
+   skill's `SKILL.md`, so the agent can read the full text with its `read` tool;
 5. the catalog of active project MCP servers;
 6. sandbox limits.
 
@@ -407,8 +408,10 @@ Skills enter the context as metadata only (name and description).
 
 ## Limitations
 
-- Attachments reach the agent as metadata (name/path); `pi` RPC supports images, not arbitrary
-  CSV/XLSX. Full ingestion is out of scope for the MVP.
+- Images (`png`, `jpg`/`jpeg`, `webp`, `gif`) are sent as native `prompt.images` blocks under the
+  10 MiB limit; a missing, unreadable, or oversized image is an explicit error, never a silent drop.
+  Other attachments reach the agent as metadata (name/path); the harness analyzes `csv`, `tsv`,
+  `json`, `sql`, and `md` locally before the model call.
 - The actual answer depends on the chosen LLM endpoint and MCP servers; without a key or `pi`
   the operation stops with an explicit error.
 - `PI_RPC_ARGS` is refused: the pooled contract owns the session flags and the agent dir, so a
