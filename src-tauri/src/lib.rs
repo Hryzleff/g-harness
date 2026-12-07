@@ -14,6 +14,7 @@ mod pi_bridge;
 mod pi_pool;
 mod runtime_guard;
 mod security;
+mod shell_env;
 mod skills;
 mod slash;
 
