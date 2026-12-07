@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "./types";
+import type { ChatMessage, Session } from "./types";
 import { emptyRun } from "./session-runs";
-import { useApp } from "./store";
+import { handlePiEvent, useApp } from "./store";
 
 const mocks = vi.hoisted(() => ({
   sendPrompt: vi.fn(),
@@ -10,13 +10,14 @@ const mocks = vi.hoisted(() => ({
   listSideQuestions: vi.fn(),
   getSessionContextStats: vi.fn(),
   listSlashCommands: vi.fn(),
+  listSessions: vi.fn(),
 }));
 
 vi.mock("./api", () => mocks);
 
-const sessionB: Session = {
-  id: "b",
-  title: "B",
+const sessionA: Session = {
+  id: "a",
+  title: "A",
   connectionId: "c1",
   modelId: "m1",
   thinkingLevel: "medium",
@@ -30,6 +31,27 @@ const sessionB: Session = {
   updatedAt: "2026-12-07T00:00:00.000Z",
 };
 
+const sessionB: Session = {
+  ...sessionA,
+  id: "b",
+  title: "B",
+};
+
+function message(id: string, sessionId: string, overrides: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    id,
+    sessionId,
+    role: "assistant",
+    content: "",
+    thinking: null,
+    toolCalls: [],
+    attachments: [],
+    createdAt: "2026-12-07T00:00:00.000Z",
+    status: "streaming",
+    ...overrides,
+  };
+}
+
 const approvalA = { approvalId: "ap-a", title: "Allow tool: bash", message: "ls" };
 const approvalB = { approvalId: "ap-b", title: "Allow tool: bash", message: "pwd" };
 
@@ -39,11 +61,14 @@ beforeEach(() => {
   mocks.listSideQuestions.mockResolvedValue([]);
   mocks.getSessionContextStats.mockResolvedValue(null);
   mocks.listSlashCommands.mockResolvedValue([]);
+  mocks.listSessions.mockResolvedValue([]);
   useApp.setState({
     runStates: {},
     activeSessionId: null,
     sessions: [],
     messages: [],
+    messagesBySession: {},
+    loadingMessages: false,
     draft: "",
     attachments: [],
   });
@@ -104,6 +129,13 @@ describe("per-session run state", () => {
     expect(mocks.sendPrompt).toHaveBeenCalledWith("b", "hello", []);
     expect(useApp.getState().runStates.b.status).toBe("streaming");
     expect(useApp.getState().runStates.a.status).toBe("streaming");
+    // The sent turn lands in that session's own transcript, and the visible
+    // chat mirrors the same array.
+    expect(useApp.getState().messagesBySession.b.map((item) => item.role)).toEqual([
+      "user",
+      "assistant",
+    ]);
+    expect(useApp.getState().messages).toBe(useApp.getState().messagesBySession.b);
   });
 });
 
@@ -178,5 +210,109 @@ describe("approvals", () => {
 
     expect(useApp.getState().sessionStatus("a")).toBe("idle");
     expect(useApp.getState().isSessionBusy("a")).toBe(false);
+  });
+});
+
+describe("per-session transcripts", () => {
+  it("keeps the streamed text of a background session", async () => {
+    useApp.getState().setRunState("bg", {
+      ...emptyRun(),
+      status: "streaming",
+      text: "partial answer",
+    });
+
+    await useApp.getState().selectSession("fg");
+    expect(useApp.getState().bufferedText("bg")).toBe("partial answer");
+
+    await useApp.getState().selectSession("bg");
+    expect(useApp.getState().bufferedText("bg")).toBe("partial answer");
+  });
+
+  it("writes a background delta into its own transcript, never the visible one", () => {
+    const visible = [message("m-a", "a", { content: "answer a" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: visible,
+      messagesBySession: {
+        a: visible,
+        b: [message("m-b", "b")],
+      },
+      runStates: {
+        a: { ...emptyRun(), status: "streaming", text: "answer a" },
+        b: { ...emptyRun(), status: "streaming", text: "" },
+      },
+    });
+
+    handlePiEvent(
+      { sessionId: "b", event: { type: "text_delta", delta: "partial" } },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    const after = useApp.getState();
+    expect(after.messages).toBe(visible);
+    expect(after.messagesBySession.a).toBe(visible);
+    expect(after.messagesBySession.b[0].content).toBe("partial");
+    expect(after.bufferedText("b")).toBe("partial");
+    expect(after.runStates.a.text).toBe("answer a");
+  });
+
+  it("a done in a background session does not clobber the active chat", () => {
+    const visible = [message("m-a", "a", { content: "answer a" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: visible,
+      messagesBySession: {
+        a: visible,
+        b: [message("local-assistant-1", "b")],
+      },
+      runStates: {
+        a: { ...emptyRun(), status: "streaming", text: "answer a", streamingMessageId: "m-a" },
+        b: {
+          ...emptyRun(),
+          status: "streaming",
+          text: "answer b",
+          streamingMessageId: "local-assistant-1",
+        },
+      },
+    });
+
+    handlePiEvent(
+      { sessionId: "b", event: { type: "done", messageId: "m-b", stopped: false } },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    const after = useApp.getState();
+    expect(after.messages).toBe(visible);
+    expect(after.runStates.a.status).toBe("streaming");
+    expect(after.runStates.a.text).toBe("answer a");
+    expect(after.runStates.b.status).toBe("idle");
+    expect(after.messagesBySession.b[0]).toMatchObject({
+      id: "m-b",
+      content: "answer b",
+      status: "done",
+    });
+  });
+
+  it("shows a cached transcript at once and does not reload a live turn", async () => {
+    const cached = [message("m-b", "b", { content: "settled" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messages: [],
+      messagesBySession: { a: [], b: cached },
+      runStates: { b: { ...emptyRun(), status: "streaming", text: "in flight" } },
+    });
+
+    await useApp.getState().selectSession("b");
+
+    const after = useApp.getState();
+    expect(after.activeSessionId).toBe("b");
+    expect(after.messages).toBe(cached);
+    expect(after.loadingMessages).toBe(false);
+    expect(mocks.getMessages).not.toHaveBeenCalled();
   });
 });

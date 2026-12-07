@@ -72,6 +72,46 @@ function patchStreaming(messages: ChatMessage[], patch: (message: ChatMessage) =
   return next;
 }
 
+/**
+ * The transcript the store already holds for a session. A chat that was never
+ * opened has none yet, so the visible array stands in for the active one.
+ */
+function transcriptOf(state: AppStore, sessionId: string): ChatMessage[] {
+  const cached = state.messagesBySession[sessionId];
+  if (cached) return cached;
+  return state.activeSessionId === sessionId ? state.messages : [];
+}
+
+/**
+ * Stores one session's transcript. Only the chat on screen is mirrored into
+ * `messages`: a background write must never touch the visible array.
+ */
+function withTranscript(
+  state: AppStore,
+  sessionId: string,
+  messages: ChatMessage[],
+): Partial<AppStore> {
+  const messagesBySession = { ...state.messagesBySession, [sessionId]: messages };
+  return state.activeSessionId === sessionId
+    ? { messagesBySession, messages }
+    : { messagesBySession };
+}
+
+/**
+ * Patches the streaming assistant message of one session, background included.
+ * Returns null when there is nothing to patch, so no empty transcript is born
+ * for a session the user never opened.
+ */
+function patchTranscript(
+  state: AppStore,
+  sessionId: string,
+  patch: (message: ChatMessage) => ChatMessage,
+): Partial<AppStore> | null {
+  const before = transcriptOf(state, sessionId);
+  const after = patchStreaming(before, patch);
+  return after === before ? null : withTranscript(state, sessionId, after);
+}
+
 function upsertToolCall(toolCalls: ToolCall[], call: ToolCall): ToolCall[] {
   const exists = toolCalls.some((item) => item.id === call.id);
   return exists
@@ -104,7 +144,10 @@ type AppStore = {
   activeSessionId: string | null;
   activeProjectId: string | null;
   projectSettingsId: string | null;
+  /** Transcript of the visible chat; mirrored from `messagesBySession`. */
   messages: ChatMessage[];
+  /** Every transcript this client has loaded or streamed, per session. */
+  messagesBySession: Record<string, ChatMessage[]>;
   loadingMessages: boolean;
   activeConnectionId: string;
   activeModelId: string;
@@ -179,6 +222,8 @@ type AppStore = {
   currentApproval: (id: string) => Approval | null;
   sessionStatus: (id: string) => SessionStatus;
   isSessionBusy: (id: string) => boolean;
+  /** The text this session has streamed so far, regardless of the visible chat. */
+  bufferedText: (id: string) => string;
   setRunState: (id: string, run: SessionRun) => void;
 
   togglePin: (id: string) => Promise<void>;
@@ -278,6 +323,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   activeProjectId: null,
   projectSettingsId: null,
   messages: [],
+  messagesBySession: {},
   loadingMessages: false,
   activeConnectionId: "",
   activeModelId: "",
@@ -359,12 +405,16 @@ export const useApp = create<AppStore>()((set, get) => ({
   selectSession: async (id) => {
     if (get().activeSessionId === id) return;
     const session = get().sessions.find((item) => item.id === id);
+    const cached = get().messagesBySession[id];
+    const busy = get().isSessionBusy(id);
     set({
       activeSessionId: id,
       activeProjectId: session?.projectId ?? null,
       projectSettingsId: null,
-      messages: [],
-      loadingMessages: true,
+      // A transcript already in memory shows at once, so switching back never
+      // blanks a chat whose text is still known.
+      messages: cached ?? [],
+      loadingMessages: cached === undefined && !busy,
       attachments: [],
       sessionMcp: session?.mcpIds ?? [],
       pendingSideQuestion: null,
@@ -377,23 +427,32 @@ export const useApp = create<AppStore>()((set, get) => ({
       void get().refreshProjectContext(session.projectId);
     }
     void get().refreshSlashCommands();
+    // A live turn owns its transcript: SQLite only knows the settled part, and
+    // reloading now would drop the in-flight placeholder and its buffer.
+    if (get().isSessionBusy(id)) return;
     try {
       const [messages, side, stats] = await Promise.all([
         api.getMessages(id),
         api.listSideQuestions(id).catch(() => []),
         api.getSessionContextStats(id).catch(() => null),
       ]);
-      if (get().activeSessionId !== id) return;
+      const current = get();
+      const known = new Set(messages.map((item) => item.id));
+      // A `send` that raced this read owns messages SQLite has not seen yet:
+      // keep them instead of letting the stale list blank the answer.
+      const live = (current.messagesBySession[id] ?? []).filter(
+        (item) =>
+          !known.has(item.id) &&
+          (item.status === "streaming" || item.id.startsWith("local-")),
+      );
       set({
-        messages,
-        loadingMessages: false,
-        sideQuestions: { ...get().sideQuestions, [id]: side },
-        ...(stats
-          ? { contextStats: { ...get().contextStats, [id]: stats } }
-          : {}),
+        ...withTranscript(current, id, live.length > 0 ? [...messages, ...live] : messages),
+        ...(current.activeSessionId === id ? { loadingMessages: false } : {}),
+        sideQuestions: { ...current.sideQuestions, [id]: side },
+        ...(stats ? { contextStats: { ...current.contextStats, [id]: stats } } : {}),
       });
     } catch (error) {
-      set({ loadingMessages: false });
+      if (get().activeSessionId === id) set({ loadingMessages: false });
       toast.error("Не удалось загрузить историю", {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -840,6 +899,8 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   isSessionBusy: (id) => busyStatus(statusOf(get().runStates, id)),
 
+  bufferedText: (id) => get().runStates[id]?.text ?? "",
+
   currentApproval: (id) => {
     const run = get().runStates[id];
     if (!run || run.status !== "waiting-approval") return null;
@@ -923,8 +984,13 @@ export const useApp = create<AppStore>()((set, get) => ({
         streamingMessageId: placeholder.id,
       },
     };
+    const beforeSend = get();
     set({
-      messages: [...get().messages, localUser, placeholder],
+      ...withTranscript(beforeSend, sessionId, [
+        ...transcriptOf(beforeSend, sessionId),
+        localUser,
+        placeholder,
+      ]),
       draft: explicit ? get().draft : "",
       attachments: explicit ? get().attachments : [],
       runStates,
@@ -933,7 +999,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const result = await api.sendPrompt(sessionId, text, attachments);
       const current = get();
-      const messages = current.messages.map((message) => {
+      const messages = transcriptOf(current, sessionId).map((message) => {
         if (message.id === localUser.id) return result.userMessage;
         if (message.id === placeholder.id) return { ...message, id: result.assistantMessageId };
         return message;
@@ -947,24 +1013,29 @@ export const useApp = create<AppStore>()((set, get) => ({
             }
           : current.runStates;
       set({
-        messages,
+        ...withTranscript(current, sessionId, messages),
         sessions: current.sessions.map((item) => (item.id === result.session.id ? result.session : item)),
         runStates: withMessageId,
       });
       void get().refreshContextStats(sessionId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const current = get();
       const runStates: Runs = {
-        ...get().runStates,
+        ...current.runStates,
         [sessionId]: { ...emptyRun(), status: "error", lastError: message },
       };
       set({
-        runStates,
-        messages: get().messages.map((item) =>
-          item.id === placeholder.id
-            ? { ...item, content: message, error: message, status: "error" }
-            : item,
+        ...withTranscript(
+          current,
+          sessionId,
+          transcriptOf(current, sessionId).map((item) =>
+            item.id === placeholder.id
+              ? { ...item, content: message, error: message, status: "error" }
+              : item,
+          ),
         ),
+        runStates,
       });
       toast.error("Запрос не отправлен", { description: message });
     }
@@ -1039,9 +1110,12 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.deleteSession(id);
       const runStates = { ...get().runStates };
       delete runStates[id];
+      const messagesBySession = { ...get().messagesBySession };
+      delete messagesBySession[id];
       set({
         sessions: get().sessions.filter((item) => item.id !== id),
         runStates,
+        messagesBySession,
         projects: removed?.projectId
           ? get().projects.map((project) =>
               project.id === removed.projectId
@@ -1359,13 +1433,16 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 }));
 
-function handlePiEvent(
+/**
+ * The single `pi://event` reducer. Exported for the store tests; `init` hands
+ * the same function to the Tauri listener.
+ */
+export function handlePiEvent(
   payload: PiEventEnvelope,
   get: () => AppStore,
   set: (partial: Partial<AppStore>) => void,
 ) {
   const { sessionId, event } = payload;
-  const state = get();
 
   // A revision drain is never silent: show the reason even when the chat is in
   // the background, because its warm context (and MCP connections) just went
@@ -1379,89 +1456,82 @@ function handlePiEvent(
   // whether the chat is on screen or not. The old global gate is gone, and with
   // it the auto-deny: a background chat keeps streaming and its approval waits
   // for the user instead of being rejected behind their back.
-  const runStates = applyPiEvent(state.runStates, sessionId, event);
+  const runStates = applyPiEvent(get().runStates, sessionId, event);
   set({ runStates });
 
-  if (state.activeSessionId !== sessionId) {
-    if (event.type === "done") {
-      void api.listSessions().then((sessions) => set({ sessions }));
-      void get().refreshSkills();
-      void get().refreshSlashCommands();
-    }
-    return;
-  }
+  // The transcript is per session too. A background chat accumulates its own
+  // messages so switching back shows them, and only the visible chat is
+  // mirrored into `messages` — a background `done` never rewrites the chat the
+  // user is reading.
+  const patchStream = (patch: (message: ChatMessage) => ChatMessage) => {
+    const partial = patchTranscript(get(), sessionId, patch);
+    if (partial) set(partial);
+  };
 
   switch (event.type) {
     case "text_delta":
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          content: message.content + event.delta,
-        })),
-      });
+      patchStream((message) => ({
+        ...message,
+        content: message.content + event.delta,
+      }));
       break;
     case "thinking_delta":
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          thinking: (message.thinking ?? "") + event.delta,
-        })),
-      });
+      patchStream((message) => ({
+        ...message,
+        thinking: (message.thinking ?? "") + event.delta,
+      }));
       break;
     case "tool_call_start":
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          toolCalls: upsertToolCall(message.toolCalls, event.toolCall),
-        })),
-      });
+      patchStream((message) => ({
+        ...message,
+        toolCalls: upsertToolCall(message.toolCalls, event.toolCall),
+      }));
       break;
     case "tool_call_result":
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          toolCalls: message.toolCalls.map((call) =>
-            call.id === event.toolCallId
-              ? {
-                  ...call,
-                  result: event.result,
-                  status: event.status,
-                  durationMs: event.durationMs,
-                }
-              : call,
-          ),
-        })),
-      });
+      patchStream((message) => ({
+        ...message,
+        toolCalls: message.toolCalls.map((call) =>
+          call.id === event.toolCallId
+            ? {
+                ...call,
+                result: event.result,
+                status: event.status,
+                durationMs: event.durationMs,
+              }
+            : call,
+        ),
+      }));
       break;
     case "tool_approval_request":
       // `applyPiEvent` already stored the approval in this session's run; the
-      // projection above surfaces it only while this chat is the active one.
+      // prompt is scoped by `currentApproval(sessionId)` in the UI.
       break;
     case "usage_updated":
       void get().refreshContextStats(sessionId);
       break;
     case "context_restarted":
-      // The notice was raised above, before the visibility check.
+      // The notice was raised above, before the transcript handling.
       break;
     case "error":
       toast.error("Ошибка агента", { description: event.message });
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          error: event.message,
-          status: "error",
-        })),
-      });
+      patchStream((message) => ({
+        ...message,
+        error: event.message,
+        status: "error",
+      }));
       void get().refreshContextStats(sessionId);
       break;
     case "done": {
-      set({
-        messages: patchStreaming(get().messages, (message) => ({
-          ...message,
-          id: event.messageId || message.id,
-          status: message.error ? "error" : event.stopped ? "stopped" : "done",
-        })),
-      });
+      const run = runStates[sessionId];
+      patchStream((message) => ({
+        ...message,
+        id: event.messageId || message.id,
+        // The run buffer is the truth for this turn: a placeholder re-read from
+        // SQLite may still be empty while the text was streamed in memory.
+        content: run?.text || message.content,
+        thinking: run?.thinking || message.thinking,
+        status: message.error ? "error" : event.stopped ? "stopped" : "done",
+      }));
       void api.listSessions().then((sessions) => {
         set({ sessions });
       });

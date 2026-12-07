@@ -78,18 +78,24 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const [copied, setCopied] = useState(false);
   const [proposalState, setProposalState] = useState<"idle" | "applied" | "rejected">("idle");
   const send = useApp((state) => state.send);
-  const busy = useApp(
-    (state) => state.activeSessionId !== null && state.isSessionBusy(state.activeSessionId),
-  );
+  // The gate belongs to the message's own chat: a learn proposal must not be
+  // clickable while *that* session already has a turn in flight.
+  const busy = useApp((state) => state.isSessionBusy(message.sessionId));
   const streaming = message.status === "streaming";
+  // While the turn is live the run buffer is the truth: it survives a chat
+  // switch even when the transcript placeholder was reloaded in between.
+  const buffered = useApp((state) =>
+    message.status === "streaming" ? state.bufferedText(message.sessionId) : "",
+  );
+  const content = streaming && buffered ? buffered : message.content;
   const hasLearnProposal =
     !streaming &&
     message.status !== "error" &&
-    message.content.includes("learning_proposal.md");
-  const errorText = message.error || message.content;
+    content.includes("learning_proposal.md");
+  const errorText = message.error || content;
 
   const onCopy = async () => {
-    if (await copyText(message.content)) {
+    if (await copyText(content)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     }
@@ -127,7 +133,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           <button
             type="button"
             onClick={onCopy}
-            disabled={!message.content}
+            disabled={!content}
             className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:hidden"
           >
             {copied ? <Check className="size-2.5" /> : <Copy className="size-2.5" />}
@@ -164,8 +170,8 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             <Square className="mt-0.5 size-3 shrink-0" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{errorText}</span>
           </div>
-        ) : message.content ? (
-          <Markdown content={message.content} />
+        ) : content ? (
+          <Markdown content={content} />
         ) : streaming ? (
           <TypingDots />
         ) : null}
@@ -191,7 +197,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                     type="button"
                     onClick={() => {
                       setProposalState("applied");
-                      void send(`${LEARN_APPROVAL}\n\n${message.content}`);
+                      void send(`${LEARN_APPROVAL}\n\n${content}`);
                     }}
                     disabled={busy}
                     className="flex h-6 items-center gap-1 rounded-md bg-primary px-2 text-[10px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
@@ -212,7 +218,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </div>
         ) : null}
 
-        {!streaming && message.content && message.toolCalls.length > 0 ? (
+        {!streaming && content && message.toolCalls.length > 0 ? (
           <div className="mt-2.5 flex items-center gap-3 text-[9.5px] text-muted-foreground/45">
             <span className="flex items-center gap-1">
               <span className="size-1 rounded-full bg-success/60" />
