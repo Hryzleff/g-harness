@@ -133,9 +133,10 @@ mod tests {
                 .expect("tool")
                 .enabled
         );
-        assert!(policy(&db).expect("policy").enabled(SEARCH_SESSIONS));
+        let builtin_policy = policy(&db).expect("policy");
+        assert!(builtin_policy.enabled(SEARCH_SESSIONS));
         assert_eq!(
-            policy(&db).expect("policy").ids(),
+            builtin_policy.ids(),
             vec![
                 GREP_PROJECT.to_string(),
                 LIST_FILES.to_string(),

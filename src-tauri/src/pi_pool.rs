@@ -5,8 +5,8 @@ use std::hash::{Hash, Hasher};
 /// each other (`"ab" + "c"` must not hash like `"a" + "bc"`).
 const SEP: char = '\u{1f}';
 
-/// Fingerprint of everything fixed at spawn time. Two sessions with the same
-/// revision are guaranteed to have identical system prompt inputs.
+/// Fingerprint of everything fixed at spawn time. Different spawn-time inputs
+/// produce different revisions (barring 64-bit hash collisions).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ConfigRevision(pub u64);
 
@@ -40,7 +40,6 @@ fn feed_list(hasher: &mut DefaultHasher, values: &[String]) {
 
 pub fn config_revision(inputs: &RevisionInputs<'_>) -> ConfigRevision {
     let mut hasher = DefaultHasher::new();
-    SEP.hash(&mut hasher);
     feed(&mut hasher, inputs.model_id);
     feed(&mut hasher, inputs.thinking_level);
     feed(&mut hasher, inputs.execution_mode);
@@ -66,17 +65,7 @@ mod tests {
     use super::*;
 
     fn base_clone<'a>(base: &RevisionInputs<'a>) -> RevisionInputs<'a> {
-        RevisionInputs {
-            model_id: base.model_id,
-            thinking_level: base.thinking_level,
-            execution_mode: base.execution_mode,
-            goal: base.goal,
-            builtin_ids: base.builtin_ids,
-            project_folders: base.project_folders,
-            mcp_json: base.mcp_json,
-            rules_text: base.rules_text,
-            skills_fingerprint: base.skills_fingerprint,
-        }
+        *base
     }
 
     #[test]
@@ -153,5 +142,35 @@ mod tests {
             ..base
         };
         assert_ne!(config_revision(&base), config_revision(&reordered));
+    }
+
+    #[test]
+    fn revision_distinguishes_builtin_list_contents_and_order() {
+        let folders = vec!["C:/work".to_string()];
+        let first = vec!["analyze_file".to_string(), "list_files".to_string()];
+        let different = vec!["analyze_file".to_string(), "grep_project".to_string()];
+        let reordered = vec!["list_files".to_string(), "analyze_file".to_string()];
+        let base = RevisionInputs {
+            model_id: "m",
+            thinking_level: "off",
+            execution_mode: "smart",
+            goal: None,
+            builtin_ids: &first,
+            project_folders: &folders,
+            mcp_json: "",
+            rules_text: "",
+            skills_fingerprint: "",
+        };
+        let original = config_revision(&base);
+        let changed_contents = RevisionInputs {
+            builtin_ids: &different,
+            ..base
+        };
+        assert_ne!(original, config_revision(&changed_contents));
+        let changed_order = RevisionInputs {
+            builtin_ids: &reordered,
+            ..base
+        };
+        assert_ne!(original, config_revision(&changed_order));
     }
 }
