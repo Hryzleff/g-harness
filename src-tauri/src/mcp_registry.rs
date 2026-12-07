@@ -322,7 +322,23 @@ pub fn build_pi_mcp_config(
     }))
 }
 
+/// The PATH a child spawned by this app would see: the login-shell snapshot
+/// (which already merges the inherited PATH) when the probe produced one, the
+/// process PATH otherwise. Health checks look up stdio commands with the same
+/// PATH `pi` gets, so a server pi can start is never reported missing.
+pub fn spawn_path() -> String {
+    crate::shell_env::spawn_env()
+        .remove("PATH")
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+}
+
+/// Looks `binary` up in the PATH this process passes to its children.
 pub fn find_in_path(binary: &str) -> Option<std::path::PathBuf> {
+    find_in_path_var(binary, &spawn_path())
+}
+
+/// Looks `binary` up in an explicit PATH value, honouring `PATHEXT` on Windows.
+pub fn find_in_path_var(binary: &str, path: &str) -> Option<std::path::PathBuf> {
     if binary.is_empty() {
         return None;
     }
@@ -339,8 +355,7 @@ pub fn find_in_path(binary: &str) -> Option<std::path::PathBuf> {
     } else {
         vec![String::new()]
     };
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path) {
         for ext in &exts {
             let file = if ext.is_empty() {
                 dir.join(binary)

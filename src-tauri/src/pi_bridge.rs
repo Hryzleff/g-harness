@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -23,8 +23,10 @@ use crate::pi_pool::{
     session_dir, Bootstrap, ConfigRevision, DriftVerdict, EntryLink, OwnerId, PiPool, PiRuntime,
     RestartReason, Reuse, RevisionInputs, SpareKey,
 };
+use crate::proxy_env;
 use crate::runtime_guard;
 use crate::security;
+use crate::shell_env;
 use crate::slash;
 use crate::AppState;
 
@@ -325,12 +327,105 @@ pub struct SideQuestionContext {
     pub builtin: BuiltinPolicy,
 }
 
-fn binary_path() -> Option<std::path::PathBuf> {
+/// Raw `PI_BIN` value; an empty or whitespace-only value counts as unset.
+fn pi_bin() -> Option<String> {
     std::env::var("PI_BIN")
         .ok()
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.exists())
-        .or_else(|| mcp_registry::find_in_path("pi"))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Where `pi` comes from, in priority order: `PI_BIN`, the login-shell PATH, the
+/// PATH this process inherited. An explicit `PI_BIN` is authoritative — a bad
+/// value is reported as such, never papered over by a PATH hit that the user did
+/// not ask for. Cached: the answer cannot change while the app runs.
+fn binary_path() -> Option<std::path::PathBuf> {
+    static RESOLVED: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    RESOLVED.get_or_init(resolve_binary).clone()
+}
+
+fn resolve_binary() -> Option<std::path::PathBuf> {
+    if let Some(raw) = pi_bin() {
+        // `is_file`, not `exists`: a directory or a dangling symlink would only
+        // fail later, at spawn, with a much less readable error.
+        let path = PathBuf::from(&raw);
+        return path.is_file().then_some(path);
+    }
+    if let Some(found) = mcp_registry::find_in_path_var("pi", &spawn_path()) {
+        return Some(found);
+    }
+    mcp_registry::find_in_path_var("pi", &std::env::var("PATH").unwrap_or_default())
+}
+
+/// The PATH pi children run with: the login-shell snapshot first (it carries the
+/// probe's ordering), then whatever the app inherited that the snapshot did not
+/// already list, de-duplicated. Entries are never split on anything but the
+/// platform separator, so directories with spaces and unicode survive.
+fn spawn_path() -> String {
+    let shell_path = shell_env::spawn_env()
+        .remove("PATH")
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    shell_env::merge_path(&shell_path, Some(&inherited))
+}
+
+/// The environment overlay every pi process gets: proxy settings plus a single
+/// merged `PATH`. It is an overlay, never `env_clear()`, so pi still inherits
+/// the rest of the app's environment (`HOME`, `TMPDIR`, the user's variables).
+fn spawn_overlay() -> (Vec<(String, String)>, String) {
+    let mut vars = proxy_env::child_env();
+    // `child_env()` carries the shell env's PATH; the merged PATH below is the
+    // one that must win, so dropping the duplicate keeps exactly one entry.
+    vars.retain(|(key, _)| key != "PATH");
+    (vars, spawn_path())
+}
+
+/// Applies the overlay to a tokio child. Every pi this module spawns — pooled
+/// turns, warm spares, `/btw` — must start from the same environment.
+fn apply_spawn_env(command: &mut Command) {
+    let (vars, path) = spawn_overlay();
+    command.envs(vars).env("PATH", path);
+}
+
+/// [`apply_spawn_env`] for the blocking `--version` probe.
+fn apply_spawn_env_std(command: &mut std::process::Command) {
+    let (vars, path) = spawn_overlay();
+    command.envs(vars).env("PATH", path);
+}
+
+/// Why pi cannot be used, phrased so the three cases are told apart: a wrong
+/// `PI_BIN`, no binary on either PATH, or a binary that exists but does not
+/// start (its stderr is the actionable part).
+pub fn missing_pi_detail(pi_bin: Option<&str>, resolved: Option<&Path>) -> String {
+    if let Some(raw) = pi_bin.map(str::trim).filter(|raw| !raw.is_empty()) {
+        if !Path::new(raw).is_file() {
+            return format!("PI_BIN указывает на несуществующий файл: {raw}");
+        }
+    }
+    match resolved {
+        // The caller only gets here after the probe failed; running it once more
+        // is what turns an opaque "not starting" into pi's own message.
+        Some(path) => format!("pi найден, но не запускается: {}", pi_failure(path)),
+        None => "pi не найден ни в PATH login-shell, ни в системном PATH".to_string(),
+    }
+}
+
+/// The "not starting" reason: pi's stderr tail, or the spawn error itself.
+fn pi_failure(binary: &Path) -> String {
+    match pi_probe(binary) {
+        Ok(_) => "the version probe failed".to_string(),
+        Err(stderr) => stderr,
+    }
+}
+
+/// Whether `binary` is an npm shim that CreateProcess cannot start directly.
+#[cfg(windows)]
+fn is_shim(binary: &Path) -> bool {
+    binary
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
+        .unwrap_or(false)
 }
 
 /// Windows npm shims (`pi.cmd`/`pi.bat`) cannot be spawned directly by CreateProcess.
@@ -339,12 +434,7 @@ fn pi_command(binary: &Path) -> Command {
     let mut command = {
         #[cfg(windows)]
         {
-            let is_shim = binary
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
-                .unwrap_or(false);
-            if is_shim {
+            if is_shim(binary) {
                 let mut command = Command::new("cmd");
                 command.arg("/C").arg(binary);
                 command
@@ -365,29 +455,50 @@ fn pi_command(binary: &Path) -> Command {
 }
 
 fn pi_version(binary: &Path) -> Option<String> {
+    pi_probe(binary).ok()
+}
+
+/// Runs `pi --version` with the same environment its RPC children get, so the
+/// probe fails for the same reasons a turn would. `Ok` carries the version;
+/// `Err` carries the stderr tail (or the spawn error) that explains the failure.
+fn pi_probe(binary: &Path) -> Result<String, String> {
     let mut command = std::process::Command::new(binary);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
 
-        let is_shim = binary
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
-            .unwrap_or(false);
-        if is_shim {
+        if is_shim(binary) {
             command = std::process::Command::new("cmd");
             command.arg("/C").arg(binary);
         }
         command.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
     }
-    command
+    apply_spawn_env_std(&mut command);
+
+    let output = command
         .arg("--version")
         .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|version| !version.is_empty())
+        .map_err(|error| error.to_string())?;
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        return Err(if stderr.is_empty() {
+            match output.status.code() {
+                Some(code) => format!("exit code {code}"),
+                None => "the process was terminated".to_string(),
+            }
+        } else {
+            stderr
+        });
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if version.is_empty() {
+        return Err(if stderr.is_empty() {
+            "no version output".to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(version)
 }
 
 fn validate_connection(connection: &ModelConnection, model_id: &str) -> Result<(), AppError> {
@@ -433,9 +544,10 @@ pub fn validate_ready(db: &Db, connection_id: &str, model_id: &str) -> Result<()
         .model_connection_with_key(connection_id)
         .map_err(|_| AppError::Other("Model connection not found".into()))?;
     if binary_path().is_none() {
-        return Err(AppError::Other(
-            "pi not found. Set PI_BIN or install pi-coding-agent into PATH.".into(),
-        ));
+        return Err(AppError::Other(missing_pi_detail(
+            pi_bin().as_deref(),
+            None,
+        )));
     }
     validate_connection(&connection, model_id)
 }
@@ -448,10 +560,20 @@ pub fn detect_status_for(db: &Db, connection_id: &str) -> PiStatus {
             binary_path: None,
             version: None,
             mode: "blocked".into(),
-            detail: "pi not found. Set PI_BIN or install pi-coding-agent into PATH.".into(),
+            detail: missing_pi_detail(pi_bin().as_deref(), None),
         };
     };
-    let version = pi_version(&path);
+    let Some(version) = pi_version(&path) else {
+        // Binary found but unusable: a blocked mode with the probe's own stderr
+        // beats an optimistic "installed" that fails on the first turn.
+        return PiStatus {
+            installed: true,
+            binary_path: Some(path.display().to_string()),
+            version: None,
+            mode: "blocked".into(),
+            detail: missing_pi_detail(None, Some(&path)),
+        };
+    };
     let model_id = db
         .model_connection(connection_id)
         .ok()
@@ -466,14 +588,14 @@ pub fn detect_status_for(db: &Db, connection_id: &str) -> PiStatus {
         Ok(()) => PiStatus {
             installed: true,
             binary_path: Some(path.display().to_string()),
-            version,
+            version: Some(version),
             mode: "rpc".into(),
             detail: "pi is ready: RPC mode, MCP tools, and JSONL streaming".into(),
         },
         Err(error) => PiStatus {
             installed: true,
             binary_path: Some(path.display().to_string()),
-            version,
+            version: Some(version),
             mode: "blocked".into(),
             detail: error.to_string(),
         },
@@ -1329,8 +1451,13 @@ async fn spawn_pi(
     let bridge = state.bridge.clone();
     pi_pool::ensure_reaper(&pool);
 
-    let binary = binary_path().ok_or_else(|| AppError::Other("pi binary not found".into()))?;
+    let binary = binary_path()
+        .ok_or_else(|| AppError::Other(missing_pi_detail(pi_bin().as_deref(), None)))?;
     let mut command = pi_command(&binary);
+    // Same environment as `/btw` and the version probe: login-shell PATH (so
+    // `node`/`npx`/`uvx` resolve for pi and the stdio MCP servers it starts)
+    // plus the proxy overlay with the loopback bypass.
+    apply_spawn_env(&mut command);
     let permission_extension = plan.prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
 
     // The pooled contract owns the session flags (`--session-id`/`--session-dir`
@@ -2661,8 +2788,11 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         serde_json::to_string_pretty(&mcp)?,
     )?;
 
-    let binary = binary_path().ok_or_else(|| AppError::Other("pi binary not found".into()))?;
+    let binary = binary_path()
+        .ok_or_else(|| AppError::Other(missing_pi_detail(pi_bin().as_deref(), None)))?;
     let mut command = pi_command(&binary);
+    // `/btw` is a real turn from pi's point of view: same PATH, same proxy.
+    apply_spawn_env(&mut command);
     command
         .arg("--mode")
         .arg("rpc")
@@ -3632,6 +3762,22 @@ mod tests {
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
+    }
+
+    #[test]
+    fn status_names_the_reason_when_pi_is_missing() {
+        let detail = crate::pi_bridge::missing_pi_detail(Some("C:/nope/pi.exe"), None);
+        assert!(detail.contains("PI_BIN"));
+        let detail = crate::pi_bridge::missing_pi_detail(None, None);
+        assert!(detail.contains("PATH"));
+    }
+
+    #[test]
+    fn status_says_when_a_found_binary_does_not_start() {
+        // Nothing exists at this path, so the probe fails at spawn: the detail
+        // must still be the "found but does not start" wording, not "not found".
+        let detail = crate::pi_bridge::missing_pi_detail(None, Some(Path::new("C:/nope/pi.exe")));
+        assert!(detail.contains("не запускается"), "got: {detail}");
     }
 
     #[test]
