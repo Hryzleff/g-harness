@@ -1243,9 +1243,23 @@ pub fn check_openable(path: &Path, project_folders: &[PathBuf]) -> Result<(), Ap
 
 /// Same check as [`check_openable`], but returns the canonical path the caller
 /// is allowed to launch. Kept private so the guard has a single implementation.
+/// A Markdown reference such as `src/lib/store.ts:12` names a path relative to
+/// the project root. Resolving it against the process working directory would
+/// fail in a packaged build, so every registered folder gets a turn.
+fn resolve_requested_path(path: &Path, project_folders: &[PathBuf]) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return std::fs::canonicalize(path).ok().filter(|p| p.is_file());
+    }
+    project_folders.iter().find_map(|folder| {
+        std::fs::canonicalize(folder.join(path))
+            .ok()
+            .filter(|candidate| candidate.is_file())
+    })
+}
+
 fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf, AppError> {
-    let resolved = std::fs::canonicalize(path)
-        .map_err(|_| AppError::Other(format!("файл не найден: {}", path.display())))?;
+    let resolved = resolve_requested_path(path, project_folders)
+        .ok_or_else(|| AppError::Other(format!("файл не найден: {}", path.display())))?;
     if !resolved.is_file() {
         return Err(AppError::Other(format!(
             "файл не найден: {}",
@@ -1990,6 +2004,13 @@ mod tests {
         std::fs::write(&note, "# note").expect("note");
         let folders = std::slice::from_ref(&project);
         assert!(check_openable(&note, folders).is_ok());
+
+        // Markdown references name paths relative to the project root, and the
+        // process working directory is not that root in a packaged build.
+        assert!(check_openable(Path::new("note.md"), folders).is_ok());
+        assert!(check_openable(Path::new("./note.md"), folders).is_ok());
+        let error = check_openable(Path::new("missing.md"), folders).expect_err("absent");
+        assert!(error.to_string().contains("не найден"), "{error}");
 
         // A nested document is still inside the project folder.
         let nested = project.join("docs").join("deep.md");
