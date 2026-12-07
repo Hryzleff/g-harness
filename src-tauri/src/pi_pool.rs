@@ -1,6 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::error::AppError;
 
@@ -101,6 +103,139 @@ pub fn bootstrap_plan(
             session_id: session_id.to_string(),
             session_dir: session_dir(runtime_dir, session_id),
         }),
+    }
+}
+
+/// Default idle window after which a pooled pi process is evicted.
+pub const DEFAULT_IDLE_SECS: u64 = 900;
+
+/// Idle window for the pool: [`DEFAULT_IDLE_SECS`] unless `PI_POOL_IDLE_SECS`
+/// parses as a `u64`. An unparsable override is ignored, never fatal.
+pub fn idle_timeout() -> Duration {
+    let secs = std::env::var("PI_POOL_IDLE_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_IDLE_SECS);
+    Duration::from_secs(secs)
+}
+
+/// Why a process is started with no previous process to reuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartReason {
+    /// Nothing was tracked for this chat.
+    Cold,
+    /// A previous process was evicted for idleness.
+    Evicted,
+}
+
+/// Why a tracked process has to be replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartReason {
+    /// Spawn-time configuration differs from the tracked revision.
+    RevisionChanged,
+    /// The tracked process is no longer running.
+    ProcessExited,
+}
+
+/// What to do with the process slot of one chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reuse {
+    Reuse,
+    Start(StartReason),
+    Restart(RestartReason),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PoolEntry {
+    revision: ConfigRevision,
+    last_used: Instant,
+}
+
+/// Which processes the pool believes it owns, and when each was last used.
+#[derive(Default)]
+pub struct PoolState {
+    entries: HashMap<String, PoolEntry>,
+}
+
+impl PoolState {
+    /// Decide the fate of the process slot for `session_id`. The pool holds no
+    /// live handles, so liveness and the current configuration are passed in by
+    /// the caller that owns the process table.
+    pub fn decide(&self, session_id: &str, revision: ConfigRevision, alive: bool) -> Reuse {
+        match self.entries.get(session_id) {
+            Some(_) if !alive => Reuse::Restart(RestartReason::ProcessExited),
+            Some(entry) if entry.revision != revision => {
+                Reuse::Restart(RestartReason::RevisionChanged)
+            }
+            Some(_) => Reuse::Reuse,
+            None => Reuse::Start(StartReason::Cold),
+        }
+    }
+
+    /// Record that a process for `session_id` serves `revision` as of `now`.
+    pub fn touch(&mut self, session_id: &str, revision: ConfigRevision, now: Instant) {
+        self.entries.insert(
+            session_id.to_string(),
+            PoolEntry {
+                revision,
+                last_used: now,
+            },
+        );
+    }
+
+    /// Drop any bookkeeping for `session_id` (evicted, exited, or closed).
+    pub fn forget(&mut self, session_id: &str) {
+        self.entries.remove(session_id);
+    }
+
+    /// Sessions idle for at least `idle` and not reported busy, sorted so the
+    /// caller evicts in a deterministic order.
+    pub fn expired(&self, now: Instant, idle: Duration, busy: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut victims: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(id, entry)| {
+                now.duration_since(entry.last_used) >= idle && !busy(id.as_str())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        victims.sort();
+        victims
+    }
+}
+
+/// Whether persisted history still belongs to the session file pi would attach
+/// to. Consistency is judged on `sessionFile` + `pi_leaf_id` only — message text
+/// comparison is never allowed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriftVerdict {
+    Consistent,
+    Drifted(String),
+}
+
+pub fn drift_verdict(
+    expected_session_file: &Path,
+    actual_session_file: Option<&str>,
+    stored_leaf: Option<&str>,
+    seen_entry_ids: &[String],
+) -> DriftVerdict {
+    let expected = expected_session_file.to_string_lossy();
+    if actual_session_file != Some(expected.as_ref()) {
+        return DriftVerdict::Drifted(format!(
+            "pi session file mismatch: expected {}, got {:?}",
+            expected_session_file.display(),
+            actual_session_file
+        ));
+    }
+    match stored_leaf {
+        // Nothing recorded yet: the next response pins the leaf.
+        None => DriftVerdict::Consistent,
+        // The leaf advanced, but the stored leaf is still an ancestor, so the
+        // stored branch is intact and history replays correctly.
+        Some(leaf) if seen_entry_ids.iter().any(|id| id == leaf) => DriftVerdict::Consistent,
+        Some(leaf) => DriftVerdict::Drifted(format!(
+            "pi session leaf {leaf} is not an ancestor of the current session"
+        )),
     }
 }
 
@@ -255,5 +390,64 @@ mod tests {
         let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some("C:/gone/session.jsonl"), 1)
             .expect_err("missing");
         assert!(err.to_string().contains("создайте новый чат"));
+    }
+
+    #[test]
+    fn reuses_live_process_with_same_revision() {
+        let mut state = PoolState::default();
+        state.touch("s1", ConfigRevision(7), Instant::now());
+        assert_eq!(state.decide("s1", ConfigRevision(7), true), Reuse::Reuse);
+    }
+
+    #[test]
+    fn restarts_when_revision_changes_or_process_died() {
+        let mut state = PoolState::default();
+        state.touch("s1", ConfigRevision(7), Instant::now());
+        assert_eq!(
+            state.decide("s1", ConfigRevision(8), true),
+            Reuse::Restart(RestartReason::RevisionChanged)
+        );
+        assert_eq!(
+            state.decide("s1", ConfigRevision(7), false),
+            Reuse::Restart(RestartReason::ProcessExited)
+        );
+        assert_eq!(state.decide("s2", ConfigRevision(7), true), Reuse::Start(StartReason::Cold));
+    }
+
+    #[test]
+    fn idle_expiry_skips_busy_sessions() {
+        let mut state = PoolState::default();
+        let now = Instant::now();
+        state.touch("idle", ConfigRevision(1), now - Duration::from_secs(1000));
+        state.touch("busy", ConfigRevision(1), now - Duration::from_secs(1000));
+        let victims = state.expired(now, Duration::from_secs(900), &|id| id == "busy");
+        assert_eq!(victims, vec!["idle".to_string()]);
+    }
+
+    #[test]
+    fn drift_accepts_leaf_that_advanced_but_keeps_ancestor() {
+        let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
+        let seen = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(
+            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), Some("a"), &seen),
+            DriftVerdict::Consistent
+        );
+        assert!(matches!(
+            drift_verdict(expected, Some("C:/other.jsonl"), Some("a"), &seen),
+            DriftVerdict::Drifted(_)
+        ));
+        assert!(matches!(
+            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), Some("zzz"), &seen),
+            DriftVerdict::Drifted(_)
+        ));
+    }
+
+    #[test]
+    fn drift_is_consistent_before_the_first_leaf_is_recorded() {
+        let expected = Path::new("C:/rt/pi/s1/sessions/x.jsonl");
+        assert_eq!(
+            drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), None, &[]),
+            DriftVerdict::Consistent
+        );
     }
 }
