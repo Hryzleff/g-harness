@@ -56,6 +56,7 @@ pub fn run() {
             commands::list_sessions,
             commands::get_messages,
             commands::get_session_context_stats,
+            commands::get_context_preview,
             commands::compact_session_context,
             commands::create_session,
             commands::toggle_pin,

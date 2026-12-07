@@ -124,6 +124,15 @@ pub fn get_session_context_stats(
     build_context_stats(&state.db, &session_id)
 }
 
+/// Prompt weight before a session exists, so the composer always has context data.
+#[tauri::command]
+pub fn get_context_preview(
+    state: State<'_, AppState>,
+    input: ContextPreviewInput,
+) -> Result<ContextStats, AppError> {
+    build_context_preview(&state.db, &input)
+}
+
 /// Manual `/compact`: forwards pi's native command to the active run.
 #[tauri::command]
 pub async fn compact_session_context(
@@ -1142,11 +1151,128 @@ fn build_context_stats(db: &crate::db::Db, session_id: &str) -> Result<ContextSt
     usage.system_prompt_tokens = system_tokens;
     usage.skills_tokens = skills_tokens;
     usage.tools_tokens = tools_tokens;
-
     let reserve = usage.compaction_reserve_tokens;
-    let denominator = context_window.unwrap_or_else(|| (used_tokens + reserve).max(1));
-    let share = |tokens: u64| Some((tokens as f64 / denominator as f64) * 100.0);
 
+    Ok(assemble_context_stats(
+        session_id,
+        usage,
+        context_window,
+        reserve,
+        used_tokens,
+        messages_tokens,
+        system_tokens,
+        skills_tokens,
+        tools_tokens,
+        estimated,
+        collect_context_items(db, session_id)?,
+    ))
+}
+
+fn build_context_preview(
+    db: &crate::db::Db,
+    input: &ContextPreviewInput,
+) -> Result<ContextStats, AppError> {
+    // The system prompt exists before a connection is configured, so the
+    // preview must still return the prompt weight in that state.
+    let connection = if input.connection_id.trim().is_empty() {
+        None
+    } else {
+        let connection = db.model_connection(&input.connection_id)?;
+        if !input.model_id.trim().is_empty()
+            && !connection
+                .models
+                .iter()
+                .any(|model| model == &input.model_id)
+        {
+            return Err(AppError::Other(
+                "Preview model is not part of its connection".into(),
+            ));
+        }
+        Some(connection)
+    };
+    let project = match input.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let (addendum, project_mcp_ids) = match &project {
+        Some(project) => {
+            let snapshot = customizations::build(db, &project.id)?;
+            (snapshot.system_prompt, project.mcp_ids.clone())
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let mut mcp_ids = input.mcp_ids.clone();
+    if mcp_ids.is_empty() {
+        mcp_ids = project_mcp_ids;
+    }
+    let servers = mcp_registry::active_servers(db, &mcp_ids)?;
+    let builtin_policy = builtin::policy(db)?;
+    let system_text = pi_bridge::build_system_text(
+        &servers,
+        &addendum,
+        None,
+        &builtin_policy,
+        &input.execution_mode,
+    );
+    let (system_tokens, skills_tokens, tools_tokens) =
+        pi_bridge::estimate_prompt_components(&system_text, &addendum);
+    let reserve = crate::models::default_reserve_tokens();
+    let used_tokens = system_tokens + skills_tokens + tools_tokens;
+    let context_window = connection.as_ref().and_then(|item| item.context_window);
+    let usage = SessionUsage {
+        context_window,
+        compaction_reserve_tokens: reserve,
+        system_prompt_tokens: system_tokens,
+        skills_tokens,
+        tools_tokens,
+        updated_at: crate::db::now_iso(),
+        ..SessionUsage::default()
+    };
+
+    Ok(assemble_context_stats(
+        "preview",
+        usage,
+        context_window,
+        reserve,
+        used_tokens,
+        0,
+        system_tokens,
+        skills_tokens,
+        tools_tokens,
+        true,
+        Vec::new(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_context_stats(
+    session_id: &str,
+    mut usage: SessionUsage,
+    context_window: Option<u64>,
+    reserve: u64,
+    used_tokens: u64,
+    messages_tokens: u64,
+    system_tokens: u64,
+    skills_tokens: u64,
+    tools_tokens: u64,
+    estimated: bool,
+    top_items: Vec<ContextItem>,
+) -> ContextStats {
+    usage.context_window = context_window;
+    usage.compaction_reserve_tokens = reserve;
+    usage.system_prompt_tokens = system_tokens;
+    usage.skills_tokens = skills_tokens;
+    usage.tools_tokens = tools_tokens;
+
+    // Without a window only the used prompt can be compared; the reserve is
+    // reported in tokens but has no honest percentage in that state.
+    let denominator = context_window.unwrap_or_else(|| used_tokens.max(1));
+    let share = |tokens: u64| Some((tokens as f64 / denominator as f64) * 100.0);
+    let reserve_share = if context_window.is_some() {
+        share(reserve)
+    } else {
+        None
+    };
     let mut segments = vec![
         ContextSegment {
             key: "messages".into(),
@@ -1171,7 +1297,7 @@ fn build_context_stats(db: &crate::db::Db, session_id: &str) -> Result<ContextSt
         ContextSegment {
             key: "compaction".into(),
             tokens: reserve,
-            percent: share(reserve),
+            percent: reserve_share,
         },
     ];
     if let Some(window) = context_window {
@@ -1183,7 +1309,7 @@ fn build_context_stats(db: &crate::db::Db, session_id: &str) -> Result<ContextSt
         });
     }
 
-    Ok(ContextStats {
+    ContextStats {
         session_id: session_id.to_string(),
         context_window,
         used_tokens,
@@ -1191,9 +1317,9 @@ fn build_context_stats(db: &crate::db::Db, session_id: &str) -> Result<ContextSt
         compaction_reserve_tokens: reserve,
         estimated,
         segments,
-        top_items: collect_context_items(db, session_id)?,
+        top_items,
         usage,
-    })
+    }
 }
 
 fn derive_title(text: &str) -> String {
@@ -1250,5 +1376,61 @@ mod tests {
         assert!(stats.used_tokens > 0);
         assert!(stats.segments.iter().any(|segment| segment.key == "free"));
         assert_eq!(stats.top_items.len(), 1);
+    }
+
+    #[test]
+    fn context_preview_works_before_a_session_exists() {
+        let db = Db::open_in_memory().expect("db");
+        let connection = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Local".into(),
+                provider: "ollama".into(),
+                protocol: "openai-completions".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_key: None,
+                models: vec!["test-model".into()],
+                default_model_id: Some("test-model".into()),
+                context_window: Some(1_000_000),
+            })
+            .expect("connection");
+
+        let stats = build_context_preview(
+            &db,
+            &ContextPreviewInput {
+                connection_id: connection.id,
+                model_id: "test-model".into(),
+                project_id: None,
+                mcp_ids: Vec::new(),
+                execution_mode: "smart".into(),
+            },
+        )
+        .expect("preview");
+        assert_eq!(stats.session_id, "preview");
+        assert!(stats.estimated);
+        assert!(stats.used_tokens > 0);
+        assert_eq!(stats.context_window, Some(1_000_000));
+        assert!(stats.top_items.is_empty());
+        assert!(stats.segments.iter().any(|segment| segment.key == "free"));
+    }
+
+    #[test]
+    fn context_preview_shows_base_prompt_without_a_model() {
+        let db = Db::open_in_memory().expect("db");
+        let stats = build_context_preview(
+            &db,
+            &ContextPreviewInput {
+                connection_id: String::new(),
+                model_id: String::new(),
+                project_id: None,
+                mcp_ids: Vec::new(),
+                execution_mode: "smart".into(),
+            },
+        )
+        .expect("preview");
+        assert!(stats.estimated);
+        assert!(stats.used_tokens > 0);
+        assert_eq!(stats.context_window, None);
+        assert!(!stats.segments.iter().any(|segment| segment.key == "free"));
     }
 }

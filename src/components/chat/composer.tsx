@@ -46,6 +46,7 @@ export function Composer() {
   const sessionMcp = useApp((state) => state.sessionMcp);
   const sessions = useApp((state) => state.sessions);
   const activeSessionId = useApp((state) => state.activeSessionId);
+  const activeProjectId = useApp((state) => state.activeProjectId);
   const modelConnections = useApp((state) => state.modelConnections);
   const activeConnectionId = useApp((state) => state.activeConnectionId);
   const activeModelId = useApp((state) => state.activeModelId);
@@ -67,6 +68,9 @@ export function Composer() {
   const contextStats = useApp((state) =>
     state.activeSessionId ? (state.contextStats[state.activeSessionId] ?? null) : null,
   );
+  const draftContextStats = useApp((state) => state.draftContextStats);
+  const draftContextLoading = useApp((state) => state.draftContextLoading);
+  const refreshContextPreview = useApp((state) => state.refreshContextPreview);
   const compactContext = useApp((state) => state.compactContext);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -143,6 +147,19 @@ export function Composer() {
     element.style.height = "0px";
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
   }, [draft]);
+
+  // The composer shows prompt weight before the first session exists.
+  useEffect(() => {
+    if (!activeSessionId) void refreshContextPreview();
+  }, [
+    activeSessionId,
+    activeConnectionId,
+    activeModelId,
+    activeProjectId,
+    executionMode,
+    sessionMcp,
+    refreshContextPreview,
+  ]);
 
   const submit = () => {
     if (!draft.trim() || busy) return;
@@ -581,14 +598,12 @@ export function Composer() {
             </div>
 
             <div className="flex shrink-0 items-center gap-0.5">
-              {activeSessionId ? (
-                <ContextUsage
-                  stats={contextStats}
-                  loading={loadingMessages}
-                  streaming={streamingHere}
-                  onCompact={compactContext}
-                />
-              ) : null}
+              <ContextUsage
+                stats={activeSessionId ? contextStats : draftContextStats}
+                loading={activeSessionId ? loadingMessages : draftContextLoading}
+                streaming={streamingHere}
+                onCompact={compactContext}
+              />
               <Tooltip content="Прикрепить файл · csv, xlsx, sql, json, txt, md">
                 <Button
                   variant="ghost"

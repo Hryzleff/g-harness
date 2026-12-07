@@ -444,6 +444,19 @@ pub struct ContextItem {
     pub path: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPreviewInput {
+    pub connection_id: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub mcp_ids: Vec<String>,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextStats {

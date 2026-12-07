@@ -6,6 +6,7 @@ import type {
   AuditEvent,
   Bootstrap,
   ChatMessage,
+  ContextPreviewInput,
   ContextStats,
   CreateProjectInput,
   CreateSessionInput,
@@ -82,6 +83,10 @@ export async function cancelGeneration(sessionId: string): Promise<void> {
 
 export async function getSessionContextStats(sessionId: string): Promise<ContextStats> {
   return call<ContextStats>("get_session_context_stats", { sessionId });
+}
+
+export async function getContextPreview(input: ContextPreviewInput): Promise<ContextStats> {
+  return call<ContextStats>("get_context_preview", { input });
 }
 
 export async function compactSessionContext(sessionId: string): Promise<void> {

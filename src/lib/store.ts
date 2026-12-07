@@ -81,6 +81,8 @@ type AppStore = {
   sideQuestions: Record<string, SideQuestion[]>;
   pendingSideQuestion: { sessionId: string; question: string } | null;
   contextStats: Record<string, ContextStats>;
+  draftContextStats: ContextStats | null;
+  draftContextLoading: boolean;
 
   activeSessionId: string | null;
   activeProjectId: string | null;
@@ -174,6 +176,7 @@ type AppStore = {
 
   refreshPi: () => Promise<void>;
   refreshContextStats: (sessionId: string) => Promise<void>;
+  refreshContextPreview: () => Promise<void>;
   compactContext: () => Promise<void>;
   insertTemplate: (template: PromptTemplate) => void;
 };
@@ -247,6 +250,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   sideQuestions: {},
   pendingSideQuestion: null,
   contextStats: {},
+  draftContextStats: null,
+  draftContextLoading: false,
 
   activeSessionId: null,
   activeProjectId: null,
@@ -628,6 +633,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           ...projectSkills,
         ],
       });
+      if (!get().activeSessionId) void get().refreshContextPreview();
     } catch (error) {
       toast.error("Не удалось рассчитать контекст проекта", {
         description: error instanceof Error ? error.message : String(error),
@@ -717,6 +723,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         defaultConnectionId: defaultForSaved ? saved.id : get().defaultConnectionId,
         defaultModelId: defaultForSaved ? defaultModel : get().defaultModelId,
       });
+      if (!get().activeSessionId) void get().refreshContextPreview();
       toast.success(exists ? "Подключение обновлено" : "Подключение добавлено");
     } catch (error) {
       toast.error("Не удалось сохранить подключение", {
@@ -1009,7 +1016,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     const next = has ? previous.filter((item) => item !== id) : [...previous, id];
     set({ sessionMcp: next });
     const sessionId = get().activeSessionId;
-    if (!sessionId) return;
+    if (!sessionId) {
+      void get().refreshContextPreview();
+      return;
+    }
     set({
       sessions: get().sessions.map((item) =>
         item.id === sessionId ? { ...item, mcpIds: next } : item,
@@ -1205,6 +1215,27 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
+  refreshContextPreview: async () => {
+    const connectionId = get().activeConnectionId || get().defaultConnectionId;
+    const modelId = get().activeModelId || get().defaultModelId;
+    const session = get().sessions.find((item) => item.id === get().activeSessionId);
+    const projectId = get().activeProjectId ?? session?.projectId ?? null;
+    set({ draftContextLoading: true });
+    try {
+      const stats = await api.getContextPreview({
+        connectionId,
+        modelId,
+        projectId,
+        mcpIds: get().sessionMcp,
+        executionMode: get().executionMode,
+      });
+      set({ draftContextStats: stats, draftContextLoading: false });
+    } catch {
+      // The preview is optional; a session is still usable without it.
+      set({ draftContextLoading: false });
+    }
+  },
+
   compactContext: async () => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
@@ -1232,6 +1263,8 @@ export const useApp = create<AppStore>()((set, get) => ({
           ),
         });
       });
+    } else {
+      void get().refreshContextPreview();
     }
     window.setTimeout(() => {
       document.getElementById("composer-input")?.focus();

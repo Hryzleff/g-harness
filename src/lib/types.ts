@@ -335,6 +335,14 @@ export type ContextItem = {
   path?: string | null;
 };
 
+export type ContextPreviewInput = {
+  connectionId: string;
+  modelId: string;
+  projectId?: string | null;
+  mcpIds: string[];
+  executionMode: "manual" | "smart" | "auto" | string;
+};
+
 export type ContextStats = {
   sessionId: string;
   contextWindow?: number | null;
