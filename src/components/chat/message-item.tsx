@@ -78,7 +78,9 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const [copied, setCopied] = useState(false);
   const [proposalState, setProposalState] = useState<"idle" | "applied" | "rejected">("idle");
   const send = useApp((state) => state.send);
-  const busy = useApp((state) => state.streamingSessionId !== null);
+  const busy = useApp(
+    (state) => state.activeSessionId !== null && state.isSessionBusy(state.activeSessionId),
+  );
   const streaming = message.status === "streaming";
   const hasLearnProposal =
     !streaming &&

@@ -54,7 +54,7 @@ export function Composer() {
   const executionMode = useApp((state) => state.executionMode);
   const setThinking = useApp((state) => state.setThinking);
   const setExecutionMode = useApp((state) => state.setExecutionMode);
-  const streamingSessionId = useApp((state) => state.streamingSessionId);
+  const isSessionBusy = useApp((state) => state.isSessionBusy);
   const setDraft = useApp((state) => state.setDraft);
   const addAttachments = useApp((state) => state.addAttachments);
   const removeAttachment = useApp((state) => state.removeAttachment);
@@ -113,9 +113,10 @@ export function Composer() {
       ),
     }))
     .filter((entry) => entry.models.length > 0);
-  const busy = streamingSessionId !== null;
-  const streamingHere =
-    activeSessionId !== null && streamingSessionId === activeSessionId;
+  // Only the visible chat decides whether the composer is blocked: a background
+  // session streaming on its own must not freeze this input.
+  const busy = activeSessionId !== null && isSessionBusy(activeSessionId);
+  const streamingHere = busy;
 
   const slashQuery = /^\/([^\s]*)$/.exec(draft)?.[1].toLowerCase() ?? null;
   const slashMatches = useMemo(() => {

@@ -19,8 +19,10 @@ export function ChatWorkspace() {
   const userName = useApp((state) => state.userName);
   const sideQuestions = useApp((state) => state.sideQuestions);
   const pendingSideQuestion = useApp((state) => state.pendingSideQuestion);
-  const pendingApproval = useApp((state) => state.pendingApproval);
-  const respondApproval = useApp((state) => state.respondApproval);
+  const pendingApproval = useApp((state) =>
+    state.currentApproval(state.activeSessionId ?? ""),
+  );
+  const approveTool = useApp((state) => state.approveTool);
 
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -36,6 +38,13 @@ export function ChatWorkspace() {
     pendingSideQuestion && pendingSideQuestion.sessionId === activeSessionId
       ? pendingSideQuestion
       : null;
+
+  // The answer goes back to the process that asked: the visible chat's own
+  // `(sessionId, approvalId)` pair, never a global "first pending approval".
+  const decideApproval = (approved: boolean) => {
+    if (!activeSessionId || !pendingApproval) return;
+    void approveTool(activeSessionId, pendingApproval.approvalId, approved);
+  };
 
   useEffect(() => {
     stick.current = true;
@@ -139,7 +148,7 @@ export function ChatWorkspace() {
                   <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => void respondApproval(true)}
+                      onClick={() => decideApproval(true)}
                       className="flex h-6 items-center gap-1 rounded-md bg-success/90 px-2 text-[10px] font-medium text-white hover:bg-success"
                     >
                       <Check className="size-3" />
@@ -147,7 +156,7 @@ export function ChatWorkspace() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void respondApproval(false)}
+                      onClick={() => decideApproval(false)}
                       className="flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
                       <X className="size-3" />
