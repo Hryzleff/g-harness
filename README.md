@@ -73,6 +73,13 @@ servers, rules, goal, skills, and project folders stay unchanged. Idle processes
 `PI_POOL_IDLE_SECS` (900 seconds by default), and a configuration change or chat deletion replaces
 the process on the next turn without losing history.
 
+The app also works when launched from a desktop shortcut, where it inherits none of the
+terminal's environment: the login-shell `PATH` is probed once and cached, the proxy settings are
+recomputed for each spawn, and both are applied to every `pi` process. So `pi`, `node`, `npx`,
+and `uvx` resolve and loopback traffic always bypasses the proxy. `PI_BIN` can pin a specific
+`pi` binary; if the binary is missing or does not start, the status line says which of the three
+reasons applies.
+
 Each chat has an isolated agent directory holding the generated `models.json`, the MCP config,
 prompt templates, and the session system prompt. `models.json` stores the `$PI_LLM_API_KEY`
 environment reference (pi interpolates `$NAME`); the key itself is passed only in the child

@@ -5,10 +5,57 @@ RPC mode (`--mode rpc`) and forwards its JSONL events to the frontend. A chat ke
 warm across turns instead of starting `pi` per prompt; the contract follows the
 [upstream RPC documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md).
 
-## Binary discovery and mode
+## Binary discovery
 
-1. `PI_BIN` — absolute path to the executable.
-2. Otherwise `pi` is looked up on `PATH` (`PATHEXT` is honored on Windows).
+A GUI launched from the OS shortcut does not inherit the terminal's environment, so `pi` is
+looked up in a fixed order, and the result is cached for the lifetime of the process
+(`pi_bridge::binary_path`):
+
+1. **`PI_BIN`** — absolute path to the executable. It is authoritative: when it is set, the app
+   uses that file or reports it as missing. A `PI_BIN` that does not point at a file (a typo, a
+   directory, a dangling symlink) is never papered over by a `PATH` hit the user did not ask
+   for. The check is `is_file`, not `exists`, so a directory is rejected immediately.
+   An empty or whitespace-only value counts as unset.
+2. **Merged spawn `PATH`.** macOS/Linux run `$SHELL -ilc` with a 4 s timeout and take the
+   `PATH` from the marker-delimited dump (with a hard denylist for `HOME`, `PWD`, `SHELL`,
+   and the prompt/rc hooks). That `PATH` is merged with the inherited `PATH`: inherited
+   entries stay first, probe-only entries are appended, duplicates are dropped. Windows has
+   no portable login-shell probe: the inherited `PATH` is widened with the directories that
+   exist on the host (`~/.cargo/bin`, `~/.bun/bin`, `~/.volta/bin`, `~/.pi/bin`,
+   `%APPDATA%\npm`, `%LOCALAPPDATA%\Programs\nodejs`, `%ProgramFiles%\nodejs`, …). `pi` is
+   looked up on this merged `PATH`.
+3. **Inherited `PATH`** — the raw environment the app itself was started with, used as the
+   final lookup.
+
+`PATHEXT` is honored on Windows, so an npm shim (`pi.cmd`) resolves like a native `pi.exe`.
+Entries are split only on the platform separator, so directories with spaces or unicode are
+not broken by the merge.
+
+## Spawn environment
+
+Every `pi` the app starts — pooled chat processes, warm spares, and the one-shot `/btw`
+question — receives the same overlay from `proxy_env::child_env()` plus one merged `PATH`
+(`pi_bridge::apply_spawn_env`). It is an overlay (`env`, never `env_clear`), so `pi` still
+inherits the rest of the app's environment, and `PATH` appears exactly once.
+
+- **Proxy.** `HTTPS_PROXY`, `HTTP_PROXY`, and `ALL_PROXY` are copied in both spellings
+  (lowercase is emitted alongside the uppercase name, because tools disagree on which they
+  read). A value is taken from the login-shell environment when the shell has it — a shortcut
+  launch sees none of the terminal's variables — and from the app's own environment
+  otherwise. An empty value counts as absent, so it never blanks an inherited proxy.
+- **`NO_PROXY`.** Always emitted, in both spellings, and always contains `localhost`,
+  `127.0.0.1`, and `::1` in addition to whatever was inherited. The loopback model gateway is
+  therefore never routed through the proxy — a proxied `127.0.0.1` fails in ways that look
+  like a dead model.
+- **`PATH`.** One value: the login-shell snapshot (which already merges the inherited `PATH`)
+  merged once more with the inherited `PATH`, so inherited entries stay first and any
+  shell-only or fallback directory is appended once.
+- **stdio MCP servers.** They are children of `pi` and inherit its process environment, so the
+  proxy variables, `NO_PROXY`, and `PATH` reach them without a second overlay. The MCP
+  healthcheck resolves stdio commands with `mcp_registry::find_in_path`, which uses the same
+  `PATH` a spawned `pi` sees, so a server `pi` can start is never reported missing.
+
+## Runtime mode and status
 
 The runtime mode is derived from the environment:
 
@@ -21,6 +68,19 @@ The runtime mode is derived from the environment:
 
 There is no mock streamer and no hidden fallback: every configuration error is returned to the
 UI and stops the operation before `pi` starts.
+
+When `mode` is `blocked` because of the binary, `PiStatus.detail` names the exact reason
+(`pi_bridge::missing_pi_detail`):
+
+| Situation | `detail` |
+|---|---|
+| `PI_BIN` is set but is not a file | `PI_BIN указывает на несуществующий файл: <PI_BIN>` |
+| No `pi` on the login-shell `PATH` or the inherited `PATH` | `pi не найден ни в PATH login-shell, ни в системном PATH` |
+| `pi` resolved, but `--version` fails | `pi найден, но не запускается: <stderr, exit code, or spawn error>` |
+
+In the third case the binary path is still reported and `installed` stays `true`, because the
+failure is the binary's own message, not a missing install. The `--version` probe runs with the
+same environment an RPC child gets, so it fails for the same reasons a turn would.
 
 ## Process arguments
 
