@@ -243,6 +243,12 @@
   animation: rise-in 0.24s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
+/* Virtualized rows remount as they scroll back into view; replaying the
+   entrance animation on every remount makes the list look jittery. */
+.virtual-messages .animate-rise-in {
+  animation: none;
+}
+
 .animate-pulse-dot {
   animation: pulse-dot 1.6s ease-in-out infinite;
 }

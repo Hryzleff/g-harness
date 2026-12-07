@@ -1,3 +1,4 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, MessageSquare, ShieldAlert, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Topbar } from "@/components/layout/topbar";
@@ -8,6 +9,17 @@ import { Composer } from "./composer";
 import { EmptyState } from "./empty-state";
 import { MessageItem } from "./message-item";
 import { SideQuestionCard } from "./side-question-card";
+
+/**
+ * Rows below this count are cheap enough to render eagerly, and eager rendering
+ * keeps `Ctrl+F`/text selection working over the whole transcript. Above it the
+ * list is windowed with dynamic row measurement.
+ *
+ * The project has no DOM test harness (vitest runs `environment: "node"`), so the
+ * windowed branch is not covered by tests; the threshold keeps the common,
+ * testable path — a handful of messages — on the plain list.
+ */
+const VIRTUALIZE_THRESHOLD = 40;
 
 export function ChatWorkspace() {
   const messages = useApp((state) => state.messages);
@@ -27,6 +39,20 @@ export function ChatWorkspace() {
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+
+  const messageCount = messages.length;
+  // Long transcripts are windowed; short ones keep the fully rendered list so
+  // in-page find and whole-chat selection still work.
+  const virtualize = activeSessionId !== null && messageCount >= VIRTUALIZE_THRESHOLD;
+
+  const virtualizer = useVirtualizer({
+    count: messageCount,
+    enabled: virtualize,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => 180,
+    overscan: 8,
+    getItemKey: (index) => messages[index]?.id ?? index,
+  });
 
   const session = sessions.find((item) => item.id === activeSessionId);
   const modelName =
@@ -54,8 +80,33 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     if (!stick.current) return;
+    if (virtualize) {
+      virtualizer.scrollToIndex(messageCount - 1, { align: "end" });
+      // Measurements land after paint; pin once more so streamed growth does not
+      // leave the newest line below the fold.
+      const frame = requestAnimationFrame(() => {
+        const element = listRef.current;
+        if (element && stick.current) element.scrollTop = element.scrollHeight;
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, loadingMessages, sideQuestions, pendingSideQuestion]);
+  }, [messages, loadingMessages, sideQuestions, pendingSideQuestion, virtualize, virtualizer, messageCount]);
+
+  // Row heights change as text streams in. The virtualizer re-measures its rows
+  // on its own, but the scroll offset does not follow; keep the bottom pinned
+  // while the user is still stuck to it.
+  useEffect(() => {
+    if (!virtualize) return;
+    const element = listRef.current;
+    const spacer = element?.querySelector<HTMLElement>("[data-virtual-spacer]");
+    if (!element || !spacer) return;
+    const observer = new ResizeObserver(() => {
+      if (stick.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(spacer);
+    return () => observer.disconnect();
+  }, [virtualize, activeSessionId]);
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-background">
@@ -90,6 +141,32 @@ export function ChatWorkspace() {
                       Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
                       вызов инструмента.
                     </p>
+                  </div>
+                ) : virtualize ? (
+                  <div
+                    data-virtual-spacer
+                    className="virtual-messages relative w-full"
+                    style={{ height: virtualizer.getTotalSize() }}
+                  >
+                    {virtualizer.getVirtualItems().map((item) => {
+                      const message = messages[item.index];
+                      if (!message) return null;
+                      return (
+                        <div
+                          key={item.key}
+                          data-index={item.index}
+                          ref={virtualizer.measureElement}
+                          className="absolute inset-x-0 top-0 pb-7"
+                          style={{ transform: `translateY(${item.start}px)` }}
+                        >
+                          <MessageItem
+                            message={message}
+                            modelName={modelName}
+                            userInitials={userInitials}
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="space-y-7">

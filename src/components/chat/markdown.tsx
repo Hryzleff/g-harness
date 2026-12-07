@@ -5,12 +5,21 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import {
+  HTML_PREVIEW_SANDBOX,
+  htmlSrcDoc,
+  isFenceClosed,
+  sanitizeLink,
+  sanitizeSchema,
+} from "@/lib/markdown-safety";
 import { cn, copyText } from "@/lib/utils";
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -206,9 +215,9 @@ function HtmlBlock({ code }: { code: string }) {
       ) : (
         <iframe
           title="HTML-превью"
-          sandbox="allow-scripts"
+          sandbox={HTML_PREVIEW_SANDBOX}
           referrerPolicy="no-referrer"
-          srcDoc={code}
+          srcDoc={htmlSrcDoc(code)}
           className="h-[380px] w-full border-0 bg-white"
         />
       )}
@@ -258,19 +267,36 @@ const components: Components = {
       <table className="!my-0 !border-0">{children}</table>
     </div>
   ),
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer noopener">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) => {
+    const safe = sanitizeLink(href);
+    if (!safe) return <>{children}</>;
+    return (
+      <a href={safe} target="_blank" rel="noreferrer noopener">
+        {children}
+      </a>
+    );
+  },
 };
 
+// Sanitizing runs before highlighting: the schema is what decides which raw
+// HTML/attributes survive, and highlight.js only adds class names afterwards.
+type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
+const BASE_REHYPE_PLUGINS: RehypePlugins = [[rehypeSanitize, sanitizeSchema]];
+const HIGHLIGHT_PLUGINS: RehypePlugins = [
+  ...BASE_REHYPE_PLUGINS,
+  [rehypeHighlight, { ignoreMissing: true, detect: true }],
+];
+
 export function Markdown({ content, className }: { content: string; className?: string }) {
+  // A fence that has not closed yet is still streaming: skip highlighting the
+  // whole message (the block would be re-highlighted on every chunk) and keep
+  // the plain `<pre><code>`.
+  const rehypePlugins = isFenceClosed(content) ? HIGHLIGHT_PLUGINS : BASE_REHYPE_PLUGINS;
   return (
     <div className={cn("markdown", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { ignoreMissing: true, detect: true }]]}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
         {content}
