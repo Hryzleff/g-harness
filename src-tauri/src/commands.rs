@@ -1158,14 +1158,74 @@ fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
     crate::pi_bridge::emit_now(app, session_id, event);
 }
 
-/// Extensions a click in chat must never launch, wherever the file sits: a
+/// Extensions a click in chat may launch, wherever the file sits: a
 /// model-authored answer is untrusted input, and an executable inside a project
-/// folder is still an executable. Kept explicit instead of trusting the OS
-/// association, because a `.bat` or `.lnk` opens with a single click.
-const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
-    "exe", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "scr", "com",
-    "msi", "msp", "lnk", "jar", "sh", "bash", "zsh", "py", "pl",
+/// folder is still an executable. An allow-list instead of a deny-list, because
+/// the deny-list keeps missing formats (`.hta`, `.msc`, `.reg`, `.url`, …) whose
+/// shell association is enough to run code on one click.
+///
+/// Text, code and documents only. `.gitignore` and `.env.example` are matched by
+/// file name rather than extension: the first has no `Path::extension` at all
+/// (a leading dot is not an extension), the second would yield `example`.
+const OPENABLE_EXTENSIONS: &[&str] = &[
+    "md",
+    "markdown",
+    "txt",
+    "rst",
+    "json",
+    "jsonl",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "csv",
+    "tsv",
+    "sql",
+    "rs",
+    "ts",
+    "tsx",
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "py",
+    "go",
+    "java",
+    "kt",
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cs",
+    "rb",
+    "php",
+    "css",
+    "scss",
+    "html",
+    "htm",
+    "xml",
+    "log",
+    "lock",
+    "gitignore",
+    "env.example",
 ];
+
+/// Strips the Windows verbatim prefix (`\\?\`) that `canonicalize` adds.
+///
+/// `ShellExecute`, and therefore whatever the OS uses to open a document,
+/// rejects a verbatim path; passing one makes a click silently do nothing. The
+/// network form is rewritten, not dropped: `\\?\UNC\server\share` becomes
+/// `\\server\share`. Any other path is returned untouched.
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
 
 /// Canonicalizes a click target and proves it is a plain file inside one of the
 /// registered project folders.
@@ -1193,15 +1253,35 @@ fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf,
         )));
     }
 
-    // Checked before the folder rule: the extension ban is about what the file
-    // is, so a script inside a project folder is refused as well.
-    if let Some(extension) = resolved.extension().and_then(|ext| ext.to_str()) {
-        if BLOCKED_OPEN_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()) {
-            return Err(AppError::Other(format!(
-                "исполняемые файлы не открываются: {}",
-                resolved.display()
-            )));
-        }
+    // Checked before the folder rule: the allow-list is about what the file is,
+    // so a script inside a project folder is refused as well.
+    let name = resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let extension = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let by_extension = extension
+        .as_deref()
+        .is_some_and(|ext| OPENABLE_EXTENSIONS.contains(&ext));
+    let by_name = {
+        let trimmed = name.strip_prefix('.').unwrap_or(&name);
+        OPENABLE_EXTENSIONS.contains(&trimmed)
+    };
+    if !by_extension && !by_name {
+        // The message names what was refused: an extension for a file that has
+        // one, the whole name for an extension-less file.
+        let label = match &extension {
+            Some(ext) => format!(".{ext}"),
+            None => format!("{name} (без расширения)"),
+        };
+        return Err(AppError::Other(format!(
+            "формат файла не открывается ({label}): {}",
+            resolved.display()
+        )));
     }
 
     let inside = project_folders
@@ -1233,51 +1313,67 @@ fn project_folder_paths(state: &AppState) -> Result<Vec<PathBuf>, AppError> {
 ///
 /// The command is a dedicated Tauri command instead of an opener plugin so the
 /// app keeps a single allow-list point: the target must be a file inside a
-/// registered project folder and must not be executable.
+/// registered project folder, in a format [`OPENABLE_EXTENSIONS`] names.
 #[tauri::command]
 pub fn open_project_path(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
     let folders = project_folder_paths(&state)?;
     let resolved = resolve_openable(Path::new(path.trim()), &folders)?;
-    open_with_os(&resolved)
+    // `resolve_openable` canonicalizes, which on Windows produces `\\?\C:\…`;
+    // the launcher must see the plain form.
+    open_with_os(&strip_verbatim(&resolved))
 }
 
 #[cfg(target_os = "windows")]
 fn open_with_os(path: &Path) -> Result<(), AppError> {
     use std::os::windows::process::CommandExt;
 
-    // `start` takes its first quoted argument as the window title, so a quoted
-    // path would only retitle the window and open nothing; the empty title keeps
-    // the path as the document. The path is passed as its own argv entry (never
-    // interpolated into a command string) and `CREATE_NO_WINDOW` stops a console
-    // from flashing on every click.
+    // `explorer.exe` is the launcher every Windows install has and it applies
+    // the file's default association without a shell. That matters: `cmd /C
+    // start "" <path>` re-parses a command line, so `a&b.md` would split into a
+    // command and a second argument. Here the path is one argv entry that no
+    // parser looks at again.
+    //
+    // Only the spawn result is checked. explorer's own exit code is not a launch
+    // signal — it is non-zero even after the document opened — so waiting for it
+    // would turn a successful click into an error. A binary that cannot be
+    // spawned is reported instead of swallowing the failure.
+    //
+    // `CREATE_NO_WINDOW` stops a console from flashing on every click.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("start")
-        .arg("")
+    std::process::Command::new("explorer.exe")
         .arg(path)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(AppError::from)
+        .map_err(|err| AppError::Other(format!("не удалось открыть {}: {err}", path.display())))
+}
+
+/// Runs a launcher that reports success (`open`, `xdg-open`) and waits for it, so
+/// a non-zero status is an error instead of a click that silently does nothing.
+#[cfg(unix)]
+fn launch_with_status(program: &str, path: &Path) -> Result<(), AppError> {
+    let status = std::process::Command::new(program)
+        .arg(path)
+        .status()
+        .map_err(|err| AppError::Other(format!("не удалось запустить {program}: {err}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::Other(format!(
+            "{program} не смог открыть {}: {status}",
+            path.display()
+        )))
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn open_with_os(path: &Path) -> Result<(), AppError> {
-    std::process::Command::new("open")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(AppError::from)
+    launch_with_status("open", path)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn open_with_os(path: &Path) -> Result<(), AppError> {
-    std::process::Command::new("xdg-open")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(AppError::from)
+    launch_with_status("xdg-open", path)
 }
 
 fn normalize_folder(path: &str) -> Result<String, AppError> {
@@ -1764,29 +1860,37 @@ mod tests {
     }
 
     #[test]
-    fn open_guard_rejects_executable_extensions() {
+    fn open_guard_refuses_extensions_outside_the_allow_list() {
         let (root, project) = scratch_project();
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).expect("outside dir");
         let folders = std::slice::from_ref(&project);
 
+        // A deny-list used to miss every one of these: the shell association is
+        // enough to run code from a single click.
         for name in [
             "evil.EXE",
             "run.cmd",
             "trap.Ps1",
-            "boot.js",
-            "tool.py",
             "click.lnk",
             "setup.msi",
             "shell.sh",
+            "page.hta",
+            "panel.cpl",
+            "console.msc",
+            "bundle.msix",
+            "tweak.reg",
+            "steps.ps1xml",
+            "bookmark.url",
+            "shortcut.desktop",
+            "addin.xll",
+            "macro.xlsm",
         ] {
             let file = project.join(name);
             std::fs::write(&file, "x").expect("write");
             let error = check_openable(&file, folders).expect_err(name);
             assert!(
-                error
-                    .to_string()
-                    .contains("исполняемые файлы не открываются"),
+                error.to_string().contains("формат файла не открывается"),
                 "{name}: {error}"
             );
             // The ban is about the file, not its location.
@@ -1794,14 +1898,89 @@ mod tests {
             std::fs::write(&stray, "x").expect("write stray");
             let error = check_openable(&stray, folders).expect_err(name);
             assert!(
-                error
-                    .to_string()
-                    .contains("исполняемые файлы не открываются"),
+                error.to_string().contains("формат файла не открывается"),
                 "{name}: {error}"
             );
         }
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_guard_refuses_extensionless_and_hta_files() {
+        let (root, project) = scratch_project();
+        let folders = std::slice::from_ref(&project);
+
+        // No extension is no permission: the guard cannot prove what the file is.
+        let script = project.join("README");
+        std::fs::write(&script, "x").expect("write");
+        let error = check_openable(&script, folders).expect_err("extensionless");
+        let message = error.to_string();
+        assert!(message.contains("без расширения"), "{message}");
+        assert!(message.contains("README"), "{message}");
+
+        let hta = project.join("payload.hta");
+        std::fs::write(&hta, "x").expect("write");
+        let error = check_openable(&hta, folders).expect_err("hta");
+        let message = error.to_string();
+        assert!(
+            message.contains(".hta"),
+            "the refused format is named: {message}"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_guard_accepts_documents_and_source_files() {
+        let (root, project) = scratch_project();
+        let folders = std::slice::from_ref(&project);
+        for name in [
+            "note.md",
+            "guide.markdown",
+            "notes.txt",
+            "data.json",
+            "config.yaml",
+            "setup.toml",
+            "main.rs",
+            "app.tsx",
+            "app.js",
+            "tool.py",
+            "page.html",
+            "feed.xml",
+            "Cargo.lock",
+            ".gitignore",
+            ".env.example",
+        ] {
+            let file = project.join(name);
+            std::fs::write(&file, "x").expect("write");
+            assert!(check_openable(&file, folders).is_ok(), "{name} was refused");
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn strip_verbatim_unwraps_local_and_network_paths() {
+        // `canonicalize` on Windows returns `\\?\C:\…`, which the shell launcher
+        // rejects.
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\work\note.md")),
+            PathBuf::from(r"C:\work\note.md")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\note.md")),
+            PathBuf::from(r"\\server\share\note.md")
+        );
+        // A path without the prefix, and a name that merely contains `?`, stay.
+        assert_eq!(
+            strip_verbatim(Path::new(r"C:\work\note.md")),
+            PathBuf::from(r"C:\work\note.md")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("note?.md")),
+            PathBuf::from("note?.md")
+        );
     }
 
     #[test]

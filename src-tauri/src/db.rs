@@ -12,6 +12,40 @@ use crate::security;
 /// The `app_settings` key a session without a project falls back to.
 pub const MASKING_SETTING: &str = "masking_json";
 
+/// Parses a stored masking policy without accepting a typo as a default.
+///
+/// `MaskingPolicy` carries `#[serde(default)]` and, as declared in `masking.rs`,
+/// no `#[serde(deny_unknown_fields)]`: serde would silently drop an unknown key
+/// and leave that category at its built-in value. For a security setting that is
+/// the wrong failure mode (`{"personalID":true}` would quietly disable nothing
+/// and enable nothing), so an unknown key is an error at this boundary.
+///
+/// The known keys are read back from serde through the serialized defaults, not
+/// repeated here, so this gate cannot drift when a category is added or renamed.
+fn parse_masking_policy(raw: &str) -> Result<MaskingPolicy, AppError> {
+    let invalid = |error: serde_json::Error| {
+        AppError::Other(format!("project masking policy is invalid: {error}"))
+    };
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
+    let known: Vec<String> = serde_json::to_value(MaskingPolicy::default())
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|object| object.keys().cloned().collect())
+        })
+        .unwrap_or_default();
+    if let Some(object) = value.as_object() {
+        if let Some(unknown) = object.keys().find(|key| !known.contains(key)) {
+            return Err(AppError::Other(format!(
+                "project masking policy is invalid: unknown field `{unknown}` (expected {})",
+                known.join(", ")
+            )));
+        }
+    }
+    serde_json::from_value(value).map_err(invalid)
+}
+
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -1141,7 +1175,9 @@ impl Db {
     /// empty document means the built-in defaults, and a partial document fills
     /// the rest from those defaults. A malformed document is an error, never a
     /// silent fall back: masking is a security setting, so a policy the app
-    /// cannot read must be visible instead of quietly ignored.
+    /// cannot read must be visible instead of quietly ignored. An unknown key is
+    /// part of "cannot read": it is a typo that would otherwise leave a category
+    /// at its default.
     pub fn project_masking(&self, project_id: Option<&str>) -> Result<MaskingPolicy, AppError> {
         let raw = match project_id {
             Some(project_id) => {
@@ -1158,8 +1194,7 @@ impl Db {
         let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
             return Ok(MaskingPolicy::default());
         };
-        serde_json::from_str(&raw)
-            .map_err(|error| AppError::Other(format!("project masking policy is invalid: {error}")))
+        parse_masking_policy(&raw)
     }
 
     pub fn set_project_masking(
@@ -2331,5 +2366,44 @@ mod tests {
                 .contains("project masking policy is invalid"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn masking_policy_rejects_unknown_fields() {
+        let db = Db::open_in_memory().expect("db");
+        // A typo in a security setting used to fall back to the defaults for
+        // the misspelled category; it must fail like any other malformed policy.
+        db.set_setting(MASKING_SETTING, r#"{"personalID":true}"#)
+            .expect("write typo");
+        let error = db
+            .project_masking(None)
+            .expect_err("unknown global field must be an error");
+        let message = error.to_string();
+        assert!(
+            message.contains("project masking policy is invalid"),
+            "{message}"
+        );
+        assert!(message.contains("personalID"), "{message}");
+
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Typo".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET masking_json = ?2 WHERE id = ?1",
+                params![project.id, r#"{"personalID":true}"#],
+            )
+            .expect("write typo project policy");
+        }
+        let error = db
+            .project_masking(Some(&project.id))
+            .expect_err("unknown project field must be an error");
+        assert!(error.to_string().contains("personalID"), "{error}");
     }
 }
