@@ -236,14 +236,29 @@ pub fn toggle_pin(
 }
 
 #[tauri::command]
-pub fn delete_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
+pub fn delete_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), AppError> {
+    // A turn may still be streaming on the process about to die; close it first
+    // so neither the UI nor SQLite is left with a message that never finishes.
+    state.bridge.abandon_turn(
+        &app,
+        &state.db,
+        &state.pool,
+        &session_id,
+        "the chat was deleted",
+    );
     state.bridge.clear(&session_id);
     state.pool.drop_session(&session_id);
+    state.pool.drop_spare();
     state.db.delete_session(&session_id)
 }
 
 #[tauri::command]
 pub fn set_session_model(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     connection_id: String,
@@ -259,7 +274,15 @@ pub fn set_session_model(
     // The model is baked into the spawn-time configuration; a changed one is a
     // new revision, so the warm process can no longer serve this chat.
     if current.connection_id != connection_id || current.model_id != model_id {
+        state.bridge.abandon_turn(
+            &app,
+            &state.db,
+            &state.pool,
+            &session_id,
+            "the model was switched",
+        );
         state.pool.drop_session(&session_id);
+        state.pool.drop_spare();
     }
     state
         .db

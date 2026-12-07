@@ -1212,6 +1212,14 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the operator opted into a warm spare process. The setting is
+    /// stored like any other `app_settings` value and is OFF unless it is
+    /// explicitly `1` or `true`; no schema change is involved.
+    pub fn pi_warm_spare_enabled(&self) -> Result<bool, AppError> {
+        let value = self.get_setting(crate::pi_pool::WARM_SPARE_SETTING)?;
+        Ok(crate::pi_pool::warm_spare_enabled(value.as_deref()))
+    }
+
     /// Syncs imported external MCP from on-disk configs. UI-managed rows are kept.
     pub fn replace_external_mcp(&self, servers: &[McpServer]) -> Result<(), AppError> {
         let mut conn = self.conn.lock().unwrap();
@@ -2018,5 +2026,17 @@ mod tests {
         assert_eq!(db.pi_leaf_id(&session.id).expect("leaf"), None);
         db.set_pi_session(&session.id, None).expect("clear path");
         assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
+    }
+
+    #[test]
+    fn warm_spare_setting_is_off_by_default_and_opt_in() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(!db.pi_warm_spare_enabled().expect("default is off"));
+        db.set_setting(crate::pi_pool::WARM_SPARE_SETTING, "0")
+            .expect("set 0");
+        assert!(!db.pi_warm_spare_enabled().expect("0 keeps it off"));
+        db.set_setting(crate::pi_pool::WARM_SPARE_SETTING, "true")
+            .expect("set true");
+        assert!(db.pi_warm_spare_enabled().expect("true turns it on"));
     }
 }

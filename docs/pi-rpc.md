@@ -1,7 +1,8 @@
 # `pi` RPC integration
 
 `pi_bridge.rs` runs [`pi-coding-agent`](https://github.com/earendil-works/pi) in its official
-RPC mode (`--mode rpc`) and forwards its JSONL events to the frontend. The contract follows the
+RPC mode (`--mode rpc`) and forwards its JSONL events to the frontend. A chat keeps one process
+warm across turns instead of starting `pi` per prompt; the contract follows the
 [upstream RPC documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md).
 
 ## Binary discovery and mode
@@ -25,7 +26,9 @@ UI and stops the operation before `pi` starts.
 
 ```text
 pi --mode rpc
-   --no-session
+   ( --session <path>                                       # existing chat: reattach
+   | --session-id <chat-id> --session-dir <runtime>/pi/<chat-id>/sessions )
+                                                            # fresh chat: create
    --no-builtin-tools
    --thinking <off|minimal|low|medium|high|xhigh>
    --no-extensions
@@ -42,10 +45,15 @@ pi --mode rpc
 
 Notes:
 
+- Exactly one of the two session forms is passed. `--session <path>` reattaches to the file
+  stored in `sessions.pi_session_path`; `--session-id <chat-id> --session-dir <dir>` creates a
+  session for a chat that has no history yet. The file `pi` reports from `get_state` is what the
+  app stores, so a later cold start can reattach to it.
+- `--no-session` is valid only for the one-shot `/btw` side question. A chat process is never
+  started with it.
 - `--no-builtin-tools` and `--no-extensions` leave the agent with MCP tools only: no `bash`,
   `edit`, or `write`, and no third-party extensions.
 - `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own.
-- `--no-session` keeps history in the app SQLite database instead of `pi` session files.
 - `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`, and
   `system-<session>.md`.
 - `--prompt-template <agent-dir>/prompts` enables only the copied global and project templates
@@ -56,14 +64,45 @@ Notes:
   the project context.
 - The process working directory is the project folder when one exists, otherwise the isolated
   session workspace.
+- The process is long-lived. It serves every turn of its chat until the configuration changes,
+  the chat is deleted, it goes idle, or the app exits. `agent_settled` ends a *turn*, not the
+  process.
 
 `PI_RPC_ARGS` replaces the whole argument list for debugging (it must include `--mode rpc`).
 `PI_MODEL_ID`, `PI_MODEL_ENDPOINT`, and `PI_MODEL_API` are also passed in the environment.
 
+## Process lifetime
+
+- **Deferred start.** Nothing is spawned until a chat sends its first `prompt` (or `/compact`).
+  A chat that is only opened costs no process.
+- **One process per chat.** `PiPool` keys live processes by chat id. A chat reuses its process
+  while the configuration fingerprint (`ConfigRevision`) and the process itself are unchanged.
+- **Idle timeout.** The reaper sweeps every 60 seconds and evicts processes idle for at least
+  `PI_POOL_IDLE_SECS`, which defaults to `900` seconds. An unparsable or zero value falls back to
+  the default; a busy process is never evicted.
+- **`warmSpare`.** Opt-in, OFF by default: it is enabled only when the `pi_warm_spare` app
+  setting (SQLite `app_settings`; there is no UI switch in this slice) is exactly `1` or `true`.
+  After a turn settles, the app may start one spare process for that chat's working directory
+  and revision, and a new chat that asks for the same `(working_dir, ConfigRevision)` key adopts
+  it (`switch_session` when the chat already has a session file, otherwise the spare's empty
+  session) instead of paying a cold start. The key covers every spawn-time input: model,
+  thinking level, execution mode, MCP config, rules, goal, skills, and project folders. There is
+  at most one spare; a spare that does not match a chat is killed, never silently reused, and
+  the chat starts normally.
+- **Revision change.** `pi` only applies `--system-prompt`, `--tools`, `--thinking`, `--model`
+  and `--agent-dir` at spawn, so a changed revision replaces the process lazily on the next
+  `prompt`/`compact`. If a turn is still streaming when the process is replaced, its assistant
+  row is closed as `error` with an explicit reason before the kill — the UI is never left on a
+  stream that cannot finish.
+- **Unload.** Deleting a chat, changing the model, a revision restart, the idle sweep, and app
+  exit all end the process. `Drop for PiRuntime` plus `kill_on_drop(true)` guarantee that no
+  `pi` process outlives the app.
+
 ## models.json
 
 For every session, `<agent-dir>/models.json` is generated from the active `ModelConnection` in
-SQLite. The provider key is written to `apiKey` and duplicated into the process environment.
+SQLite. `apiKey` holds the *name* of the environment variable that carries the secret into the
+child process (`PI_LLM_API_KEY`); the secret itself never lands on disk.
 
 ```json
 {
@@ -72,7 +111,7 @@ SQLite. The provider key is written to `apiKey` and duplicated into the process 
     "openai_model_cloud_openai": {
       "baseUrl": "https://api.openai.com/v1",
       "api": "openai-responses",
-      "apiKey": "<raw key from SQLite>",
+      "apiKey": "PI_LLM_API_KEY",
       "models": [
         {
           "id": "gpt-4.1-mini",
@@ -86,9 +125,9 @@ SQLite. The provider key is written to `apiKey` and duplicated into the process 
 }
 ```
 
-The key is also exposed through the protocol environment variable: `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`. A local connection without a key uses the dummy key
-`ollama`. A remote URL without a key never starts.
+The key is also exposed through the protocol environment variable (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`). A local connection without a key uses the placeholder
+`ollama` in both places. A remote URL without a key never starts.
 
 The `api` value at provider and model level matches the connection protocol:
 `openai-completions`, `openai-responses`, `anthropic-messages`, or `google-generative-ai`.
@@ -134,14 +173,26 @@ One JSON line per command:
 {"id":"prompt-1","type":"prompt","message":"Review the open tasks…"}
 ```
 
-Abort:
+Abort the current turn (the process stays alive):
 
 ```json
 {"type":"abort"}
 ```
 
-The stdin stream stays open for the whole session and closes only when generation ends, which
-lets `pi` stop correctly.
+Compact the live session:
+
+```json
+{"id":"compact-2","type":"compact"}
+```
+
+Point a live process (including a warm spare) at another session file:
+
+```json
+{"type":"switch_session","sessionPath":"/path/to/session.jsonl"}
+```
+
+The stdin stream stays open for the whole life of the process. Closing it (EOF) is the normal
+shutdown signal; it is not closed after each turn.
 
 ## stdout: events
 
@@ -149,14 +200,18 @@ RPC returns `response` replies for commands and a stream of session events. The 
 
 | Event | Bridge behavior |
 |---|---|
-| `response` (`command: prompt`) | `success:false` → `error` and generation end |
+| `response` (`command: prompt`) | `success:false` → `error` and turn end; `disposition: handled` ends the turn immediately |
 | `message_update.assistantMessageEvent.text_delta` | `text_delta` to the frontend |
 | `message_update.assistantMessageEvent.thinking_delta` | `thinking_delta` |
 | `message_update.assistantMessageEvent.error` | `error` |
 | `tool_execution_start` | creates a `ToolCall`, stores it in SQLite, emits `tool_call_start` |
 | `tool_execution_end` | result → `tool_call_result`, stores it in SQLite |
-| `message_end` | authoritative assistant text/thinking replaces the deltas |
-| `agent_settled` | final `done` (respects `aborted`) |
+| `message_end` | authoritative assistant text/thinking replaces the deltas; usage is recorded |
+| `agent_settled` | closes the turn: final stats, `pi_leaf_id`, assistant row, `done`; the process stays warm |
+
+`response` lines are correlated by `id`: one reader owns stdout and resolves the waiting request
+(`get_state`, `get_entries`, `get_session_stats`, `abort`, `switch_session`, …). A response with
+no waiter is ignored, not fatal.
 
 MCP tool names arrive as `mcp__<server>__<tool>`; the server is matched against the active
 catalog by normalized id (`my-mcp` → `my_mcp`).
@@ -188,7 +243,8 @@ Channel `pi://event`:
 ```
 
 `send_prompt` returns `userMessage`, `assistantMessageId`, `session`, and `mode` (`rpc`) before
-the first event. A missing key or a missing `pi` is an explicit error before launch.
+the first event. `done` finalizes one turn; the chat's process stays warm for the next one. A
+missing key or a missing `pi` is an explicit error before launch.
 
 ## Cancellation and shutdown
 
@@ -197,7 +253,40 @@ the first event. A missing key or a missing `pi` is an explicit error before lau
 1. sets the cancellation flag;
 2. sends `{"type":"abort"}` to `pi` stdin;
 3. waits for `agent_settled {aborted:true}` and emits `done {stopped:true}`;
-4. closes stdin, waits up to two seconds for the process to exit, then kills it if necessary.
+4. leaves the process running and idle, ready for the next prompt. `abort` never kills `pi`.
+
+On app exit the pool drops its last handle: `pi`'s stdin closes (EOF) and a child that has not
+exited is terminated. A revision change, chat deletion, or the idle sweep kills the process on
+purpose, and `Drop for PiRuntime` makes an orphan impossible even if a task is cancelled.
+
+## History consistency
+
+SQLite is the authority for the UI and the audit log; the `pi` session file is the authority for
+the model context. The two are tied together by two columns:
+
+- `sessions.pi_session_path` — the file `pi` reported from `get_state` when the chat's process
+  was created or adopted.
+- `sessions.pi_leaf_id` — the `leafId` reported by `get_entries` after every `agent_settled`.
+
+On a cold start the bridge verifies the binding *before* the first prompt:
+
+1. `get_state.sessionFile` must equal `pi_session_path` (path comparison is platform-correct:
+   separators and Windows letter case do not matter);
+2. when `pi_leaf_id` is recorded, it must be present in `get_entries` — either the current leaf
+   or one of its ancestors. A leaf that advanced during the last aborted/errored turn is
+   therefore still consistent.
+   `messageCount` is never used: compaction lowers it.
+
+A chat created before the stateful RPC switch, or one whose session file disappeared, has
+history in SQLite but no `pi` session to attach to. It is a hard error, not an empty context:
+«Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат;
+история доступна для чтения и через search_sessions». A chat with zero messages may start a
+fresh session and clear the stale path.
+
+Message text is never compared with SQLite. `pi` stores a transformed prompt (`/skill:`,
+attachment metadata, local-analysis suffixes), and the app appends stderr to errored messages,
+so text comparison would report drift on perfectly good history. Consistency is decided only by
+the session file and the leaf chain.
 
 ## Project context, sandbox, and masking
 
@@ -231,4 +320,7 @@ Skills enter the context as metadata only (name and description).
 - The actual answer depends on the chosen LLM endpoint and MCP servers; without a key or `pi`
   the operation stops with an explicit error.
 - `PI_RPC_ARGS` is a debugging escape hatch; when used, the caller is responsible for
-  `--mode rpc`, isolation, and the MCP config.
+  `--mode rpc`, isolation, and the MCP config. It also bypasses the session flags, so the chat
+  will not persist history until it is removed.
+- `warmSpare` keeps at most one extra process alive. It is an optimisation: while it is off, a
+  new chat in the same directory pays a normal cold start.

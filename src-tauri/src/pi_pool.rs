@@ -159,6 +159,33 @@ fn idle_secs(raw: Option<&str>) -> u64 {
         .unwrap_or(DEFAULT_IDLE_SECS)
 }
 
+/// `app_settings` key that opts into a warm spare process. Absent or anything
+/// other than `1`/`true` means OFF: the spare is never started by default.
+pub const WARM_SPARE_SETTING: &str = "pi_warm_spare";
+
+/// What a spare process was prepared for. A spare is only handed to a chat that
+/// asks for the same directory *and* the same spawn-time configuration; there is
+/// no "close enough" reuse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpareKey {
+    pub working_dir: PathBuf,
+    pub revision: ConfigRevision,
+}
+
+/// Whether the persisted [`WARM_SPARE_SETTING`] opts in. Only an explicit `1` or
+/// `true` (any case) enables the spare; every other value — including an empty
+/// string and the unset key — keeps it off.
+pub fn warm_spare_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+/// Whether a spare prepared for `spare` can serve a chat in `working_dir` with
+/// `revision`. Directory comparison follows the platform ([`same_path`]), so a
+/// differently-cased Windows path is still the same directory.
+pub fn spare_matches(spare: &SpareKey, working_dir: &Path, revision: ConfigRevision) -> bool {
+    spare.revision == revision && same_path(&spare.working_dir, working_dir)
+}
+
 /// Why a process is started with no previous process to reuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartReason {
@@ -283,13 +310,13 @@ pub enum DriftVerdict {
     Drifted(String),
 }
 
-/// Compare the pi-reported session file with the expected one the way the
-/// platform would, not byte by byte. `Path::components` already treats `/` and
-/// `\` as the same separator on Windows; on top of that, Windows paths are
-/// compared case-insensitively, because `pi` may echo a different case than
-/// `app_data_dir().join(...)` produced. Any real difference — or a missing
-/// actual path — still reports drift.
-fn same_session_path(expected: &Path, actual: &Path) -> bool {
+/// Compare two paths the way the platform would, not byte by byte.
+/// `Path::components` already treats `/` and `\` as the same separator on
+/// Windows; on top of that, Windows paths are compared case-insensitively,
+/// because `pi` may echo a different case than `app_data_dir().join(...)`
+/// produced. Any real difference — or a missing actual path — still reports a
+/// difference.
+fn same_path(expected: &Path, actual: &Path) -> bool {
     let mut left = expected.components();
     let mut right = actual.components();
     loop {
@@ -318,7 +345,7 @@ pub fn drift_verdict(
     seen_entry_ids: &[String],
 ) -> DriftVerdict {
     let same = match actual_session_file {
-        Some(actual) => same_session_path(expected_session_file, Path::new(actual)),
+        Some(actual) => same_path(expected_session_file, Path::new(actual)),
         None => false,
     };
     if !same {
@@ -411,6 +438,10 @@ pub struct PiRuntime {
     pub responses: ResponseRouter,
     pub state: Arc<Mutex<RuntimeState>>,
     pub session_dir: PathBuf,
+    /// The chat this process currently serves. A warm spare starts under a
+    /// temporary id and is rebound to the adopting chat, so the reader must read
+    /// the id from the process rather than keep a copy of its own.
+    chat: Mutex<String>,
     request_seq: AtomicU64,
 }
 
@@ -420,6 +451,7 @@ impl PiRuntime {
         stdin: ChildStdin,
         revision: ConfigRevision,
         session_dir: PathBuf,
+        session_id: String,
     ) -> Self {
         Self {
             child: Mutex::new(child),
@@ -433,8 +465,19 @@ impl PiRuntime {
                 current_assistant: None,
             })),
             session_dir,
+            chat: Mutex::new(session_id),
             request_seq: AtomicU64::new(0),
         }
+    }
+
+    /// The chat this process serves right now.
+    pub fn chat_id(&self) -> String {
+        lock(&self.chat).clone()
+    }
+
+    /// Re-point the process at the chat that adopted it, without a respawn.
+    pub fn bind_chat(&self, session_id: &str) {
+        *lock(&self.chat) = session_id.to_string();
     }
 
     /// A process-unique request id (`prompt-1`, `stats-2`, …). Responses are
@@ -570,6 +613,11 @@ pub struct PiPool {
     /// victims out and releases `state` before touching this map.
     runtimes: Mutex<HashMap<String, Arc<PiRuntime>>>,
     state: Mutex<PoolState>,
+    /// At most one pre-warmed process plus the id it is registered under. The
+    /// slot is empty unless `pi_warm_spare` opted in. One slot means one spare
+    /// for the whole app, which also honours the "at most one spare per
+    /// working directory" ceiling.
+    spare: Mutex<Option<(SpareKey, String)>>,
 }
 
 impl PiPool {
@@ -716,6 +764,82 @@ impl PiPool {
         let runtime = self.get(session_id)?;
         let session_file = lock(&runtime.state).session_file.clone();
         session_file
+    }
+
+    /// Remember `session_id` as the one warm spare, for `key`. Any previous
+    /// spare is killed: the slot holds at most one process. The runtime itself
+    /// lives in `runtimes` under `session_id` until it is adopted or dropped.
+    pub fn set_spare(&self, key: SpareKey, session_id: String) {
+        let previous = lock(&self.spare).replace((key, session_id.clone()));
+        if let Some((_, previous_id)) = previous {
+            if previous_id != session_id {
+                self.drop_session(&previous_id);
+            }
+        }
+    }
+
+    /// Whether a live spare is already tracked. A spare whose process died is
+    /// forgotten here, so the next settle can start a fresh one instead of the
+    /// slot blocking it forever.
+    pub fn has_spare(&self) -> bool {
+        let stale = {
+            let slot = lock(&self.spare);
+            match slot.as_ref() {
+                None => return false,
+                Some((_, session_id)) if self.is_alive(session_id) => return true,
+                Some((_, session_id)) => session_id.clone(),
+            }
+        };
+        lock(&self.spare).take();
+        self.drop_session(&stale);
+        false
+    }
+
+    /// Hand out the spare if it was prepared for exactly `working_dir` and
+    /// `revision` and its process is still idle and alive. A spare that does not
+    /// match is killed rather than kept around: silently serving a "close
+    /// enough" spare is exactly what the pool must not do.
+    pub fn take_spare(&self, working_dir: &Path, revision: ConfigRevision) -> Option<String> {
+        let (key, session_id) = lock(&self.spare).take()?;
+        if spare_matches(&key, working_dir, revision)
+            && self.is_alive(&session_id)
+            && !self.is_busy(&session_id)
+        {
+            return Some(session_id);
+        }
+        self.drop_session(&session_id);
+        None
+    }
+
+    /// Kill the warm spare, if any. Called when the setting is turned off or the
+    /// chat the spare was prepared for is deleted. A spare whose key stops
+    /// matching is killed by [`Self::take_spare`] instead.
+    pub fn drop_spare(&self) {
+        let Some((_, session_id)) = lock(&self.spare).take() else {
+            return;
+        };
+        self.drop_session(&session_id);
+    }
+
+    /// Move a live runtime from the id it was registered under to another,
+    /// without killing it. Used when a warm spare is handed to a real chat: the
+    /// process and its reader keep running, only the chat binding changes.
+    pub fn rebind(&self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let Some(runtime) = lock(&self.runtimes).remove(from) else {
+            return;
+        };
+        let revision = lock(&runtime.state).revision;
+        runtime.bind_chat(to);
+        let displaced = lock(&self.runtimes).insert(to.to_string(), runtime);
+        if let Some(displaced) = displaced {
+            let _ = lock(&displaced.child).start_kill();
+        }
+        let mut state = lock(&self.state);
+        state.forget(from);
+        state.touch(to, revision, Instant::now());
     }
 }
 
@@ -939,6 +1063,27 @@ mod tests {
     }
 
     #[test]
+    fn warm_spare_is_off_unless_explicitly_enabled() {
+        assert!(!warm_spare_enabled(None));
+        assert!(!warm_spare_enabled(Some("0")));
+        assert!(!warm_spare_enabled(Some("")));
+        assert!(warm_spare_enabled(Some("1")));
+        assert!(warm_spare_enabled(Some("true")));
+        assert!(warm_spare_enabled(Some("TRUE")));
+    }
+
+    #[test]
+    fn spare_is_invalidated_by_revision_or_directory() {
+        let spare = SpareKey {
+            working_dir: PathBuf::from("C:/p"),
+            revision: ConfigRevision(3),
+        };
+        assert!(spare_matches(&spare, Path::new("C:/p"), ConfigRevision(3)));
+        assert!(!spare_matches(&spare, Path::new("C:/p"), ConfigRevision(4)));
+        assert!(!spare_matches(&spare, Path::new("C:/q"), ConfigRevision(3)));
+    }
+
+    #[test]
     fn idle_expiry_skips_busy_sessions() {
         let mut state = PoolState::default();
         let now = Instant::now();
@@ -1048,7 +1193,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn ping_runtime(revision: ConfigRevision) -> PiRuntime {
+    fn ping_runtime(session_id: &str, revision: ConfigRevision) -> PiRuntime {
         use std::process::Stdio;
         let mut child = tokio::process::Command::new("cmd")
             .arg("/C")
@@ -1068,6 +1213,7 @@ mod tests {
             stdin,
             revision,
             PathBuf::from("C:/rt/pi/s1/sessions"),
+            session_id.to_string(),
         )
     }
 
@@ -1088,7 +1234,7 @@ mod tests {
     #[tokio::test]
     async fn a_registered_child_accepts_writes_and_is_killed_on_replace_and_drop() {
         let pool = PiPool::new();
-        pool.register("s1", ping_runtime(ConfigRevision(1)));
+        pool.register("s1", ping_runtime("s1", ConfigRevision(1)));
         assert!(pool.is_alive("s1"), "the long-lived child must be alive");
 
         pool.write("s1", &serde_json::json!({"type": "abort"}))
@@ -1101,7 +1247,7 @@ mod tests {
         }
 
         // Replacing the runtime kills the process it displaced.
-        pool.register("s1", ping_runtime(ConfigRevision(1)));
+        pool.register("s1", ping_runtime("s1", ConfigRevision(1)));
         assert!(
             wait_for_exit(&first).await,
             "the displaced child must stop, not leak"
@@ -1114,6 +1260,99 @@ mod tests {
         pool.drop_session("s1");
         assert!(pool.get("s1").is_none(), "drop removes the registration");
         assert!(!pool.is_alive("s1"), "drop kills the child");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_mismatched_spare_is_killed_instead_of_served() {
+        let pool = PiPool::new();
+        pool.register("spare-1", ping_runtime("spare-1", ConfigRevision(2)));
+        pool.set_spare(
+            SpareKey {
+                working_dir: PathBuf::from("C:/p"),
+                revision: ConfigRevision(2),
+            },
+            "spare-1".to_string(),
+        );
+        assert!(pool.has_spare());
+        let spare = pool.get("spare-1").expect("spare runtime");
+
+        assert!(pool
+            .take_spare(Path::new("C:/other"), ConfigRevision(2))
+            .is_none());
+        assert!(
+            wait_for_exit(&spare).await,
+            "a spare that does not match must die instead of lingering"
+        );
+        assert!(pool.get("spare-1").is_none(), "the slot is cleared");
+        assert!(!pool.has_spare());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_matching_spare_is_handed_out_and_rebound_without_a_kill() {
+        let pool = PiPool::new();
+        pool.register("spare-1", ping_runtime("spare-1", ConfigRevision(2)));
+        pool.set_spare(
+            SpareKey {
+                working_dir: PathBuf::from("C:/p"),
+                revision: ConfigRevision(2),
+            },
+            "spare-1".to_string(),
+        );
+        let spare = pool.get("spare-1").expect("spare runtime");
+
+        let handed = pool
+            .take_spare(Path::new("C:/p"), ConfigRevision(2))
+            .expect("the spare matches");
+        assert_eq!(handed, "spare-1");
+        assert!(!pool.has_spare(), "the slot is consumed once");
+
+        pool.rebind("spare-1", "chat-1");
+        assert!(pool.get("spare-1").is_none(), "the old key is gone");
+        let rebound = pool.get("chat-1").expect("rebound runtime");
+        assert_eq!(rebound.chat_id(), "chat-1");
+        assert!(
+            matches!(lock(&spare.child).try_wait(), Ok(None)),
+            "rebinding must keep the process alive"
+        );
+        assert_eq!(
+            pool.decide("chat-1", ConfigRevision(2), true),
+            Reuse::Reuse,
+            "the adopted process serves the chat at its revision"
+        );
+        pool.drop_session("chat-1");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_spare_slot_holds_at_most_one_process() {
+        let pool = PiPool::new();
+        pool.register("spare-1", ping_runtime("spare-1", ConfigRevision(2)));
+        let first = pool.get("spare-1").expect("first spare");
+        pool.set_spare(
+            SpareKey {
+                working_dir: PathBuf::from("C:/p"),
+                revision: ConfigRevision(2),
+            },
+            "spare-1".to_string(),
+        );
+        pool.register("spare-2", ping_runtime("spare-2", ConfigRevision(2)));
+        pool.set_spare(
+            SpareKey {
+                working_dir: PathBuf::from("C:/q"),
+                revision: ConfigRevision(2),
+            },
+            "spare-2".to_string(),
+        );
+        assert!(
+            wait_for_exit(&first).await,
+            "the replaced spare must not leak"
+        );
+        assert!(pool.is_alive("spare-2"));
+        pool.drop_spare();
+        assert!(!pool.has_spare());
+        assert!(!pool.is_alive("spare-2"), "drop_spare kills the process");
     }
 
     #[cfg(windows)]

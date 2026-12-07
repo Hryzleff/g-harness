@@ -67,14 +67,21 @@ cargo test --lib
 
 ## How it works
 
-G Harness starts `pi` in RPC mode with an isolated agent directory. The agent directory holds
-the generated `models.json`, the MCP config, prompt templates, and the session system prompt.
-Model keys are sent to `pi` through `models.json` and the protocol environment variable
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
+G Harness keeps one `pi` process per chat in RPC mode and reuses it across turns. The first prompt
+starts the process; later prompts reuse it while the model, thinking level, execution mode, MCP
+servers, rules, goal, skills, and project folders stay unchanged. Idle processes are evicted after
+`PI_POOL_IDLE_SECS` (900 seconds by default), and a configuration change or chat deletion replaces
+the process on the next turn without losing history.
+
+Each chat has an isolated agent directory holding the generated `models.json`, the MCP config,
+prompt templates, and the session system prompt. `models.json` names the `PI_LLM_API_KEY`
+environment variable; the key itself is passed only in the child environment plus the protocol
+variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`).
 
 `pi` runs with its working directory set to the project folder and with write, delete, and
-arbitrary shell access disabled. The full RPC contract is documented in
-[`docs/pi-rpc.md`](docs/pi-rpc.md).
+arbitrary shell access disabled. An optional warm spare (`pi_warm_spare=1`, off by default) keeps
+one extra configured process ready for the newest working directory. The full RPC contract is
+documented in [`docs/pi-rpc.md`](docs/pi-rpc.md).
 
 Local data lives in the platform app-data directory:
 

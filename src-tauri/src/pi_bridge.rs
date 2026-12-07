@@ -19,7 +19,8 @@ use crate::mcp_registry;
 use crate::models::*;
 use crate::pi_pool::{
     self, bootstrap_plan, config_revision, drift_verdict, request, session_dir, Bootstrap,
-    ConfigRevision, DriftVerdict, PiPool, PiRuntime, Reuse, RevisionInputs,
+    ConfigRevision, DriftVerdict, PiPool, PiRuntime, RestartReason, Reuse, RevisionInputs,
+    SpareKey,
 };
 use crate::runtime_guard;
 use crate::security;
@@ -176,6 +177,49 @@ impl PiBridge {
             self.turns.lock().unwrap().remove(session_id);
             self.clear_approvals(session_id);
         }
+    }
+
+    /// A process is about to be dropped while a turn may still be streaming on
+    /// it. Close that turn explicitly: mark the assistant row as `error` with a
+    /// user-visible reason and emit `done`, all before the kill. Otherwise the
+    /// UI waits on a stream that will never finish and SQLite keeps an orphaned
+    /// `streaming` row forever.
+    pub fn abandon_turn(
+        &self,
+        app: &AppHandle,
+        db: &Db,
+        pool: &PiPool,
+        session_id: &str,
+        reason: &str,
+    ) {
+        let Some(turn) = self.current_turn(session_id) else {
+            return;
+        };
+        // Only close the turn that runs on the process being dropped; a newer
+        // process may already own the chat.
+        let owns = match (pool.get(session_id), turn.owner.upgrade()) {
+            (Some(runtime), Some(owner)) => {
+                std::ptr::eq(Arc::as_ptr(&owner), Arc::as_ptr(&runtime))
+            }
+            _ => false,
+        };
+        if !owns {
+            return;
+        }
+        let message = format!("Turn interrupted: {reason}.");
+        if let Err(err) = db.update_message(&turn.assistant_message_id, &message, None, "error") {
+            eprintln!("[g-harness] interrupted message was not saved: {err}");
+        }
+        emit(
+            app,
+            session_id,
+            PiEvent::Done {
+                message_id: turn.assistant_message_id.clone(),
+                stopped: true,
+            },
+        );
+        self.finish_turn(session_id, &turn.assistant_message_id);
+        self.clear_approvals(session_id);
     }
 }
 
@@ -997,10 +1041,11 @@ fn prepare_agent(
     })
 }
 
-/// The live process for `session_id`, spawned or reused. Reuse needs the same
-/// revision and a running child; anything else drops the old process and
-/// bootstraps a fresh one. On a cold start the pi session file and leaf cursor
-/// are verified before the turn may begin.
+/// The live process for `session_id`: reuse the tracked one, adopt a matching
+/// warm spare, or spawn a fresh process. Reuse needs the same revision and a
+/// running child; anything else closes the in-flight turn, drops the old process
+/// and starts over. A cold start proves the pi session file and the stored leaf
+/// cursor before the turn may begin.
 async fn ensure_runtime(
     app: &AppHandle,
     db: &Db,
@@ -1011,15 +1056,77 @@ async fn ensure_runtime(
     let pool = state.pool.clone();
     let bridge = state.bridge.clone();
 
-    let alive = pool.is_alive(session_id);
-    match pool.decide(session_id, plan.revision, alive) {
-        Reuse::Reuse => match pool.get(session_id) {
-            Some(runtime) => return Ok(runtime),
-            // `is_alive` was true, so the entry vanished underneath us.
-            None => pool.drop_session(session_id),
-        },
-        _ => pool.drop_session(session_id),
+    let warm_spare = db.pi_warm_spare_enabled()?;
+    if !warm_spare {
+        // Turning the setting off also retires a spare that is already running.
+        pool.drop_spare();
     }
+
+    match pool.decide(session_id, plan.revision, pool.is_alive(session_id)) {
+        Reuse::Reuse => {
+            if let Some(runtime) = pool.get(session_id) {
+                return Ok(runtime);
+            }
+            // `is_alive` was true, so the entry vanished underneath us.
+            pool.drop_session(session_id);
+        }
+        Reuse::Restart(reason) => {
+            // The process is about to die: no assistant row may stay streaming.
+            bridge.abandon_turn(app, db, &pool, session_id, restart_reason(reason));
+            pool.drop_session(session_id);
+            // A spare is not dropped unconditionally here: `take_spare` below
+            // kills it when its revision no longer matches, and keeps it when
+            // the replaced process merely exited under the same configuration.
+        }
+        Reuse::Start(_) => {}
+    }
+
+    if warm_spare {
+        if let Some(runtime) = adopt_spare(app, db, session_id, &plan).await? {
+            return Ok(runtime);
+        }
+    }
+
+    let attach = attach_path(&plan.bootstrap);
+    let runtime = spawn_pi(app, session_id, plan).await?;
+    if let Err(err) =
+        bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await
+    {
+        pool.drop_session(session_id);
+        return Err(err);
+    }
+    Ok(runtime)
+}
+
+/// The pi session file a chat has to be attached to, when it already has one.
+fn attach_path(bootstrap: &Bootstrap) -> Option<PathBuf> {
+    match bootstrap {
+        Bootstrap::Attach { path } => Some(path.clone()),
+        Bootstrap::Create { .. } => None,
+    }
+}
+
+/// User-visible reason for replacing a tracked process.
+fn restart_reason(reason: RestartReason) -> &'static str {
+    match reason {
+        RestartReason::RevisionChanged => {
+            "the model, thinking level, execution mode, MCP servers, rules, goal, skills or project folders changed"
+        }
+        RestartReason::ProcessExited => "the pi process exited",
+    }
+}
+
+/// Spawn one `pi --mode rpc` process, register it under `session_id` and start
+/// its writer and reader tasks. Session-file verification is the caller's job: a
+/// warm spare is probed but is not bound to a chat yet.
+async fn spawn_pi(
+    app: &AppHandle,
+    session_id: &str,
+    plan: PreparedTurn,
+) -> Result<Arc<PiRuntime>, AppError> {
+    let state = app.state::<AppState>();
+    let pool = state.pool.clone();
+    let bridge = state.bridge.clone();
     pi_pool::ensure_reaper(&pool);
 
     let binary = binary_path().ok_or_else(|| AppError::Other("pi binary not found".into()))?;
@@ -1128,6 +1235,7 @@ async fn ensure_runtime(
             stdin,
             plan.revision,
             plan.session_dir(&state.runtime_dir, session_id),
+            session_id.to_string(),
         ),
     );
     pi_pool::spawn_writer(&runtime);
@@ -1137,37 +1245,47 @@ async fn ensure_runtime(
             db: state.db.clone(),
             bridge,
             pool: pool.clone(),
-            session_id: session_id.to_string(),
-            runtime: runtime.clone(),
+            // A weak handle: the reader must not keep `pi` alive on teardown.
+            runtime: Arc::downgrade(&runtime),
             stderr_tail,
         },
         stdout,
     );
+    Ok(runtime)
+}
 
-    // Cold start: pin the pi session file and prove the stored leaf still
-    // belongs to it before a single token is requested.
-    let state_value = match request(
-        &runtime,
+/// Ask the process which session file it is bound to. Used as the cold-start
+/// check and as a cheap liveness probe of a warm spare.
+async fn probe_session(runtime: &Arc<PiRuntime>) -> Result<(Value, String), AppError> {
+    let value = request(
+        runtime,
         json!({ "id": runtime.next_request_id("state"), "type": "get_state" }),
     )
-    .await
-    {
-        Ok(value) => value,
-        Err(err) => {
-            pool.drop_session(session_id);
-            return Err(err);
-        }
-    };
-    let reported = state_value
+    .await?;
+    let reported = value
         .pointer("/data/sessionFile")
         .and_then(Value::as_str)
-        .map(str::to_string);
-    let Some(reported) = reported else {
-        pool.drop_session(session_id);
-        return Err(AppError::Other(format!(
-            "pi did not report a session file for {session_id}"
-        )));
-    };
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AppError::Other(format!(
+                "pi did not report a session file for {}",
+                runtime.chat_id()
+            ))
+        })?;
+    Ok((value, reported))
+}
+
+/// Pin the reported session file and prove the stored leaf still belongs to it.
+/// `attach` is the file the chat expected to reuse, when it had one. The caller
+/// drops the runtime on error.
+async fn bind_reported_session(
+    db: &Db,
+    pool: &PiPool,
+    session_id: &str,
+    runtime: &Arc<PiRuntime>,
+    attach: Option<&Path>,
+) -> Result<(), AppError> {
+    let (state_value, reported) = probe_session(runtime).await?;
     db.set_pi_session(session_id, Some(&reported))?;
     pool.set_session_file(session_id, Some(PathBuf::from(&reported)));
     if let Some(window) = state_context_window(&state_value) {
@@ -1176,34 +1294,158 @@ async fn ensure_runtime(
         }
     }
     if let Some(leaf) = db.pi_leaf_id(session_id)? {
-        let entries = match request(
-            &runtime,
+        let entries = request(
+            runtime,
             json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
         )
-        .await
-        {
-            Ok(value) => value,
-            Err(err) => {
-                pool.drop_session(session_id);
-                return Err(err);
-            }
-        };
-        let expected = match &plan.bootstrap {
-            Bootstrap::Attach { path } => path.clone(),
-            Bootstrap::Create { .. } => PathBuf::from(&reported),
-        };
+        .await?;
+        let expected = attach
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(&reported));
         if let DriftVerdict::Drifted(message) = drift_verdict(
             &expected,
             Some(&reported),
             Some(&leaf),
             &entry_ids(&entries),
         ) {
-            pool.drop_session(session_id);
             return Err(AppError::Other(message));
         }
     }
+    Ok(())
+}
 
-    Ok(runtime)
+/// Hand a matching warm spare to `session_id`. A spare whose key does not match
+/// is killed by [`PiPool::take_spare`]. A *matching* spare that fails to switch
+/// was still only an optimisation, so it is killed and the caller starts a
+/// normal cold process. History drift after the handoff is a hard error.
+async fn adopt_spare(
+    app: &AppHandle,
+    db: &Db,
+    session_id: &str,
+    plan: &PreparedTurn,
+) -> Result<Option<Arc<PiRuntime>>, AppError> {
+    let state = app.state::<AppState>();
+    let pool = state.pool.clone();
+    let working_dir = plan.prepared.work_dir.clone();
+    let Some(spare_id) = pool.take_spare(&working_dir, plan.revision) else {
+        return Ok(None);
+    };
+    let Some(runtime) = pool.get(&spare_id) else {
+        return Ok(None);
+    };
+
+    // A chat with a stored session is switched onto it; a fresh chat simply
+    // keeps the empty session the spare was spawned with.
+    let attach = attach_path(&plan.bootstrap);
+    if let Some(path) = attach.as_deref() {
+        let switched = request(
+            &runtime,
+            json!({ "type": "switch_session", "sessionPath": path }),
+        )
+        .await;
+        match switched {
+            Ok(value) if response_ok(&value) && !response_cancelled(&value) => {}
+            Ok(value) => {
+                pool.drop_session(&spare_id);
+                eprintln!("[g-harness] warm spare did not switch to {session_id}: {value}");
+                return Ok(None);
+            }
+            Err(err) => {
+                pool.drop_session(&spare_id);
+                eprintln!("[g-harness] warm spare could not be switched: {err}");
+                return Ok(None);
+            }
+        }
+    }
+
+    pool.rebind(&spare_id, session_id);
+    if let Err(err) =
+        bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await
+    {
+        pool.drop_session(session_id);
+        return Err(err);
+    }
+    Ok(Some(runtime))
+}
+
+fn response_ok(value: &Value) -> bool {
+    value
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn response_cancelled(value: &Value) -> bool {
+    value
+        .pointer("/data/cancelled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Start the single warm spare for a settled chat. The spare gets its own empty
+/// pi session; it is only advertised once it answers `get_state`.
+async fn start_warm_spare(app: &AppHandle, db: &Db, session_id: &str) -> Result<(), AppError> {
+    let plan = session_turn_plan(db, session_id)?;
+    let prepared = prepare_turn(app, db, &plan)?;
+    let revision = prepared.revision;
+    let working_dir = prepared.prepared.work_dir.clone();
+
+    let state = app.state::<AppState>();
+    let pool = state.pool.clone();
+    let spare_id = format!("spare-{}", uuid::Uuid::new_v4());
+    let dir = session_dir(&state.runtime_dir, &spare_id);
+    let mut prepared = prepared;
+    prepared.bootstrap = Bootstrap::Create {
+        session_id: spare_id.clone(),
+        session_dir: dir,
+    };
+
+    let runtime = spawn_pi(app, &spare_id, prepared).await?;
+    match probe_session(&runtime).await {
+        Ok((_, reported)) => {
+            pool.set_session_file(&spare_id, Some(PathBuf::from(reported)));
+            pool.set_spare(
+                SpareKey {
+                    working_dir,
+                    revision,
+                },
+                spare_id,
+            );
+            Ok(())
+        }
+        Err(err) => {
+            pool.drop_session(&spare_id);
+            Err(err)
+        }
+    }
+}
+
+/// Run after a turn settles: start one spare when the setting opted in and none
+/// is tracked. Failures are logged, never surfaced: the spare is an optimisation
+/// and must not turn a finished turn into an error.
+async fn maybe_warm_spare(context: &ReaderContext, session_id: &str) {
+    match context.db.pi_warm_spare_enabled() {
+        Ok(true) => {}
+        Ok(false) => {
+            context.pool.drop_spare();
+            return;
+        }
+        Err(err) => {
+            eprintln!("[g-harness] warm spare setting could not be read: {err}");
+            return;
+        }
+    }
+    if context.pool.has_spare() {
+        return;
+    }
+    // A new turn may have started while the settle work ran; do not rewrite the
+    // agent files of a chat that is already talking again.
+    if context.pool.is_busy(session_id) {
+        return;
+    }
+    if let Err(err) = start_warm_spare(&context.app, &context.db, session_id).await {
+        eprintln!("[g-harness] warm spare was not started: {err}");
+    }
 }
 
 /// Ids of every entry pi reports; the stored leaf must be one of them.
@@ -1221,15 +1463,16 @@ fn entry_ids(response: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Everything the reader task needs for the whole life of one process.
+/// Everything the reader task needs for the whole life of one process. It holds
+/// the runtime weakly on purpose: otherwise a finished app teardown could never
+/// drop the last strong handle and the `pi` process would outlive the app.
 #[derive(Clone)]
 struct ReaderContext {
     app: AppHandle,
     db: Arc<Db>,
     bridge: Arc<PiBridge>,
     pool: Arc<PiPool>,
-    session_id: String,
-    runtime: Arc<PiRuntime>,
+    runtime: std::sync::Weak<PiRuntime>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1248,10 +1491,11 @@ struct TurnBuffers {
 
 /// Clear the busy flag only while this process still owns the chat: a
 /// replacement process has its own state and must not be marked idle.
-fn settle_pool(context: &ReaderContext) {
-    if let Some(runtime) = context.pool.get(&context.session_id) {
-        if Arc::ptr_eq(&runtime, &context.runtime) {
-            context.pool.mark_settled(&context.session_id);
+fn settle_pool(pool: &PiPool, runtime: &Arc<PiRuntime>) {
+    let session_id = runtime.chat_id();
+    if let Some(current) = pool.get(&session_id) {
+        if Arc::ptr_eq(&current, runtime) {
+            pool.mark_settled(&session_id);
         }
     }
 }
@@ -1267,12 +1511,27 @@ fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
 
 /// Owns stdout for the life of the process. Events are forwarded to the single
 /// `pi://event` channel; `response` lines are routed to their waiting request.
+///
+/// The context holds only a weak handle, and the chat id is read from the
+/// process on every line: app teardown must be able to drop the last strong
+/// handle (running `Drop for PiRuntime`), and a warm spare is rebound from its
+/// temporary id to the chat that adopts it without restarting the reader.
 fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         let mut buffers = TurnBuffers::default();
 
-        while let Ok(Some(line)) = lines.next_line().await {
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) | Err(_) => break,
+            };
+            let Some(runtime) = context.runtime.upgrade() else {
+                // The pool forgot this process; nothing can be attributed.
+                return;
+            };
+            let session_id = runtime.chat_id();
+
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1285,7 +1544,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     buffers.text.push('\n');
                     emit(
                         &context.app,
-                        &context.session_id,
+                        &session_id,
                         PiEvent::TextDelta {
                             delta: format!("{trimmed}\n"),
                         },
@@ -1300,7 +1559,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                 .unwrap_or_default();
             if kind == "response" {
                 if let Some(id) = value.get("id").and_then(Value::as_str) {
-                    context.runtime.responses.resolve(id, value.clone());
+                    runtime.responses.resolve(id, value.clone());
                 }
             }
 
@@ -1322,11 +1581,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             let delta = masking::mask(delta).text;
                             if !delta.is_empty() {
                                 buffers.text.push_str(&delta);
-                                emit(
-                                    &context.app,
-                                    &context.session_id,
-                                    PiEvent::TextDelta { delta },
-                                );
+                                emit(&context.app, &session_id, PiEvent::TextDelta { delta });
                             }
                         }
                         "thinking_delta" => {
@@ -1337,11 +1592,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             let delta = masking::mask(delta).text;
                             if !delta.is_empty() {
                                 buffers.thinking.push_str(&delta);
-                                emit(
-                                    &context.app,
-                                    &context.session_id,
-                                    PiEvent::ThinkingDelta { delta },
-                                );
+                                emit(&context.app, &session_id, PiEvent::ThinkingDelta { delta });
                             }
                         }
                         "error" => {
@@ -1352,11 +1603,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .unwrap_or_else(|| "Model provider error".to_string());
                             buffers.failed = true;
                             buffers.last_error = Some(message.clone());
-                            emit(
-                                &context.app,
-                                &context.session_id,
-                                PiEvent::Error { message },
-                            );
+                            emit(&context.app, &session_id, PiEvent::Error { message });
                         }
                         _ => {}
                     }
@@ -1374,9 +1621,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     let Some(approval_id) = value.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    context
-                        .bridge
-                        .register_approval(&context.session_id, approval_id);
+                    context.bridge.register_approval(&session_id, approval_id);
                     let title = value
                         .get("title")
                         .and_then(Value::as_str)
@@ -1388,7 +1633,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .unwrap_or_default();
                     emit(
                         &context.app,
-                        &context.session_id,
+                        &session_id,
                         PiEvent::ToolApprovalRequest {
                             approval_id: approval_id.to_string(),
                             title: masking::mask(&title).text,
@@ -1397,7 +1642,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     );
                 }
                 "tool_execution_start" => {
-                    let turn = context.bridge.current_turn(&context.session_id);
+                    let turn = context.bridge.current_turn(&session_id);
                     let call = tool_call_from_execution(
                         &value,
                         turn.as_ref()
@@ -1407,7 +1652,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     if let Some(turn) = &turn {
                         if let Err(err) = context.db.insert_tool_call(
                             &turn.assistant_message_id,
-                            &context.session_id,
+                            &session_id,
                             &call,
                         ) {
                             eprintln!("[g-harness] tool_call was not saved: {err}");
@@ -1415,12 +1660,12 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     }
                     emit(
                         &context.app,
-                        &context.session_id,
+                        &session_id,
                         PiEvent::ToolCallStart { tool_call: call },
                     );
                 }
                 "tool_execution_end" => {
-                    let turn = context.bridge.current_turn(&context.session_id);
+                    let turn = context.bridge.current_turn(&session_id);
                     let call_id = value
                         .get("toolCallId")
                         .and_then(Value::as_str)
@@ -1441,7 +1686,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     }
                     emit(
                         &context.app,
-                        &context.session_id,
+                        &session_id,
                         PiEvent::ToolCallResult {
                             tool_call_id: call_id,
                             result,
@@ -1462,15 +1707,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         continue;
                     }
                     apply_authoritative_message(message, &mut buffers.text, &mut buffers.thinking);
-                    let turn = context.bridge.current_turn(&context.session_id);
+                    let turn = context.bridge.current_turn(&session_id);
                     if let Some(usage) = usage_from_message(message) {
                         buffers.usage_recorded = true;
-                        if let Err(err) = context.db.record_usage(&context.session_id, &usage) {
+                        if let Err(err) = context.db.record_usage(&session_id, &usage) {
                             eprintln!("[g-harness] usage was not saved: {err}");
                         }
                         emit(
                             &context.app,
-                            &context.session_id,
+                            &session_id,
                             PiEvent::UsageUpdated {
                                 context_tokens: usage.context_tokens,
                                 context_window: turn.as_ref().and_then(|turn| turn.context_window),
@@ -1491,7 +1736,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             buffers.last_error = Some(message.to_string());
                             emit(
                                 &context.app,
-                                &context.session_id,
+                                &session_id,
                                 PiEvent::Error {
                                     message: message.to_string(),
                                 },
@@ -1512,7 +1757,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // (stats, entries, finalization) runs beside it and awaits
                     // its responses through the router.
                     let settled = std::mem::take(&mut buffers);
-                    let turn = context.bridge.current_turn(&context.session_id);
+                    let turn = context.bridge.current_turn(&session_id);
                     spawn_settle(context.clone(), aborted, settled, turn);
                 }
                 "response" => {
@@ -1532,13 +1777,9 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .to_string();
                         buffers.failed = true;
                         buffers.last_error = Some(message.clone());
-                        emit(
-                            &context.app,
-                            &context.session_id,
-                            PiEvent::Error { message },
-                        );
+                        emit(&context.app, &session_id, PiEvent::Error { message });
                         let settled = std::mem::take(&mut buffers);
-                        let turn = context.bridge.current_turn(&context.session_id);
+                        let turn = context.bridge.current_turn(&session_id);
                         spawn_settle(context.clone(), false, settled, turn);
                         continue;
                     }
@@ -1550,7 +1791,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             .unwrap_or("started");
                         if disposition == "handled" {
                             let settled = std::mem::take(&mut buffers);
-                            let turn = context.bridge.current_turn(&context.session_id);
+                            let turn = context.bridge.current_turn(&session_id);
                             spawn_settle(context.clone(), false, settled, turn);
                         } else {
                             // Everything stderr wrote before this point belongs
@@ -1566,7 +1807,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .unwrap_or("pi extension error");
                     emit(
                         &context.app,
-                        &context.session_id,
+                        &session_id,
                         PiEvent::Error {
                             message: message.to_string(),
                         },
@@ -1576,9 +1817,12 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
             }
         }
 
-        // stdout closed: the process is gone.
-        context.runtime.responses.fail_all();
-        handle_exit(context, buffers);
+        // stdout closed: the process is gone. The handle is still registered in
+        // the pool unless something dropped it, so the exit can be attributed.
+        if let Some(runtime) = context.runtime.upgrade() {
+            runtime.responses.fail_all();
+            handle_exit(context, runtime, buffers);
+        }
     });
 }
 
@@ -1601,11 +1845,15 @@ async fn finalize_turn(
     mut buffers: TurnBuffers,
     turn: Option<Arc<TurnContext>>,
 ) {
-    let Some(turn) = turn else {
-        settle_pool(&context);
+    let Some(runtime) = context.runtime.upgrade() else {
         return;
     };
-    if !turn.belongs_to(&context.runtime) {
+    let session_id = runtime.chat_id();
+    let Some(turn) = turn else {
+        settle_pool(&context.pool, &runtime);
+        return;
+    };
+    if !turn.belongs_to(&runtime) {
         // Another process already owns this chat; nothing to close here.
         return;
     }
@@ -1614,8 +1862,8 @@ async fn finalize_turn(
     let stats = tokio::time::timeout(
         Duration::from_secs(2),
         request(
-            &context.runtime,
-            json!({ "id": context.runtime.next_request_id("stats"), "type": "get_session_stats" }),
+            &runtime,
+            json!({ "id": runtime.next_request_id("stats"), "type": "get_session_stats" }),
         ),
     )
     .await;
@@ -1624,21 +1872,18 @@ async fn finalize_turn(
             if response.get("command").and_then(Value::as_str) == Some("get_session_stats") {
                 let window = stats_context_window(&response);
                 if let Some(window) = window {
-                    if let Err(err) = context
-                        .db
-                        .set_usage_context_window(&context.session_id, window)
-                    {
+                    if let Err(err) = context.db.set_usage_context_window(&session_id, window) {
                         eprintln!("[g-harness] context window was not saved: {err}");
                     }
                 }
                 if !buffers.usage_recorded {
                     if let Some(usage) = usage_from_stats(&response) {
-                        if let Err(err) = context.db.record_usage(&context.session_id, &usage) {
+                        if let Err(err) = context.db.record_usage(&session_id, &usage) {
                             eprintln!("[g-harness] usage was not saved: {err}");
                         }
                         emit(
                             &context.app,
-                            &context.session_id,
+                            &session_id,
                             PiEvent::UsageUpdated {
                                 context_tokens: usage.context_tokens,
                                 context_window: window.or(turn.context_window),
@@ -1656,15 +1901,15 @@ async fn finalize_turn(
     match tokio::time::timeout(
         Duration::from_secs(2),
         request(
-            &context.runtime,
-            json!({ "id": context.runtime.next_request_id("entries"), "type": "get_entries" }),
+            &runtime,
+            json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
         ),
     )
     .await
     {
         Ok(Ok(response)) => {
             if let Some(leaf) = response.pointer("/data/leafId").and_then(Value::as_str) {
-                if let Err(err) = context.db.set_pi_leaf(&context.session_id, Some(leaf)) {
+                if let Err(err) = context.db.set_pi_leaf(&session_id, Some(leaf)) {
                     eprintln!("[g-harness] pi leaf was not saved: {err}");
                 }
             }
@@ -1673,7 +1918,7 @@ async fn finalize_turn(
         Err(_) => eprintln!("[g-harness] get_entries timed out"),
     }
 
-    settle_pool(&context);
+    settle_pool(&context.pool, &runtime);
 
     let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
     if !buffers.failed && buffers.text.trim().is_empty() {
@@ -1685,11 +1930,7 @@ async fn finalize_turn(
             buffers.failed = true;
             let message = format!("pi exited without a response. stderr:\n{detail}");
             buffers.last_error = Some(message.clone());
-            emit(
-                &context.app,
-                &context.session_id,
-                PiEvent::Error { message },
-            );
+            emit(&context.app, &session_id, PiEvent::Error { message });
         }
     }
 
@@ -1723,7 +1964,7 @@ async fn finalize_turn(
 
     emit(
         &context.app,
-        &context.session_id,
+        &session_id,
         PiEvent::Done {
             message_id: turn.assistant_message_id.clone(),
             stopped,
@@ -1731,18 +1972,22 @@ async fn finalize_turn(
     );
     context
         .bridge
-        .finish_turn(&context.session_id, &turn.assistant_message_id);
-    context.bridge.clear_if(&context.session_id, &turn.cancel);
+        .finish_turn(&session_id, &turn.assistant_message_id);
+    context.bridge.clear_if(&session_id, &turn.cancel);
+
+    // The turn is closed; a warm spare may now be started for the next chat.
+    maybe_warm_spare(&context, &session_id).await;
 }
 
 /// The process died in the middle of a turn: fail that turn explicitly instead
 /// of leaving the assistant message streaming forever.
-fn handle_exit(context: ReaderContext, buffers: TurnBuffers) {
-    let Some(turn) = context.bridge.current_turn(&context.session_id) else {
-        settle_pool(&context);
+fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuffers) {
+    let session_id = runtime.chat_id();
+    let Some(turn) = context.bridge.current_turn(&session_id) else {
+        settle_pool(&context.pool, &runtime);
         return;
     };
-    if !turn.belongs_to(&context.runtime) {
+    if !turn.belongs_to(&runtime) {
         // A replacement process owns the chat now; this turn is not ours.
         return;
     }
@@ -1757,7 +2002,7 @@ fn handle_exit(context: ReaderContext, buffers: TurnBuffers) {
     };
     emit(
         &context.app,
-        &context.session_id,
+        &session_id,
         PiEvent::Error {
             message: message.clone(),
         },
@@ -1779,7 +2024,7 @@ fn handle_exit(context: ReaderContext, buffers: TurnBuffers) {
     }
     emit(
         &context.app,
-        &context.session_id,
+        &session_id,
         PiEvent::Done {
             message_id: turn.assistant_message_id.clone(),
             stopped: true,
@@ -1787,15 +2032,16 @@ fn handle_exit(context: ReaderContext, buffers: TurnBuffers) {
     );
     context
         .bridge
-        .finish_turn(&context.session_id, &turn.assistant_message_id);
-    context.bridge.clear_if(&context.session_id, &turn.cancel);
-    settle_pool(&context);
+        .finish_turn(&session_id, &turn.assistant_message_id);
+    context.bridge.clear_if(&session_id, &turn.cancel);
+    settle_pool(&context.pool, &runtime);
 }
 
 impl PiBridge {
-    /// Start one turn on the chat's pooled process, spawning it first when
-    /// needed. Returns once the prompt is queued: the reader task owns the rest
-    /// of the turn and emits `done` when pi settles.
+    /// Start one turn on the chat's pooled process, adopting a matching warm
+    /// spare or spawning a process first when needed. Returns once the prompt is
+    /// queued: the reader task owns the rest of the turn, emits `done` when pi
+    /// settles, and starts the next warm spare after `agent_settled`.
     pub async fn send(&self, ctx: GenerationContext, db: Arc<Db>) -> Result<(), AppError> {
         let app = ctx.app.clone();
         let plan = TurnPlan::from_context(&ctx);
