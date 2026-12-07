@@ -76,8 +76,9 @@ beforeEach(() => {
 
 describe("per-session run state", () => {
   it("sending in one session is not blocked by another streaming session", () => {
-    const store = useApp.getState();
-    store.setRunState("a", { ...emptyRun(), status: "streaming" });
+    useApp.setState({
+      runStates: { a: { ...emptyRun(), status: "streaming", active: true } },
+    });
     const after = useApp.getState();
     expect(after.isSessionBusy("b")).toBe(false);
     expect(after.isSessionBusy("a")).toBe(true);
@@ -86,11 +87,15 @@ describe("per-session run state", () => {
   });
 
   it("surfaces a pending approval for its own session only", () => {
-    const store = useApp.getState();
-    store.setRunState("a", {
-      ...emptyRun(),
-      status: "waiting-approval",
-      approvals: [approvalA],
+    useApp.setState({
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          approvals: [approvalA],
+        },
+      },
     });
     const after = useApp.getState();
     expect(after.currentApproval("a")).toEqual(approvalA);
@@ -105,7 +110,7 @@ describe("per-session run state", () => {
       activeConnectionId: "c1",
       activeModelId: "m1",
       draft: "hello",
-      runStates: { a: { ...emptyRun(), status: "streaming" } },
+      runStates: { a: { ...emptyRun(), status: "streaming", active: true } },
     });
     mocks.sendPrompt.mockResolvedValue({
       userMessage: {
@@ -141,10 +146,15 @@ describe("per-session run state", () => {
 
 describe("approvals", () => {
   it("switching chats never resolves a pending approval", async () => {
-    useApp.getState().setRunState("a", {
-      ...emptyRun(),
-      status: "waiting-approval",
-      approvals: [approvalA],
+    useApp.setState({
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          approvals: [approvalA],
+        },
+      },
     });
 
     await useApp.getState().selectSession("b");
@@ -159,12 +169,14 @@ describe("approvals", () => {
         a: {
           ...emptyRun(),
           status: "waiting-approval",
+          active: true,
           streamingMessageId: "m-a",
           approvals: [approvalA],
         },
         b: {
           ...emptyRun(),
           status: "waiting-approval",
+          active: true,
           streamingMessageId: "m-b",
           approvals: [approvalB],
         },
@@ -183,11 +195,16 @@ describe("approvals", () => {
 
   it("keeps waiting while another approval of the same run is still open", async () => {
     const second = { approvalId: "ap-a2", title: "Allow tool: edit", message: "w" };
-    useApp.getState().setRunState("a", {
-      ...emptyRun(),
-      status: "waiting-approval",
-      streamingMessageId: "m-a",
-      approvals: [approvalA, second],
+    useApp.setState({
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          streamingMessageId: "m-a",
+          approvals: [approvalA, second],
+        },
+      },
     });
 
     await useApp.getState().approveTool("a", "ap-a", false);
@@ -200,10 +217,10 @@ describe("approvals", () => {
   });
 
   it("returns to idle when the approved run has no work left", async () => {
-    useApp.getState().setRunState("a", {
-      ...emptyRun(),
-      status: "waiting-approval",
-      approvals: [approvalA],
+    useApp.setState({
+      runStates: {
+        a: { ...emptyRun(), status: "waiting-approval", approvals: [approvalA] },
+      },
     });
 
     await useApp.getState().approveTool("a", "ap-a", true);
@@ -215,10 +232,10 @@ describe("approvals", () => {
 
 describe("per-session transcripts", () => {
   it("keeps the streamed text of a background session", async () => {
-    useApp.getState().setRunState("bg", {
-      ...emptyRun(),
-      status: "streaming",
-      text: "partial answer",
+    useApp.setState({
+      runStates: {
+        bg: { ...emptyRun(), status: "streaming", active: true, text: "partial answer" },
+      },
     });
 
     await useApp.getState().selectSession("fg");
@@ -239,8 +256,14 @@ describe("per-session transcripts", () => {
         b: [message("m-b", "b")],
       },
       runStates: {
-        a: { ...emptyRun(), status: "streaming", text: "answer a" },
-        b: { ...emptyRun(), status: "streaming", text: "" },
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          text: "answer a",
+          streamingMessageId: "m-a",
+        },
+        b: { ...emptyRun(), status: "streaming", active: true, text: "", streamingMessageId: "m-b" },
       },
     });
 
@@ -269,10 +292,17 @@ describe("per-session transcripts", () => {
         b: [message("local-assistant-1", "b")],
       },
       runStates: {
-        a: { ...emptyRun(), status: "streaming", text: "answer a", streamingMessageId: "m-a" },
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          text: "answer a",
+          streamingMessageId: "m-a",
+        },
         b: {
           ...emptyRun(),
           status: "streaming",
+          active: true,
           text: "answer b",
           streamingMessageId: "local-assistant-1",
         },
@@ -304,7 +334,9 @@ describe("per-session transcripts", () => {
       activeSessionId: "a",
       messages: [],
       messagesBySession: { a: [], b: cached },
-      runStates: { b: { ...emptyRun(), status: "streaming", text: "in flight" } },
+      runStates: {
+        b: { ...emptyRun(), status: "streaming", active: true, text: "in flight" },
+      },
     });
 
     await useApp.getState().selectSession("b");
@@ -314,5 +346,231 @@ describe("per-session transcripts", () => {
     expect(after.messages).toBe(cached);
     expect(after.loadingMessages).toBe(false);
     expect(mocks.getMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe("a mid-turn error does not end the turn", () => {
+  it("keeps the rest of the answer when an error arrives mid-stream", () => {
+    const transcript = [message("m-a", "a")];
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      messages: transcript,
+      messagesBySession: { a: transcript },
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: "m-a",
+        },
+      },
+    });
+
+    const dispatch = (event: Parameters<typeof handlePiEvent>[0]["event"]) =>
+      handlePiEvent({ sessionId: "a", event }, useApp.getState, useApp.setState);
+
+    dispatch({ type: "text_delta", delta: "first " });
+    dispatch({ type: "error", message: "boom" });
+    dispatch({ type: "text_delta", delta: "second" });
+    dispatch({ type: "done", messageId: "m-a", stopped: false });
+
+    const after = useApp.getState();
+    const row = after.messagesBySession.a[0];
+    expect(row.content).toBe("first second");
+    expect(after.bufferedText("a")).toBe("first second");
+    // The failure is still visible, and the sidebar keeps the failed badge.
+    expect(row.error).toBe("boom");
+    expect(row.status).toBe("error");
+    expect(after.sessionStatus("a")).toBe("error");
+  });
+
+  it("keeps the session busy so a second send cannot wipe the live turn", async () => {
+    const transcript = [message("m-a", "a", { content: "partial" })];
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      messages: transcript,
+      messagesBySession: { a: transcript },
+      draft: "again",
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: "m-a",
+          text: "partial",
+        },
+      },
+    });
+
+    handlePiEvent(
+      { sessionId: "a", event: { type: "error", message: "boom" } },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    expect(useApp.getState().isSessionBusy("a")).toBe(true);
+
+    await useApp.getState().send();
+
+    expect(mocks.sendPrompt).not.toHaveBeenCalled();
+    const run = useApp.getState().runStates.a;
+    expect(run.text).toBe("partial");
+    expect(run.streamingMessageId).toBe("m-a");
+    expect(run.approvals).toEqual([]);
+  });
+
+  it("keeps a pending approval answerable after an error", () => {
+    const transcript = [message("m-a", "a")];
+    useApp.setState({
+      sessions: [sessionA],
+      activeSessionId: "a",
+      messages: transcript,
+      messagesBySession: { a: transcript },
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          streamingMessageId: "m-a",
+          approvals: [approvalA],
+        },
+      },
+    });
+
+    handlePiEvent(
+      { sessionId: "a", event: { type: "error", message: "boom" } },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    const after = useApp.getState();
+    expect(after.sessionStatus("a")).toBe("waiting-approval");
+    expect(after.currentApproval("a")).toEqual(approvalA);
+    expect(after.isSessionBusy("a")).toBe(true);
+  });
+
+  it("restores a pending approval when the answer cannot be delivered", async () => {
+    const second = { approvalId: "ap-a2", title: "Allow tool: edit", message: "w" };
+    useApp.setState({
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          streamingMessageId: "m-a",
+          approvals: [approvalA, second],
+        },
+      },
+    });
+    mocks.respondToolApproval.mockRejectedValue(new Error("offline"));
+
+    await useApp.getState().approveTool("a", "ap-a", true);
+
+    const after = useApp.getState();
+    expect(after.runStates.a.approvals.map((item) => item.approvalId)).toEqual(["ap-a", "ap-a2"]);
+    expect(after.runStates.a.status).toBe("waiting-approval");
+    expect(after.currentApproval("a")).toEqual(approvalA);
+  });
+});
+
+describe("approval safety", () => {
+  it("leaves a background approval for the user instead of answering it", () => {
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      messagesBySession: { b: [message("m-b", "b")] },
+      runStates: {
+        b: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: "m-b",
+        },
+      },
+    });
+
+    handlePiEvent(
+      {
+        sessionId: "b",
+        event: {
+          type: "tool_approval_request",
+          approvalId: "ap-b",
+          title: "Allow tool: bash",
+          message: "pwd",
+        },
+      },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    expect(mocks.respondToolApproval).not.toHaveBeenCalled();
+    const after = useApp.getState();
+    expect(after.runStates.b.approvals).toEqual([approvalB]);
+    expect(after.sessionStatus("b")).toBe("waiting-approval");
+    expect(after.isSessionBusy("b")).toBe(true);
+  });
+});
+
+describe("turn completion", () => {
+  it("reloads a chat opened mid-turn when its turn ends", async () => {
+    const transcript = [message("m-b", "b", { content: "live" })];
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "b",
+      messages: transcript,
+      messagesBySession: { b: transcript },
+      runStates: {
+        b: {
+          ...emptyRun(),
+          status: "streaming",
+          active: true,
+          streamingMessageId: "m-b",
+          text: "live",
+        },
+      },
+    });
+    mocks.getMessages.mockResolvedValue([
+      {
+        id: "u1",
+        sessionId: "b",
+        role: "user",
+        content: "hello",
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        createdAt: "2026-12-07T00:00:00.000Z",
+        status: "done",
+      },
+      message("m-b", "b", { content: "live", status: "done" }),
+    ]);
+
+    handlePiEvent(
+      { sessionId: "b", event: { type: "done", messageId: "m-b", stopped: false } },
+      useApp.getState,
+      useApp.setState,
+    );
+    // The history read is fire-and-forget; let the mocked promises settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.getMessages).toHaveBeenCalledWith("b");
+    expect(mocks.listSideQuestions).toHaveBeenCalledWith("b");
+    expect(useApp.getState().messagesBySession.b.map((item) => item.id)).toEqual(["u1", "m-b"]);
+  });
+
+  it("ignores a late event for a session the client does not know", () => {
+    useApp.setState({ sessions: [sessionA], activeSessionId: null });
+
+    handlePiEvent(
+      { sessionId: "gone", event: { type: "text_delta", delta: "x" } },
+      useApp.getState,
+      useApp.setState,
+    );
+
+    expect(useApp.getState().runStates.gone).toBeUndefined();
+    expect(useApp.getState().messagesBySession.gone).toBeUndefined();
   });
 });

@@ -10,6 +10,11 @@ export type Approval = Omit<
 
 export interface SessionRun {
   status: SessionStatus;
+  /**
+   * A turn is in flight. Independent of `status`: an `error` annotates a live
+   * turn, so only `done` (or an explicit cancel) ends it.
+   */
+  active: boolean;
   streamingMessageId: string | null;
   text: string;
   thinking: string;
@@ -22,6 +27,7 @@ export type Runs = Record<string, SessionRun>;
 export function emptyRun(): SessionRun {
   return {
     status: "idle",
+    active: false,
     streamingMessageId: null,
     text: "",
     thinking: "",
@@ -68,7 +74,12 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
         message: event.message,
       };
       const rest = run.approvals.filter((item) => item.approvalId !== approval.approvalId);
-      return { ...run, status: "waiting-approval", approvals: [...rest, approval] };
+      return {
+        ...run,
+        active: true,
+        status: "waiting-approval",
+        approvals: [...rest, approval],
+      };
     }
     case "usage_updated":
       // Context accounting lives in the store; the run itself does not change.
@@ -76,14 +87,23 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
     case "context_restarted":
       return run;
     case "error":
-      // Keep the text streamed so far: the error is an annotation, not a wipe.
-      return { ...run, status: "error", lastError: event.message };
+      // Annotation, not an ending: the turn stays live, later deltas still land
+      // and the streamed text so far is kept. A pending approval keeps the run
+      // answerable instead of hiding behind the failure status.
+      return {
+        ...run,
+        status: run.approvals.length > 0 ? "waiting-approval" : "error",
+        lastError: event.message,
+      };
     case "done":
       // pi closes a failed turn with `done` right after `error`; the failure
       // marker has to outlive that event or the sidebar would never show it.
+      // `lastError` (not the transient status) is what marks the turn failed,
+      // because a recovered stream may have set the status back to streaming.
       return {
         ...run,
-        status: run.status === "error" ? "error" : "idle",
+        active: false,
+        status: run.lastError ? "error" : "idle",
         streamingMessageId: null,
         approvals: [],
       };
@@ -91,6 +111,6 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
 }
 
 function working(run: SessionRun): SessionRun {
-  if (run.status === "waiting-approval") return run;
-  return { ...run, status: "streaming" };
+  const live = { ...run, active: true };
+  return run.status === "waiting-approval" ? live : { ...live, status: "streaming" };
 }

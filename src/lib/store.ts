@@ -31,7 +31,6 @@ import {
   statusOf,
   type Approval,
   type Runs,
-  type SessionRun,
   type SessionStatus,
 } from "./session-runs";
 
@@ -53,20 +52,18 @@ function applyTheme(theme: Theme) {
 }
 
 /**
- * A run that waits for an approval is still occupied by the agent turn.
+ * A run that waits for an approval is still occupied by the agent turn, and a
+ * mid-turn `error` is only an annotation: liveness is `active`, not the status.
  */
-function busyStatus(status: SessionStatus): boolean {
-  return status === "streaming" || status === "waiting-approval";
-}
-
-function patchStreaming(messages: ChatMessage[], patch: (message: ChatMessage) => ChatMessage) {
-  let index = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === "assistant" && messages[i].status === "streaming") {
-      index = i;
-      break;
-    }
-  }
+function patchStreaming(
+  messages: ChatMessage[],
+  messageId: string | null,
+  patch: (message: ChatMessage) => ChatMessage,
+) {
+  if (!messageId) return messages;
+  const index = messages.findIndex(
+    (message) => message.id === messageId && message.role === "assistant",
+  );
   if (index === -1) return messages;
   const next = [...messages];
   next[index] = patch(next[index]);
@@ -99,17 +96,18 @@ function withTranscript(
 }
 
 /**
- * Patches the streaming assistant message of one session, background included.
+ * Patches one message of one session's transcript, background included.
  * Returns null when there is nothing to patch, so no empty transcript is born
  * for a session the user never opened.
  */
 function patchTranscript(
   state: AppStore,
   sessionId: string,
+  messageId: string | null,
   patch: (message: ChatMessage) => ChatMessage,
 ): Partial<AppStore> | null {
   const before = transcriptOf(state, sessionId);
-  const after = patchStreaming(before, patch);
+  const after = patchStreaming(before, messageId, patch);
   return after === before ? null : withTranscript(state, sessionId, after);
 }
 
@@ -229,7 +227,12 @@ type AppStore = {
   isSessionBusy: (id: string) => boolean;
   /** The text this session has streamed so far, regardless of the visible chat. */
   bufferedText: (id: string) => string;
-  setRunState: (id: string, run: SessionRun) => void;
+  /**
+   * Reloads one session's settled history, side questions and context stats.
+   * `keepMessageId` preserves a just-finished message the backend has not
+   * committed yet, so a reconciliation never blanks the answer.
+   */
+  refreshSessionHistory: (id: string, keepMessageId?: string) => Promise<void>;
 
   togglePin: (id: string) => Promise<void>;
   removeSession: (id: string) => Promise<void>;
@@ -436,33 +439,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     // A live turn owns its transcript: SQLite only knows the settled part, and
     // reloading now would drop the in-flight placeholder and its buffer.
     if (get().isSessionBusy(id)) return;
-    try {
-      const [messages, side, stats] = await Promise.all([
-        api.getMessages(id),
-        api.listSideQuestions(id).catch(() => []),
-        api.getSessionContextStats(id).catch(() => null),
-      ]);
-      const current = get();
-      const known = new Set(messages.map((item) => item.id));
-      // A `send` that raced this read owns messages SQLite has not seen yet:
-      // keep them instead of letting the stale list blank the answer.
-      const live = (current.messagesBySession[id] ?? []).filter(
-        (item) =>
-          !known.has(item.id) &&
-          (item.status === "streaming" || item.id.startsWith("local-")),
-      );
-      set({
-        ...withTranscript(current, id, live.length > 0 ? [...messages, ...live] : messages),
-        ...(current.activeSessionId === id ? { loadingMessages: false } : {}),
-        sideQuestions: { ...current.sideQuestions, [id]: side },
-        ...(stats ? { contextStats: { ...current.contextStats, [id]: stats } } : {}),
-      });
-    } catch (error) {
-      if (get().activeSessionId === id) set({ loadingMessages: false });
-      toast.error("Не удалось загрузить историю", {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await get().refreshSessionHistory(id);
   },
 
   newChat: () => {
@@ -943,18 +920,49 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   sessionStatus: (id) => statusOf(get().runStates, id),
 
-  isSessionBusy: (id) => busyStatus(statusOf(get().runStates, id)),
+  // Liveness, not display status: a mid-turn `error` keeps the turn busy, and a
+  // pending approval blocks the chat even before the first delta arrives.
+  isSessionBusy: (id) => {
+    const run = get().runStates[id];
+    return run !== undefined && (run.active || run.approvals.length > 0);
+  },
 
   bufferedText: (id) => get().runStates[id]?.text ?? "",
 
-  currentApproval: (id) => {
-    const run = get().runStates[id];
-    if (!run || run.status !== "waiting-approval") return null;
-    return run.approvals[0] ?? null;
-  },
+  // A pending approval is always the user's to answer, whatever the status says.
+  currentApproval: (id) => get().runStates[id]?.approvals[0] ?? null,
 
-  setRunState: (id, run) => {
-    set({ runStates: { ...get().runStates, [id]: run } });
+  refreshSessionHistory: async (id, keepMessageId) => {
+    try {
+      const [messages, side, stats] = await Promise.all([
+        api.getMessages(id),
+        api.listSideQuestions(id).catch(() => []),
+        api.getSessionContextStats(id).catch(() => null),
+      ]);
+      const current = get();
+      const known = new Set(messages.map((item) => item.id));
+      // A `send` that raced this read owns messages SQLite has not seen yet:
+      // keep them instead of letting the stale list blank the answer. A turn
+      // that just ended keeps its final row by id even if the write lags.
+      const live = (current.messagesBySession[id] ?? []).filter(
+        (item) =>
+          !known.has(item.id) &&
+          (item.status === "streaming" ||
+            item.id.startsWith("local-") ||
+            item.id === keepMessageId),
+      );
+      set({
+        ...withTranscript(current, id, live.length > 0 ? [...messages, ...live] : messages),
+        ...(current.activeSessionId === id ? { loadingMessages: false } : {}),
+        sideQuestions: { ...current.sideQuestions, [id]: side },
+        ...(stats ? { contextStats: { ...current.contextStats, [id]: stats } } : {}),
+      });
+    } catch (error) {
+      if (get().activeSessionId === id) set({ loadingMessages: false });
+      toast.error("Не удалось загрузить историю", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
   },
 
   send: async (explicitText) => {
@@ -1027,6 +1035,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       [sessionId]: {
         ...emptyRun(),
         status: "streaming",
+        active: true,
         streamingMessageId: placeholder.id,
       },
     };
@@ -1052,7 +1061,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       const run = current.runStates[sessionId];
       const withMessageId: Runs =
-        run && busyStatus(run.status)
+        run && run.active
           ? {
               ...current.runStates,
               [sessionId]: { ...run, streamingMessageId: result.assistantMessageId },
@@ -1092,6 +1101,22 @@ export const useApp = create<AppStore>()((set, get) => ({
     if (!sessionId || !get().isSessionBusy(sessionId)) return;
     try {
       await api.cancelGeneration(sessionId);
+      // The user ended the turn: liveness is cleared here as well as on `done`,
+      // so a lost closing event cannot leave the composer locked. An open
+      // approval is never dropped silently.
+      const run = get().runStates[sessionId];
+      if (run?.active) {
+        set({
+          runStates: {
+            ...get().runStates,
+            [sessionId]: {
+              ...run,
+              active: false,
+              status: run.approvals.length > 0 ? "waiting-approval" : "idle",
+            },
+          },
+        });
+      }
       toast.message("Останавливаю ответ…");
     } catch (error) {
       toast.error("Не удалось остановить генерацию", {
@@ -1104,6 +1129,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     const run = get().runStates[sessionId];
     const approval = run ? approvalFor(get().runStates, sessionId, approvalId) : undefined;
     if (!run || !approval) return;
+    const index = run.approvals.findIndex((item) => item.approvalId === approvalId);
     // Optimistic and strictly one session: only this approval leaves this run,
     // a background chat's own approval is untouched, and the turn goes back to
     // streaming when it still has work (a second approval, or a live turn).
@@ -1111,10 +1137,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     const status: SessionStatus =
       approvals.length > 0
         ? "waiting-approval"
-        : run.status === "error"
-          ? "error"
-          : run.streamingMessageId !== null
-            ? "streaming"
+        : run.active
+          ? "streaming"
+          : run.status === "error"
+            ? "error"
             : "idle";
     set({
       runStates: {
@@ -1125,6 +1151,23 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       await api.respondToolApproval(sessionId, approvalId, approved);
     } catch (error) {
+      // The decision never reached pi: put the approval back where it was so
+      // the user can answer it again instead of losing the turn silently.
+      const latest = get().runStates[sessionId];
+      const restored = [...(latest?.approvals ?? [])];
+      if (!restored.some((item) => item.approvalId === approvalId)) {
+        restored.splice(Math.min(Math.max(index, 0), restored.length), 0, approval);
+      }
+      set({
+        runStates: {
+          ...get().runStates,
+          [sessionId]: {
+            ...(latest ?? run),
+            status: "waiting-approval",
+            approvals: restored,
+          },
+        },
+      });
       toast.error("Не удалось передать решение по инструменту", {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -1490,6 +1533,12 @@ export function handlePiEvent(
 ) {
   const { sessionId, event } = payload;
 
+  // A late event for a chat this client never had (or already deleted) would
+  // only leave an inert run entry behind: ignore it unless the run exists or
+  // the session is still in the list.
+  const previous = get().runStates[sessionId];
+  if (!previous && !get().sessions.some((session) => session.id === sessionId)) return;
+
   // A revision drain is never silent: show the reason even when the chat is in
   // the background, because its warm context (and MCP connections) just went
   // away and the next prompt pays a cold start.
@@ -1509,8 +1558,16 @@ export function handlePiEvent(
   // messages so switching back shows them, and only the visible chat is
   // mirrored into `messages` — a background `done` never rewrites the chat the
   // user is reading.
-  const patchStream = (patch: (message: ChatMessage) => ChatMessage) => {
-    const partial = patchTranscript(get(), sessionId, patch);
+  //
+  // The row to patch is the run's stream target, not "the last message that
+  // still says streaming": an `error` annotates the turn and would otherwise
+  // make every later delta and the closing `done` miss the row.
+  const targetId = previous?.streamingMessageId ?? null;
+  const patchStream = (
+    patch: (message: ChatMessage) => ChatMessage,
+    target: string | null = targetId,
+  ) => {
+    const partial = patchTranscript(get(), sessionId, target, patch);
     if (partial) set(partial);
   };
 
@@ -1560,30 +1617,42 @@ export function handlePiEvent(
       break;
     case "error":
       toast.error("Ошибка агента", { description: event.message });
+      // Annotation, not an ending: keep the row streaming so the rest of the
+      // answer still lands; `done` settles the final status.
       patchStream((message) => ({
         ...message,
         error: event.message,
-        status: "error",
       }));
       void get().refreshContextStats(sessionId);
       break;
     case "done": {
       const run = runStates[sessionId];
-      patchStream((message) => ({
-        ...message,
-        id: event.messageId || message.id,
-        // The run buffer is the truth for this turn: a placeholder re-read from
-        // SQLite may still be empty while the text was streamed in memory.
-        content: run?.text || message.content,
-        thinking: run?.thinking || message.thinking,
-        status: message.error ? "error" : event.stopped ? "stopped" : "done",
-      }));
+      const finishedId = targetId ?? event.messageId;
+      patchStream(
+        (message) => ({
+          ...message,
+          id: event.messageId || message.id,
+          // The run buffer is the truth for this turn: a placeholder re-read from
+          // SQLite may still be empty while the text was streamed in memory.
+          content: run?.text || message.content,
+          thinking: run?.thinking || message.thinking,
+          status: message.error ? "error" : event.stopped ? "stopped" : "done",
+        }),
+        finishedId,
+      );
       void api.listSessions().then((sessions) => {
         set({ sessions });
       });
       void get().refreshSkills();
       void get().refreshSlashCommands();
-      void get().refreshContextStats(sessionId);
+      // A chat opened (or reloaded) mid-turn skipped its settled history and
+      // side questions while the turn owned the transcript. Now that the turn
+      // is over, reconcile that chat; a background one only needs fresh stats.
+      if (get().activeSessionId === sessionId) {
+        void get().refreshSessionHistory(sessionId, finishedId);
+      } else {
+        void get().refreshContextStats(sessionId);
+      }
       break;
     }
     default:

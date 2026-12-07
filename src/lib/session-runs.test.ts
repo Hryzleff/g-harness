@@ -148,6 +148,34 @@ describe("session status priority", () => {
   });
 });
 
+describe("turn liveness", () => {
+  it("keeps a run active across an error and stops it only at done", () => {
+    const streaming = applyPiEvent(runs, "a", { type: "text_delta", delta: "x" });
+    expect(streaming.a.active).toBe(true);
+
+    // An error annotates the turn; it must not clear liveness or the next send
+    // would reset the run and drop the buffer mid-answer.
+    const failed = applyPiEvent(streaming, "a", { type: "error", message: "boom" });
+    expect(failed.a.active).toBe(true);
+    expect(failed.a.status).toBe("error");
+
+    const done = applyPiEvent(failed, "a", { type: "done", messageId: "m1", stopped: false });
+    expect(done.a.active).toBe(false);
+    expect(done.a.status).toBe("error");
+  });
+
+  it("is active while an approval is pending", () => {
+    const pending = applyPiEvent(runs, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    expect(pending.a.active).toBe(true);
+    expect(pending.a.status).toBe("waiting-approval");
+  });
+});
+
 describe("approvalFor", () => {
   it("finds an approval only inside its own session", () => {
     const withA = applyPiEvent(runs, "a", {

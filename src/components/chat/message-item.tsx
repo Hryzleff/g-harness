@@ -82,17 +82,31 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   // clickable while *that* session already has a turn in flight.
   const busy = useApp((state) => state.isSessionBusy(message.sessionId));
   const streaming = message.status === "streaming";
+  // Only the run's own stream target may borrow the buffer: a placeholder that
+  // merely says "streaming" must not show another turn's text.
+  const streamTarget = useApp((state) =>
+    state.runStates[message.sessionId]?.streamingMessageId === message.id
+      ? message.sessionId
+      : null,
+  );
   // While the turn is live the run buffer is the truth: it survives a chat
   // switch even when the transcript placeholder was reloaded in between.
   const buffered = useApp((state) =>
-    message.status === "streaming" ? state.bufferedText(message.sessionId) : "",
+    streamTarget ? state.bufferedText(streamTarget) : "",
+  );
+  const runThinking = useApp((state) =>
+    streamTarget ? (state.runStates[streamTarget]?.thinking ?? "") : "",
   );
   const content = streaming && buffered ? buffered : message.content;
+  const thinking = streaming && runThinking ? runThinking : (message.thinking ?? "");
   const hasLearnProposal =
     !streaming &&
     message.status !== "error" &&
     content.includes("learning_proposal.md");
   const errorText = message.error || content;
+  // A turn that failed mid-stream still has an answer to show: render the text
+  // and the failure note instead of replacing the whole message with the error.
+  const showBody = content.length > 0 && (message.status !== "error" || content !== errorText);
 
   const onCopy = async () => {
     if (await copyText(content)) {
@@ -141,7 +155,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </button>
         </div>
 
-        {message.thinking ? (
+        {thinking ? (
           <Collapsible defaultOpen={false} className="mb-2">
             <div className="overflow-hidden rounded-md border border-dashed border-border/70 bg-muted/10">
               <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[10px] text-muted-foreground transition-colors hover:text-foreground">
@@ -154,7 +168,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <div className="max-h-[240px] overflow-y-auto border-t border-dashed border-border/60 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground/85">
-                  {message.thinking}
+                  {thinking}
                 </div>
               </CollapsibleContent>
             </div>
@@ -165,14 +179,14 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           <ToolCallCard key={call.id} call={call} />
         ))}
 
+        {showBody ? <Markdown content={content} /> : null}
+
         {message.status === "error" ? (
           <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-destructive">
             <Square className="mt-0.5 size-3 shrink-0" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{errorText}</span>
           </div>
-        ) : content ? (
-          <Markdown content={content} />
-        ) : streaming ? (
+        ) : !showBody && streaming ? (
           <TypingDots />
         ) : null}
 
