@@ -79,9 +79,11 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
       // Keep the text streamed so far: the error is an annotation, not a wipe.
       return { ...run, status: "error", lastError: event.message };
     case "done":
+      // pi closes a failed turn with `done` right after `error`; the failure
+      // marker has to outlive that event or the sidebar would never show it.
       return {
         ...run,
-        status: "idle",
+        status: run.status === "error" ? "error" : "idle",
         streamingMessageId: null,
         approvals: [],
       };

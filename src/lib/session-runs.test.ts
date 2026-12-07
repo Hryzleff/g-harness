@@ -107,6 +107,47 @@ describe("statusOf", () => {
   });
 });
 
+describe("session status priority", () => {
+  it("distinguishes streaming, waiting for approval and error", () => {
+    const streaming = applyPiEvent(runs, "a", { type: "text_delta", delta: "x" });
+    const waiting = applyPiEvent(streaming, "a", {
+      type: "tool_approval_request",
+      approvalId: "ap-a",
+      title: "t",
+      message: "m",
+    });
+    const failed = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+
+    expect(statusOf(streaming, "a")).toBe("streaming");
+    expect(statusOf(waiting, "a")).toBe("waiting-approval");
+    expect(statusOf(failed, "a")).toBe("error");
+  });
+
+  it("keeps the failed state after the closing done", () => {
+    const failed = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+    // pi emits `error` and then `done` for a failed turn: the marker must survive
+    // the closing event, otherwise the sidebar never shows the failure.
+    const done = applyPiEvent(failed, "a", { type: "done", messageId: "m1", stopped: false });
+
+    expect(statusOf(done, "a")).toBe("error");
+    expect(done.a.lastError).toBe("boom");
+    expect(statusOf(done, "b")).toBe("idle");
+  });
+
+  it("shows one failure and one live stream at the same time", () => {
+    const failedA = applyPiEvent(runs, "a", { type: "error", message: "boom" });
+    const doneA = applyPiEvent(failedA, "a", {
+      type: "done",
+      messageId: "m-a",
+      stopped: false,
+    });
+    const both = applyPiEvent(doneA, "b", { type: "text_delta", delta: "still here" });
+
+    expect(statusOf(both, "a")).toBe("error");
+    expect(statusOf(both, "b")).toBe("streaming");
+  });
+});
+
 describe("approvalFor", () => {
   it("finds an approval only inside its own session", () => {
     const withA = applyPiEvent(runs, "a", {

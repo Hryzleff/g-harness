@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/input";
 import { ConfirmActions } from "@/components/ui/inline-confirm";
+import type { SessionStatus } from "@/lib/session-runs";
 import { useApp } from "@/lib/store";
 import type { McpServer, Project, Session } from "@/lib/types";
 import { cn, initials, relativeTime } from "@/lib/utils";
@@ -511,6 +512,9 @@ function ChatRow({
   onMove: (id: string, projectId: string | null) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  // The row mirrors this session's own run, so two chats streaming at once are
+  // both visible without opening either of them.
+  const status = useApp((state) => state.sessionStatus(session.id));
   useEffect(() => {
     if (!confirming) return;
     const timer = window.setTimeout(() => setConfirming(false), 4000);
@@ -537,12 +541,13 @@ function ChatRow({
         {session.pinned ? <Pin className="size-3 shrink-0 text-primary/70" /> : null}
         <span
           className={cn(
-            "truncate text-[12.5px] leading-5",
+            "min-w-0 truncate text-[12.5px] leading-5",
             active ? "font-medium text-foreground" : "text-foreground/90",
           )}
         >
           {session.title}
         </span>
+        <SessionActivity status={status} />
       </div>
       <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/65">
         <span className="shrink-0">{relativeTime(session.updatedAt)}</span>
@@ -620,6 +625,42 @@ function ChatRow({
         </div>
       ) : null}
     </div>
+  );
+}
+
+const ACTIVITY: Record<
+  Exclude<SessionStatus, "idle">,
+  { label: string; dot: string; tone: string }
+> = {
+  streaming: {
+    label: "streaming",
+    dot: "animate-pulse-dot bg-info",
+    tone: "text-info/90",
+  },
+  "waiting-approval": {
+    label: "waiting approval",
+    dot: "bg-warning",
+    tone: "text-warning",
+  },
+  error: {
+    label: "error",
+    dot: "bg-destructive",
+    tone: "text-destructive",
+  },
+};
+
+function SessionActivity({ status }: { status: SessionStatus }) {
+  if (status === "idle") return null;
+  const activity = ACTIVITY[status];
+  return (
+    <span
+      className={cn("ml-auto flex shrink-0 items-center gap-1", activity.tone)}
+      title={activity.label}
+      aria-label={`Статус: ${activity.label}`}
+    >
+      <span className={cn("size-1.5 rounded-full", activity.dot)} />
+      <span className="text-[9.5px] font-medium leading-none">{activity.label}</span>
+    </span>
   );
 }
 
