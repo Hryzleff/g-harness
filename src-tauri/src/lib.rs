@@ -24,10 +24,12 @@ use tauri::Manager;
 
 use crate::db::Db;
 use crate::pi_bridge::PiBridge;
+use crate::pi_pool::PiPool;
 
 pub struct AppState {
     pub db: Arc<Db>,
     pub bridge: Arc<PiBridge>,
+    pub pool: Arc<PiPool>,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
 }
@@ -47,6 +49,7 @@ pub fn run() {
             app.manage(AppState {
                 db: Arc::new(db),
                 bridge: Arc::new(PiBridge::default()),
+                pool: Arc::new(PiPool::new()),
                 config_dir: data_dir,
                 runtime_dir,
             });

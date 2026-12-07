@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use tokio::process::{Child, ChildStdin};
 
 use crate::error::AppError;
 
@@ -324,6 +327,154 @@ pub fn drift_verdict(
     }
 }
 
+/// Everything the tasks around a process need to know about it: the spawn-time
+/// configuration it serves, whether a turn is in flight, the pi session file it
+/// reported, and the assistant message currently being streamed.
+pub struct RuntimeState {
+    pub revision: ConfigRevision,
+    pub busy: bool,
+    pub session_file: Option<PathBuf>,
+    pub current_assistant: Option<String>,
+}
+
+/// One live `pi --mode rpc` process plus the channels the surrounding tasks talk
+/// to it over. The process outlives a single turn: it stays registered until it
+/// exits, the configuration changes, the chat is closed or it goes idle.
+pub struct PiRuntime {
+    pub child: Mutex<Child>,
+    pub stdin: Mutex<ChildStdin>,
+    /// JSONL lines queued by [`PiPool::write`], drained front to back by the
+    /// writer task. A plain `Vec` is enough: the queue is per process, and the
+    /// writer is the only consumer.
+    pub pending: Mutex<Vec<String>>,
+    pub state: Arc<Mutex<RuntimeState>>,
+    pub session_dir: PathBuf,
+}
+
+/// Lock a pool mutex, ignoring poisoning. A task that panicked while holding one
+/// must not brick the chat for the rest of the app's life: the guarded values
+/// (`Child`, the pending queue, the state flags) are not left half-updated by an
+/// interrupted push or `try_wait`.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn not_running(session_id: &str) -> AppError {
+    AppError::Other(format!(
+        "pi is not running for session {session_id}; start a prompt first"
+    ))
+}
+
+/// The live processes, one per chat, and the pool bookkeeping that decides when
+/// one is evicted. `deferStart` is implicit: nothing is spawned until a runtime
+/// is registered, so a chat that never sends a prompt costs no process.
+#[derive(Default)]
+pub struct PiPool {
+    runtimes: Mutex<HashMap<String, Arc<PiRuntime>>>,
+    state: Mutex<PoolState>,
+}
+
+impl PiPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take ownership of the process for `session_id`. A runtime displaced by a
+    /// replaced one is killed first: one live process per chat, always.
+    pub fn register(&self, session_id: &str, runtime: PiRuntime) {
+        let revision = lock(&runtime.state).revision;
+        let displaced = lock(&self.runtimes).insert(session_id.to_string(), Arc::new(runtime));
+        if let Some(displaced) = displaced {
+            let _ = lock(&displaced.child).start_kill();
+        }
+        lock(&self.state).touch(session_id, revision, Instant::now());
+    }
+
+    pub fn get(&self, session_id: &str) -> Option<Arc<PiRuntime>> {
+        lock(&self.runtimes).get(session_id).cloned()
+    }
+
+    /// A tracked runtime whose process has not exited. A process that died on its
+    /// own is reported dead here but stays registered until [`Self::drop_session`],
+    /// so the caller can still tell "crashed" from "never started".
+    pub fn is_alive(&self, session_id: &str) -> bool {
+        let Some(runtime) = self.get(session_id) else {
+            return false;
+        };
+        let alive = matches!(lock(&runtime.child).try_wait(), Ok(None));
+        alive
+    }
+
+    pub fn is_busy(&self, session_id: &str) -> bool {
+        let Some(runtime) = self.get(session_id) else {
+            return false;
+        };
+        // Bound to a local so the guard drops before `runtime` does.
+        let busy = lock(&runtime.state).busy;
+        busy
+    }
+
+    /// Evict the chat's process now: remove the entry, ask the process to exit
+    /// and drop the bookkeeping. Evicting a chat that has no process is a no-op,
+    /// so callers may fire this on `delete_session` without checking first.
+    pub fn drop_session(&self, session_id: &str) {
+        let runtime = lock(&self.runtimes).remove(session_id);
+        if let Some(runtime) = runtime {
+            let _ = lock(&runtime.child).start_kill();
+        }
+        lock(&self.state).forget(session_id);
+    }
+
+    /// Drop every process idle for at least [`idle_timeout`] and not in the
+    /// middle of a turn.
+    pub fn reap_idle(&self) {
+        let now = Instant::now();
+        let victims = {
+            let state = lock(&self.state);
+            // Safe against self-deadlock: `is_busy` reads the runtime map and the
+            // per-runtime state, never `self.state` again.
+            state.expired(now, idle_timeout(), &|id| self.is_busy(id))
+        };
+        for session_id in victims {
+            self.drop_session(&session_id);
+        }
+    }
+
+    /// Queue one JSONL command for `session_id`.
+    ///
+    /// Deliberately synchronous: Tauri commands call this off the async runtime,
+    /// and the writer task drains [`PiRuntime::pending`] between turns. Nothing is
+    /// invented when no process is running — the caller gets an error and the chat
+    /// has to start a prompt first.
+    pub fn write(&self, session_id: &str, payload: &serde_json::Value) -> Result<(), AppError> {
+        let Some(runtime) = self.get(session_id) else {
+            return Err(not_running(session_id));
+        };
+        // A registered runtime whose process exited would accept the line and
+        // never answer it; surface that as the same error instead of hanging.
+        if !matches!(lock(&runtime.child).try_wait(), Ok(None)) {
+            return Err(not_running(session_id));
+        }
+        let mut line = serde_json::to_string(payload)?;
+        line.push('\n');
+        let revision = lock(&runtime.state).revision;
+        lock(&runtime.pending).push(line);
+        // A queued command is a use: refresh `last_used` so an actively driven
+        // chat is not reaped for idleness right after a long turn.
+        lock(&self.state).touch(session_id, revision, Instant::now());
+        Ok(())
+    }
+
+    /// The pi session file the live process reported, if any.
+    pub fn runtime_session_file(&self, session_id: &str) -> Option<PathBuf> {
+        let runtime = self.get(session_id)?;
+        let session_file = lock(&runtime.state).session_file.clone();
+        session_file
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +761,32 @@ mod tests {
         assert_eq!(
             drift_verdict(expected, Some("C:/rt/pi/s1/sessions/x.jsonl"), None, &[]),
             DriftVerdict::Consistent
+        );
+    }
+
+    #[test]
+    fn pool_reports_no_runtime_before_the_first_prompt() {
+        let pool = PiPool::new();
+        assert!(!pool.is_alive("s1"));
+        assert!(!pool.is_busy("s1"));
+        assert!(pool
+            .write("s1", &serde_json::json!({"type":"abort"}))
+            .is_err());
+        assert!(pool.runtime_session_file("s1").is_none());
+        pool.drop_session("s1"); // must not panic on a missing session
+    }
+
+    #[test]
+    fn writing_without_a_runtime_names_the_session_and_the_fix() {
+        // The exact wording is part of the contract: the UI shows it verbatim.
+        let pool = PiPool::new();
+        let message = pool
+            .write("s1", &serde_json::json!({"type": "abort"}))
+            .expect_err("no runtime")
+            .to_string();
+        assert_eq!(
+            message,
+            "pi is not running for session s1; start a prompt first"
         );
     }
 
