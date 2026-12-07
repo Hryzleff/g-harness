@@ -182,7 +182,8 @@ Abort the current turn (the process stays alive):
 ```
 
 Compact the live session (the bridge awaits the reply for up to 180 s and
-persists `compactionEpoch` / `firstKeptEntryId`; `success:false` is an error):
+persists its `firstKeptEntryId`; pi reports no compaction epoch, and
+`success:false` is an error):
 
 ```json
 {"id":"compact-2","type":"compact"}
@@ -271,8 +272,8 @@ the model context. The two are tied together by these columns:
 - `sessions.pi_session_path` — the file `pi` reported from `get_state` when the chat's process
   was created or adopted.
 - `sessions.pi_leaf_id` — the `leafId` reported by `get_entries` after every `agent_settled`.
-- `sessions.compaction_epoch` / `sessions.first_kept_entry_id` — bookkeeping from the awaited
-  `compact` response.
+- `sessions.first_kept_entry_id` — the `firstKeptEntryId` from the awaited `compact` response.
+  pi exposes no compaction epoch, so the column is the whole compaction bookkeeping.
 
 On a cold start the bridge verifies the binding *before* the first prompt:
 

@@ -133,10 +133,12 @@ impl PiBridge {
     /// `abort` is acknowledged only once pi is idle again, so awaiting it hands
     /// the process over cleanly to a follow-up prompt. A session with no
     /// process, or a registered process that already exited, is already
-    /// stopped: the dead registration is dropped and the call succeeds instead
-    /// of hanging on an abort nobody can answer. A live process that does not
-    /// acknowledge the abort (including the 10 s timeout) is an error: the
-    /// caller must not send a prompt into an agent that may still be streaming.
+    /// stopped: the call succeeds without waiting on an abort nobody can
+    /// answer. A dead registration is dropped only when no turn is streaming on
+    /// it; otherwise it stays so the reader can still close that turn. A live
+    /// process that does not acknowledge the abort (including the 10 s timeout)
+    /// is an error: the caller must not send a prompt into an agent that may
+    /// still be streaming.
     pub async fn cancel(&self, pool: &PiPool, session_id: &str) -> Result<(), AppError> {
         if let Some(flag) = self.cancellation.lock().unwrap().get(session_id) {
             flag.store(true, Ordering::SeqCst);
@@ -145,9 +147,16 @@ impl PiBridge {
             return Ok(());
         };
         if !pool.is_alive(session_id) {
-            // A crashed-but-registered process can never answer `abort`; leaving
-            // it registered would make this call (and every later send) wait
-            // for a reply that will never come.
+            // A crashed-but-registered process can never answer `abort`. If a
+            // turn is still streaming on it, the reader's `handle_exit` needs
+            // this registration to upgrade its `Weak` and close the assistant
+            // row; dropping it here would leave that row `streaming` forever.
+            // The dead process still cannot answer, so report success either way.
+            if self.turn_for(&runtime).is_some() {
+                return Ok(());
+            }
+            // No turn to close: forgetting the dead process unblocks every
+            // later send instead of waiting for a reply that will never come.
             pool.drop_session(session_id);
             return Ok(());
         }
@@ -1459,33 +1468,14 @@ fn response_cancelled(value: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Compaction bookkeeping reported with the `compact` response. Older or
-/// partial shapes yield `None` instead of fabricating a value; the caller keeps
-/// whatever is already stored.
-fn compaction_facts(value: &Value) -> (Option<i64>, Option<String>) {
-    let data = value.get("data");
-    let epoch = data
-        .and_then(|data| data.get("compactionEpoch"))
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            data.and_then(|data| data.get("epoch"))
-                .and_then(Value::as_i64)
-        })
-        .or_else(|| {
-            data.and_then(|data| data.get("compaction"))
-                .and_then(|compaction| compaction.get("epoch"))
-                .and_then(Value::as_i64)
-        });
-    let first_kept = ["firstKeptEntryId", "firstKeptEntryID"]
-        .iter()
-        .find_map(|key| data.and_then(|data| data.get(*key)).and_then(Value::as_str))
-        .or_else(|| {
-            data.and_then(|data| data.get("compaction"))
-                .and_then(|compaction| compaction.get("firstKeptEntryId"))
-                .and_then(Value::as_str)
-        })
-        .map(str::to_string);
-    (epoch, first_kept)
+/// `firstKeptEntryId` reported with a successful `compact` response. pi has no
+/// compaction epoch, and a response without the field yields `None` so the
+/// caller keeps whatever is already stored.
+fn first_kept_entry_id(value: &Value) -> Option<String> {
+    value
+        .pointer("/data/firstKeptEntryId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Start the single warm spare for a settled chat. The spare gets its own empty
@@ -2303,8 +2293,9 @@ impl PiBridge {
                 "context compaction failed: {detail}"
             )));
         }
-        let (epoch, first_kept) = compaction_facts(&response);
-        db.set_compaction_facts(session_id, epoch, first_kept.as_deref())?;
+        if let Some(first_kept) = first_kept_entry_id(&response) {
+            db.set_first_kept_entry_id(session_id, &first_kept)?;
+        }
         Ok(())
     }
 }
@@ -3084,22 +3075,26 @@ mod tests {
     }
 
     #[test]
-    fn reads_compaction_facts_from_the_compact_response() {
-        let (epoch, first_kept) = compaction_facts(&json!({
-            "success": true,
-            "data": { "compactionEpoch": 3, "firstKeptEntryId": "entry-9" }
-        }));
-        assert_eq!(epoch, Some(3));
-        assert_eq!(first_kept.as_deref(), Some("entry-9"));
+    fn reads_first_kept_entry_id_from_the_compact_response() {
+        // The shape pi actually emits: summary + firstKeptEntryId + token
+        // estimates + usage + details, with no compaction epoch.
+        assert_eq!(
+            first_kept_entry_id(&json!({
+                "success": true,
+                "data": {
+                    "summary": "…",
+                    "firstKeptEntryId": "entry-9",
+                    "tokensBefore": 1200,
+                    "estimatedTokensAfter": 300,
+                    "usage": {},
+                    "details": {}
+                }
+            })),
+            Some("entry-9".to_string())
+        );
 
-        let (epoch, first_kept) = compaction_facts(&json!({
-            "data": { "compaction": { "epoch": 4, "firstKeptEntryId": "entry-10" } }
-        }));
-        assert_eq!(epoch, Some(4));
-        assert_eq!(first_kept.as_deref(), Some("entry-10"));
-
-        // An older response shape must not invent bookkeeping.
-        assert_eq!(compaction_facts(&json!({ "success": true })), (None, None));
+        // A response without the field must not invent bookkeeping.
+        assert_eq!(first_kept_entry_id(&json!({ "success": true })), None);
     }
 
     #[cfg(windows)]
@@ -3145,6 +3140,68 @@ mod tests {
             .expect("cancel must not wait for an abort a dead process cannot answer")
             .expect("a dead runtime is already stopped");
         assert!(pool.get("s1").is_none(), "the dead runtime is forgotten");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_a_dead_runtime_keeps_it_while_a_turn_is_registered() {
+        use std::process::Stdio;
+        let pool = PiPool::new();
+        let mut child = tokio::process::Command::new("cmd")
+            .arg("/C")
+            .arg("ping")
+            .arg("-n")
+            .arg("10")
+            .arg("127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn ping");
+        let stdin = child.stdin.take().expect("stdin");
+        let runtime = pool.register(
+            "s1",
+            PiRuntime::new(
+                child,
+                stdin,
+                ConfigRevision(1),
+                PathBuf::from("C:/rt/pi/s1/sessions"),
+                "s1".to_string(),
+            ),
+        );
+        let _ = runtime.child.lock().unwrap().start_kill();
+        for _ in 0..200 {
+            if !pool.is_alive("s1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!pool.is_alive("s1"), "the child must be dead before cancel");
+
+        let bridge = PiBridge::default();
+        // A turn is still streaming on the dead process: its reader's
+        // `handle_exit` upgrades the same `Weak`, so the registration must stay
+        // or the assistant row would never be closed.
+        assert!(bridge.begin_turn(Arc::new(TurnContext {
+            session_id: "s1".into(),
+            assistant_message_id: "m1".into(),
+            owner: runtime.owner_id(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            context_window: None,
+            head_lines: 0,
+            tail_lines: 0,
+            servers: Vec::new(),
+        })));
+
+        bridge
+            .cancel(&pool, "s1")
+            .await
+            .expect("a dead runtime is already stopped");
+        assert!(
+            pool.get("s1").is_some(),
+            "the registration must survive while its turn is streaming"
+        );
     }
 
     #[test]

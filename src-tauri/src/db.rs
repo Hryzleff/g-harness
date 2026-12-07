@@ -70,7 +70,6 @@ impl Db {
                 goal        TEXT,
                 pi_session_path TEXT,
                 pi_leaf_id  TEXT,
-                compaction_epoch INTEGER NOT NULL DEFAULT 0,
                 first_kept_entry_id TEXT,
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
@@ -256,12 +255,6 @@ impl Db {
         }
         if !column_exists(&conn, "sessions", "pi_leaf_id") {
             conn.execute("ALTER TABLE sessions ADD COLUMN pi_leaf_id TEXT", [])?;
-        }
-        if !column_exists(&conn, "sessions", "compaction_epoch") {
-            conn.execute(
-                "ALTER TABLE sessions ADD COLUMN compaction_epoch INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
         }
         if !column_exists(&conn, "sessions", "first_kept_entry_id") {
             conn.execute(
@@ -573,35 +566,32 @@ impl Db {
         Ok(leaf)
     }
 
-    /// Compaction bookkeeping reported by pi after a `/compact`. A missing part
-    /// of the report keeps the stored value instead of erasing it.
-    pub fn set_compaction_facts(
+    /// `firstKeptEntryId` reported by pi after a `/compact`. pi exposes no
+    /// compaction epoch, so this column is the whole compaction bookkeeping;
+    /// a response without it leaves the stored value alone.
+    pub fn set_first_kept_entry_id(
         &self,
         session_id: &str,
-        epoch: Option<i64>,
-        first_kept_entry_id: Option<&str>,
+        first_kept_entry_id: &str,
     ) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE sessions SET
-                compaction_epoch = COALESCE(?2, compaction_epoch),
-                first_kept_entry_id = COALESCE(?3, first_kept_entry_id)
-             WHERE id = ?1",
-            params![session_id, epoch, first_kept_entry_id],
+            "UPDATE sessions SET first_kept_entry_id = ?2 WHERE id = ?1",
+            params![session_id, first_kept_entry_id],
         )?;
         Ok(())
     }
 
-    pub fn compaction_facts(&self, session_id: &str) -> Result<(i64, Option<String>), AppError> {
+    pub fn first_kept_entry_id(&self, session_id: &str) -> Result<Option<String>, AppError> {
         let conn = self.conn.lock().unwrap();
-        let facts = conn
+        let id = conn
             .query_row(
-                "SELECT compaction_epoch, first_kept_entry_id FROM sessions WHERE id = ?1",
+                "SELECT first_kept_entry_id FROM sessions WHERE id = ?1",
                 params![session_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| row.get::<_, Option<String>>(0),
             )
             .optional()?;
-        Ok(facts.unwrap_or((0, None)))
+        Ok(id.flatten())
     }
 
     pub fn message_count(&self, session_id: &str) -> Result<i64, AppError> {
@@ -2074,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn stores_compaction_facts_and_defaults_them_for_old_rows() {
+    fn stores_first_kept_entry_id_and_defaults_it_for_old_rows() {
         let db = Db::open_in_memory().expect("db");
         let session = db
             .insert_session(&NewSession {
@@ -2087,22 +2077,12 @@ mod tests {
                 project_id: None,
             })
             .expect("session");
+        assert_eq!(db.first_kept_entry_id(&session.id).expect("defaults"), None);
+        db.set_first_kept_entry_id(&session.id, "entry-7")
+            .expect("entry");
         assert_eq!(
-            db.compaction_facts(&session.id).expect("defaults"),
-            (0, None)
-        );
-        db.set_compaction_facts(&session.id, Some(2), Some("entry-7"))
-            .expect("facts");
-        assert_eq!(
-            db.compaction_facts(&session.id).expect("facts"),
-            (2, Some("entry-7".to_string()))
-        );
-        // A partial report keeps what was already stored.
-        db.set_compaction_facts(&session.id, Some(3), None)
-            .expect("epoch only");
-        assert_eq!(
-            db.compaction_facts(&session.id).expect("facts"),
-            (3, Some("entry-7".to_string()))
+            db.first_kept_entry_id(&session.id).expect("entry"),
+            Some("entry-7".to_string())
         );
     }
 

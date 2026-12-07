@@ -243,8 +243,8 @@ pub fn delete_session(
 ) -> Result<(), AppError> {
     // A spare belongs to a working directory, not to a chat. Deleting this chat
     // must only retire the spare it prepared; a spare another chat in the same
-    // folder can adopt stays. A chat without a project has a per-chat workspace,
-    // so no shared spare can belong to it.
+    // folder can adopt stays. A chat without a project runs in its own fallback
+    // workspace, so that directory can only hold this chat's spare.
     let working_dir = state
         .db
         .get_session(&session_id)
@@ -266,6 +266,15 @@ pub fn delete_session(
     state.pool.drop_session(&session_id);
     if let Some(dir) = working_dir.as_deref() {
         state.pool.drop_spare_for(dir);
+    } else {
+        // A project-less chat runs in its own fallback workspace, so a spare
+        // keyed to that directory can only belong to this chat.
+        let dir = state
+            .runtime_dir
+            .join("pi")
+            .join(pi_pool::safe_session_key(&session_id))
+            .join("workspace");
+        state.pool.drop_spare_for(&dir);
     }
 
     state.db.delete_session(&session_id)?;
