@@ -111,6 +111,7 @@ pub fn run() {
             commands::send_prompt,
             commands::cancel_generation,
             commands::respond_tool_approval,
+            commands::open_project_path,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the G Harness app");

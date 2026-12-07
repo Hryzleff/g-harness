@@ -12,7 +12,10 @@ import {
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeSanitize from "rehype-sanitize";
+import type { Options as SanitizeSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import { toast } from "sonner";
+import { openProjectPath } from "@/lib/api";
 import {
   HTML_PREVIEW_SANDBOX,
   htmlSrcDoc,
@@ -20,6 +23,7 @@ import {
   sanitizeLink,
   sanitizeSchema,
 } from "@/lib/markdown-safety";
+import { fileLinkTarget, remarkFilePaths } from "@/lib/remark-file-paths";
 import { cn, copyText } from "@/lib/utils";
 
 const LANGUAGE_LABELS: Record<string, string> = {
@@ -259,6 +263,19 @@ function InlineCode({ className, children }: { className?: string; children?: Re
   return <code>{children}</code>;
 }
 
+/**
+ * The chat schema extends the shared one with the internal `gh-file:` scheme,
+ * which `remarkFilePaths` uses to mark project paths. It is never navigated to:
+ * the `a` renderer turns it into a command call.
+ */
+const CHAT_SANITIZE_SCHEMA: SanitizeSchema = {
+  ...sanitizeSchema,
+  protocols: {
+    ...sanitizeSchema.protocols,
+    href: [...(sanitizeSchema.protocols?.href ?? []), "gh-file"],
+  },
+};
+
 const components: Components = {
   pre: PreBlock,
   code: InlineCode,
@@ -268,6 +285,25 @@ const components: Components = {
     </div>
   ),
   a: ({ href, children }) => {
+    const target = fileLinkTarget(href);
+    if (target) {
+      return (
+        <a
+          href={href}
+          role="button"
+          title={target.line ? `Открыть ${target.path}:${target.line}` : `Открыть ${target.path}`}
+          onClick={(event) => {
+            event.preventDefault();
+            void openProjectPath(target.path).catch((cause) => {
+              toast.error(cause instanceof Error ? cause.message : String(cause));
+            });
+          }}
+          className="cursor-pointer text-foreground underline decoration-dotted underline-offset-2 hover:text-primary"
+        >
+          {children}
+        </a>
+      );
+    }
     const safe = sanitizeLink(href);
     if (!safe) return <>{children}</>;
     return (
@@ -281,7 +317,7 @@ const components: Components = {
 // Sanitizing runs before highlighting: the schema is what decides which raw
 // HTML/attributes survive, and highlight.js only adds class names afterwards.
 type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
-const BASE_REHYPE_PLUGINS: RehypePlugins = [[rehypeSanitize, sanitizeSchema]];
+const BASE_REHYPE_PLUGINS: RehypePlugins = [[rehypeSanitize, CHAT_SANITIZE_SCHEMA]];
 const HIGHLIGHT_PLUGINS: RehypePlugins = [
   ...BASE_REHYPE_PLUGINS,
   [rehypeHighlight, { ignoreMissing: true, detect: true }],
@@ -295,7 +331,7 @@ export function Markdown({ content, className }: { content: string; className?: 
   return (
     <div className={cn("markdown", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkFilePaths]}
         rehypePlugins={rehypePlugins}
         components={components}
       >

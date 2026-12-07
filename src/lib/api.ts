@@ -238,6 +238,11 @@ export async function pickFolder(): Promise<string | null> {
   return typeof selection === "string" ? selection : null;
 }
 
+/** Opens an existing file with the OS default handler. */
+export async function openProjectPath(path: string): Promise<void> {
+  await call<void>("open_project_path", { path });
+}
+
 export async function getPiStatus(): Promise<PiStatus> {
   return call<PiStatus>("get_pi_status");
 }

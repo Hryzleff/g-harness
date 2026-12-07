@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, State};
 
@@ -1141,6 +1141,73 @@ fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
     crate::pi_bridge::emit_now(app, session_id, event);
 }
 
+/// Resolves a path a click in chat is allowed to open. Only an existing *file*
+/// qualifies: a directory or a stale path must fail loudly instead of silently
+/// launching something else (an OS would happily show a folder or do nothing).
+fn file_to_open(path: &str) -> Result<PathBuf, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Other("A file path is required".into()));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err(AppError::Other(format!(
+            "File not found: {}",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+/// Opens a project file in the OS default application, never in the webview.
+///
+/// The command is a dedicated Tauri command instead of an opener plugin so the
+/// app keeps a single allow-list point: the target must exist and be a file.
+#[tauri::command]
+pub fn open_project_path(path: String) -> Result<(), AppError> {
+    let path = file_to_open(&path)?;
+    open_with_os(&path)
+}
+
+#[cfg(target_os = "windows")]
+fn open_with_os(path: &Path) -> Result<(), AppError> {
+    use std::os::windows::process::CommandExt;
+
+    // `start` takes its first quoted argument as the window title, so a quoted
+    // path would only retitle the window and open nothing; the empty title keeps
+    // the path as the document. The path is passed as its own argv entry (never
+    // interpolated into a command string) and `CREATE_NO_WINDOW` stops a console
+    // from flashing on every click.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+#[cfg(target_os = "macos")]
+fn open_with_os(path: &Path) -> Result<(), AppError> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_with_os(path: &Path) -> Result<(), AppError> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
 fn normalize_folder(path: &str) -> Result<String, AppError> {
     let path = Path::new(path);
     if !path.is_absolute() {
@@ -1578,6 +1645,21 @@ mod tests {
             project_id: None,
         })
         .expect("session")
+    }
+
+    #[test]
+    fn open_project_path_requires_an_existing_file() {
+        assert!(file_to_open("   ").is_err());
+        let missing = std::env::temp_dir().join(format!("gh-open-{}", uuid::Uuid::new_v4()));
+        assert!(file_to_open(&missing.display().to_string()).is_err());
+        // A directory is a valid path but not a file to open.
+        assert!(file_to_open(&std::env::temp_dir().display().to_string()).is_err());
+
+        let file = std::env::temp_dir().join(format!("gh-open-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "x").expect("write");
+        let resolved = file_to_open(&format!("  {}  ", file.display())).expect("existing file");
+        assert_eq!(resolved, file);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
