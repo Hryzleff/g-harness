@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -11,6 +12,9 @@ use crate::security;
 
 /// The `app_settings` key a session without a project falls back to.
 pub const MASKING_SETTING: &str = "masking_json";
+
+/// The `app_settings` key guarding the one-time hermetic isolation migration.
+pub const HERMETIC_MIGRATION_KEY: &str = "hermetic_isolation_v1";
 
 /// Parses a stored masking policy without accepting a typo as a default.
 ///
@@ -87,6 +91,7 @@ impl Db {
         };
         db.init()?;
         db.seed()?;
+        db.run_hermetic_isolation_v1()?;
         Ok(db)
     }
 
@@ -100,6 +105,7 @@ impl Db {
         };
         db.init()?;
         db.seed()?;
+        db.run_hermetic_isolation_v1()?;
         Ok(db)
     }
 
@@ -238,18 +244,6 @@ impl Db {
                 updated_at                  TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS skills (
-                id             TEXT PRIMARY KEY,
-                name           TEXT NOT NULL,
-                description    TEXT NOT NULL,
-                instructions   TEXT NOT NULL,
-                scope          TEXT NOT NULL DEFAULT 'global',
-                project_id     TEXT REFERENCES projects(id) ON DELETE CASCADE,
-                token_estimate INTEGER NOT NULL DEFAULT 0,
-                enabled        INTEGER NOT NULL DEFAULT 1,
-                created_at     TEXT NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS audit_log (
                 id         TEXT PRIMARY KEY,
                 session_id TEXT,
@@ -271,7 +265,6 @@ impl Db {
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_tool_calls_message ON tool_calls(message_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(pinned DESC, updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_skills_project ON skills(project_id);
             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_side_questions_session ON side_questions(session_id, created_at);
             "#,
@@ -1229,31 +1222,15 @@ impl Db {
         Ok(())
     }
 
-    pub fn skill(&self, id: &str) -> Result<Skill, AppError> {
-        let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            "SELECT id, name, description, instructions, scope, project_id, token_estimate, enabled
-             FROM skills WHERE id = ?1",
-            params![id],
-            row_to_skill,
-        )
-        .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => AppError::Other("Skill not found".into()),
-            other => other.into(),
-        })
-    }
-
-    pub fn toggle_project_skill(
+    /// Writes one skill ID into a project's enabled list. Discovery and the
+    /// commands own validation; this method only persists the JSON array.
+    pub fn set_project_skill_enabled(
         &self,
         project_id: &str,
         skill_id: &str,
         enabled: bool,
     ) -> Result<(), AppError> {
         let project = self.project(project_id)?;
-        let skill = self.skill(skill_id)?;
-        if skill.scope == "project" && skill.project_id.as_deref() != Some(project_id) {
-            return Err(AppError::denied("Project skill belongs to another project"));
-        }
         let mut enabled_ids = project.enabled_skill_ids;
         if enabled {
             if !enabled_ids.iter().any(|id| id == skill_id) {
@@ -1268,34 +1245,6 @@ impl Db {
             params![project_id, serde_json::to_string(&enabled_ids)?, now_iso()],
         )?;
         Ok(())
-    }
-
-    pub fn create_project_skill(&self, input: &CreateSkillInput) -> Result<Skill, AppError> {
-        // The project must exist before the skill row is inserted.
-        let _ = self.project(&input.project_id)?;
-        let id = format!("skill-{}", uuid::Uuid::new_v4());
-        let token_estimate =
-            ((input.description.chars().count() + input.instructions.chars().count()) / 4).max(1)
-                as u32;
-        {
-            let conn = self.conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO skills
-                 (id, name, description, instructions, scope, project_id, token_estimate, enabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, 'project', ?5, ?6, 1, ?7)",
-                params![
-                    id,
-                    input.name,
-                    input.description,
-                    input.instructions,
-                    input.project_id,
-                    token_estimate,
-                    now_iso()
-                ],
-            )?;
-        }
-        self.toggle_project_skill(&input.project_id, &id, true)?;
-        self.skill(&id)
     }
 
     pub fn log_audit(
@@ -1367,6 +1316,115 @@ impl Db {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// One-time cleanup of artifacts imported from other agent harnesses.
+    ///
+    /// Guarded by [`HERMETIC_MIGRATION_KEY`]: it runs once, in a transaction,
+    /// and a second call is a no-op. [`Db::open`] and [`Db::open_in_memory`]
+    /// call it after the column migrations so every connection sees the same
+    /// owned state.
+    pub fn run_hermetic_isolation_v1(&self) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![HERMETIC_MIGRATION_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Ok(());
+        }
+
+        let tx = conn.transaction()?;
+
+        // 1. Only rows created by G Harness may survive.
+        let removed: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM mcp_configs WHERE id NOT LIKE 'mcp-%'")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for id in &removed {
+            tx.execute("DELETE FROM mcp_configs WHERE id = ?1", params![id])?;
+        }
+
+        // 2. No project or session may still reference a removed server.
+        let remaining: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM mcp_configs")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<HashSet<_>, _>>()?
+        };
+        let project_servers: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, mcp_ids FROM projects")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, raw) in project_servers {
+            let ids: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            let kept: Vec<String> = ids
+                .into_iter()
+                .filter(|server_id| remaining.contains(server_id))
+                .collect();
+            tx.execute(
+                "UPDATE projects SET mcp_ids = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(&kept)?],
+            )?;
+        }
+        let session_servers: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, mcp_ids FROM sessions")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, raw) in session_servers {
+            let ids: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            let kept: Vec<String> = ids
+                .into_iter()
+                .filter(|server_id| remaining.contains(server_id))
+                .collect();
+            tx.execute(
+                "UPDATE sessions SET mcp_ids = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(&kept)?],
+            )?;
+        }
+
+        // 3. Every surviving server is owned by G Harness.
+        tx.execute("UPDATE mcp_configs SET category = 'managed'", [])?;
+
+        // 4. Keep only skill IDs that still resolve in the owned stores, and
+        //    map legacy `skill-file:` entries that point into a repo store.
+        let project_skills: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, enabled_skill_ids FROM projects")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, raw) in project_skills {
+            let rewritten = rewrite_enabled_skill_ids(self.config_dir(), &id, &raw)?;
+            tx.execute(
+                "UPDATE projects SET enabled_skill_ids = ?2 WHERE id = ?1",
+                params![id, rewritten],
+            )?;
+        }
+
+        // 5. The migration never auto-enables a global skill.
+        tx.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value)
+             VALUES ('global_enabled_skill_ids', '[]')",
+            [],
+        )?;
+
+        // 6. The dead SQLite skill table is never read again.
+        tx.execute("DROP TABLE IF EXISTS skills", [])?;
+
+        // 7. Mark complete.
+        tx.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![HERMETIC_MIGRATION_KEY],
+        )?;
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -1674,6 +1732,78 @@ fn normalize_json(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// Rewrites one project's `enabled_skill_ids` against the owned stores.
+///
+/// `global:` and `project:` IDs survive only while their `SKILL.md` exists,
+/// `repo:` IDs only while their canonical directory exists, and legacy
+/// `skill-file:` IDs map to a repo ID only when they point into a
+/// `.g-harness/skills/` store. Everything else is a stale dead reference.
+fn rewrite_enabled_skill_ids(
+    config_dir: &Path,
+    project_id: &str,
+    raw: &str,
+) -> Result<String, AppError> {
+    let ids: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
+    let mut kept: Vec<String> = Vec::new();
+    for id in ids {
+        if let Some(slug) = id.strip_prefix("global:") {
+            if !slug.is_empty()
+                && config_dir
+                    .join("skills")
+                    .join(slug)
+                    .join("SKILL.md")
+                    .is_file()
+            {
+                kept.push(id);
+            }
+        } else if let Some(rest) = id.strip_prefix("project:") {
+            let Some((owner, slug)) = rest.split_once(':') else {
+                continue;
+            };
+            if owner == project_id
+                && !slug.is_empty()
+                && config_dir
+                    .join("projects")
+                    .join(owner)
+                    .join("skills")
+                    .join(slug)
+                    .join("SKILL.md")
+                    .is_file()
+            {
+                kept.push(id);
+            }
+        } else if let Some(path) = id.strip_prefix("repo:") {
+            if Path::new(path).is_dir() {
+                kept.push(id);
+            }
+        } else if let Some(path) = id.strip_prefix("skill-file:") {
+            if let Some(mapped) = repo_id_from_legacy_skill_file(path) {
+                kept.push(mapped);
+            }
+        }
+    }
+    Ok(serde_json::to_string(&kept)?)
+}
+
+/// Maps an old `skill-file:<SKILL.md>` ID that lives in a repo store to the
+/// current `repo:<canonical dir>` identity.
+fn repo_id_from_legacy_skill_file(raw: &str) -> Option<String> {
+    let path = Path::new(raw);
+    let skill_dir = if path.is_dir() { path } else { path.parent()? };
+    if !skill_dir.is_dir() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(skill_dir).ok()?;
+    let normalized = canonical.display().to_string().replace('\\', "/");
+    if !normalized
+        .to_ascii_lowercase()
+        .contains("/.g-harness/skills/")
+    {
+        return None;
+    }
+    Some(format!("repo:{normalized}"))
+}
+
 fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let mcp_ids: String = row.get("mcp_ids")?;
     Ok(Session {
@@ -1834,20 +1964,6 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-fn row_to_skill(row: &Row<'_>) -> rusqlite::Result<Skill> {
-    Ok(Skill {
-        id: row.get("id")?,
-        name: row.get("name")?,
-        description: row.get("description")?,
-        instructions: row.get("instructions")?,
-        scope: row.get("scope")?,
-        project_id: row.get("project_id")?,
-        token_estimate: row.get::<_, i64>("token_estimate")? as u32,
-        enabled: row.get::<_, i32>("enabled")? == 1,
-        path: None,
-    })
-}
-
 fn column_exists(conn: &rusqlite::Connection, table: &str, column: &str) -> bool {
     let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
         return false;
@@ -1862,6 +1978,219 @@ fn column_exists(conn: &rusqlite::Connection, table: &str, column: &str) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reset_hermetic_marker(db: &Db) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = ?1",
+            rusqlite::params![HERMETIC_MIGRATION_KEY],
+        )
+        .expect("reset marker");
+    }
+
+    fn insert_mcp_row(db: &Db, id: &str, category: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO mcp_configs
+             (id, name, short_name, description, transport, endpoint, category)
+             VALUES (?1, ?1, ?1, ?1, 'stdio', 'node', ?2)",
+            rusqlite::params![id, category],
+        )
+        .expect("insert mcp");
+    }
+
+    fn insert_project_row(db: &Db, id: &str, mcp_ids: &[&str], skill_ids: &[&str]) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO projects
+             (id, name, folders, mcp_ids, enabled_skill_ids, rules_markdown,
+              rules_token_budget, customizations_token_budget, sort_order, created_at, updated_at)
+             VALUES (?1, ?1, '[]', ?2, ?3, '', 20000, 20000, 0, ?4, ?4)",
+            rusqlite::params![
+                id,
+                serde_json::to_string(mcp_ids).unwrap(),
+                serde_json::to_string(skill_ids).unwrap(),
+                now_iso()
+            ],
+        )
+        .expect("insert project");
+    }
+
+    fn set_project_skill_ids(db: &Db, project_id: &str, ids: &[String]) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE projects SET enabled_skill_ids = ?2, updated_at = ?3 WHERE id = ?1",
+            rusqlite::params![project_id, serde_json::to_string(ids).unwrap(), now_iso()],
+        )
+        .expect("set skill ids");
+    }
+
+    fn insert_session_with_mcp(db: &Db, mcp_ids: &[&str]) -> String {
+        let owned: Vec<String> = mcp_ids.iter().map(|id| id.to_string()).collect();
+        db.insert_session(&NewSession {
+            title: "legacy",
+            connection_id: "conn",
+            model_id: "model",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &owned,
+            project_id: None,
+        })
+        .expect("insert session")
+        .id
+    }
+
+    fn table_column_count(db: &Db, table: &str) -> usize {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .expect("table info");
+        stmt.query_map([], |_| Ok(()))
+            .expect("table columns")
+            .count()
+    }
+
+    fn write_skill(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("skill dir");
+        std::fs::write(dir.join("SKILL.md"), "---\nname: fixture\n---\n\nbody\n")
+            .expect("skill file");
+    }
+
+    #[test]
+    fn hermetic_migration_removes_external_mcp_and_skill_ids_once() {
+        let db = Db::open_in_memory().expect("db");
+        let config = db.config_dir().to_path_buf();
+
+        insert_project_row(&db, "p1", &["legacy-1", "mcp-keep"], &[]);
+        insert_mcp_row(&db, "legacy-1", "external");
+        insert_mcp_row(&db, "mcp-keep", "external");
+        let session_id = insert_session_with_mcp(&db, &["legacy-1", "mcp-keep", "missing"]);
+        let legacy_only_session = insert_session_with_mcp(&db, &["legacy-1", "ghost"]);
+
+        write_skill(&config.join("skills/keep"));
+        write_skill(&config.join("projects/p1/skills/project-keep"));
+        let repo_keep = config.join("repo/.g-harness/skills/repo-keep");
+        write_skill(&repo_keep);
+        let legacy_repo = config.join("repo/.g-harness/skills/legacy-mapped");
+        write_skill(&legacy_repo);
+        let foreign = config.join("foreign/.pi/agent/skills/home");
+        write_skill(&foreign);
+
+        let repo_keep_id = crate::skills::skill_id("repo", None, &repo_keep);
+        let mapped_id = crate::skills::skill_id("repo", None, &legacy_repo);
+        let skill_ids = vec![
+            "global:keep".to_string(),
+            "global:missing".to_string(),
+            "project:p1:project-keep".to_string(),
+            "project:p1:missing".to_string(),
+            repo_keep_id.clone(),
+            format!(
+                "repo:{}",
+                config
+                    .join("absent")
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            ),
+            format!("skill-file:{}", legacy_repo.join("SKILL.md").display()),
+            format!("skill-file:{}", foreign.join("SKILL.md").display()),
+            "skill-123".to_string(),
+        ];
+        set_project_skill_ids(&db, "p1", &skill_ids);
+
+        // A legacy database still has the dead table, so the migration must drop it.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TABLE skills (id TEXT PRIMARY KEY)")
+            .expect("legacy skills table");
+        reset_hermetic_marker(&db);
+
+        db.run_hermetic_isolation_v1().expect("migrate");
+
+        assert!(db.mcp_server("legacy-1").is_err());
+        assert_eq!(
+            db.mcp_server("mcp-keep").unwrap().category.as_deref(),
+            Some("managed")
+        );
+        assert_eq!(db.project("p1").unwrap().mcp_ids, vec!["mcp-keep"]);
+        assert_eq!(
+            db.get_session(&session_id).unwrap().mcp_ids,
+            vec!["mcp-keep"]
+        );
+        assert!(db
+            .get_session(&legacy_only_session)
+            .unwrap()
+            .mcp_ids
+            .is_empty());
+        assert_eq!(
+            db.project("p1").unwrap().enabled_skill_ids,
+            vec![
+                "global:keep".to_string(),
+                "project:p1:project-keep".to_string(),
+                repo_keep_id,
+                mapped_id,
+            ]
+        );
+        assert_eq!(
+            db.get_setting("global_enabled_skill_ids")
+                .unwrap()
+                .as_deref(),
+            Some("[]")
+        );
+        assert_eq!(
+            db.get_setting(HERMETIC_MIGRATION_KEY).unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(table_column_count(&db, "skills"), 0);
+
+        // The guard makes a second run a no-op.
+        db.run_hermetic_isolation_v1().expect("idempotent");
+        assert_eq!(db.project("p1").unwrap().enabled_skill_ids.len(), 4);
+        assert_eq!(db.project("p1").unwrap().mcp_ids, vec!["mcp-keep"]);
+    }
+
+    #[test]
+    fn hermetic_migration_runs_for_disk_databases() {
+        let dir = std::env::temp_dir().join(format!("gh-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("g-harness.db");
+        {
+            let db = Db::open(&path).expect("open");
+            reset_hermetic_marker(&db);
+            insert_mcp_row(&db, "legacy-disk", "external");
+        }
+
+        let db = Db::open(&path).expect("reopen");
+        assert!(db.mcp_server("legacy-disk").is_err());
+        assert_eq!(
+            db.get_setting(HERMETIC_MIGRATION_KEY).unwrap().as_deref(),
+            Some("1")
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn project_skill_enablement_writes_only_the_json_array() {
+        let db = Db::open_in_memory().expect("db");
+        insert_project_row(&db, "p1", &[], &[]);
+        let id = "repo:C:/not-validated-here";
+
+        db.set_project_skill_enabled("p1", id, true)
+            .expect("enable");
+        db.set_project_skill_enabled("p1", id, true)
+            .expect("deduplicate");
+        assert_eq!(
+            db.project("p1").unwrap().enabled_skill_ids,
+            vec![id.to_string()]
+        );
+
+        db.set_project_skill_enabled("p1", id, false)
+            .expect("disable");
+        assert!(db.project("p1").unwrap().enabled_skill_ids.is_empty());
+        assert!(db.set_project_skill_enabled("missing", id, true).is_err());
+    }
 
     #[test]
     fn managed_mcp_catalog_starts_empty_and_accepts_ui_servers() {

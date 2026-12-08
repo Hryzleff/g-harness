@@ -541,7 +541,7 @@ pub fn toggle_project_skill(
     }
     state
         .db
-        .toggle_project_skill(&project_id, &skill_id, enabled)
+        .set_project_skill_enabled(&project_id, &skill_id, enabled)
 }
 
 #[tauri::command]
@@ -564,7 +564,7 @@ pub fn create_project_skill(
     )?;
     state
         .db
-        .toggle_project_skill(&input.project_id, &skill.id, true)?;
+        .set_project_skill_enabled(&input.project_id, &skill.id, true)?;
     state
         .db
         .log_audit(None, Some(&input.project_id), "skill_created", &skill.name)?;

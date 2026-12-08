@@ -4462,6 +4462,68 @@ mod tests {
         assert_eq!(value, Some(dir.as_os_str()));
     }
 
+    /// Guards the call sites the unit test above cannot see: the version probe
+    /// and both RPC spawn paths must pin `PI_CODING_AGENT_DIR`.
+    #[test]
+    fn every_pi_spawn_site_pins_the_agent_dir() {
+        let source = include_str!("pi_bridge.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        let rpc_spawn = ["pi_", "command(&binary)"].concat();
+        let rpc_pin = ["command.env(\"PI_CODING", "_AGENT_DIR\""].concat();
+        let probe_pin = ["apply_hermetic", "_env(&mut command"].concat();
+
+        assert_eq!(
+            production.matches(&rpc_spawn).count(),
+            2,
+            "both RPC spawn sites must build through pi_command"
+        );
+        assert_eq!(
+            production.matches(&rpc_pin).count(),
+            3,
+            "the helper and both RPC spawn sites must pin PI_CODING_AGENT_DIR"
+        );
+        assert_eq!(
+            production.matches(&probe_pin).count(),
+            1,
+            "the version probe must pin PI_CODING_AGENT_DIR"
+        );
+    }
+
+    #[test]
+    fn compaction_reads_only_the_agent_dir_settings() {
+        let root = std::env::temp_dir().join(format!("gh-compaction-{}", uuid::Uuid::new_v4()));
+        let work_dir = root.join("work");
+        let agent_dir = root.join("agent");
+        std::fs::create_dir_all(work_dir.join(".pi")).expect("work dir");
+        std::fs::create_dir_all(&agent_dir).expect("agent dir");
+        // A foreign work-dir setting must never be read.
+        std::fs::write(
+            work_dir.join(".pi/settings.json"),
+            r#"{"compaction":{"reserveTokens":999}}"#,
+        )
+        .expect("work settings");
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{"compaction":{"reserveTokens":1234}}"#,
+        )
+        .expect("agent settings");
+
+        assert_eq!(
+            compaction_reserve_tokens(&agent_dir, "provider", "model"),
+            1234
+        );
+        std::fs::remove_file(agent_dir.join("settings.json")).expect("remove settings");
+        assert_eq!(
+            compaction_reserve_tokens(&agent_dir, "provider", "model"),
+            16384,
+            "a missing owned setting falls back to the default, never to work_dir"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn probe_agent_dir_is_owned_by_the_runtime() {
         assert_eq!(
