@@ -209,11 +209,11 @@ export function ModelConnectionsEditor() {
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between">
-        <p className="text-[10.5px] leading-relaxed text-muted-foreground/75">
+        <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/75">
           Подключение объединяет провайдера, протокол, Base URL, ключ и ID модели.
         </p>
-        <Button size="sm" className="h-7 px-2 text-[10.5px]" onClick={startAdd}>
-          <Plus className="size-3" />
+        <Button size="sm" className="h-8 px-2.5 text-sm" onClick={startAdd}>
+          <Plus className="size-3.5" />
           Добавить
         </Button>
       </div>
@@ -221,7 +221,7 @@ export function ModelConnectionsEditor() {
       {form ? (
         <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11.5px] font-medium text-foreground">
+            <span className="text-sm font-medium text-foreground">
               {form.id ? "Редактировать подключение" : "Новое подключение"}
             </span>
             <button
@@ -230,30 +230,30 @@ export function ModelConnectionsEditor() {
               className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
               aria-label="Закрыть форму"
             >
-              <X className="size-3" />
+              <X className="size-3.5" />
             </button>
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+            <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
               Name
             </label>
             <Input
               value={form.name}
               onChange={(event) => setForm({ ...form, name: event.target.value })}
               placeholder="Ollama Cloud"
-              className="h-7 text-[11px]"
+              className="h-8 text-sm"
             />
 
             <div className="grid grid-cols-2 gap-1.5">
               <div>
-                <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+                <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
                   Provider
                 </label>
                 <select
                   value={form.provider}
                   onChange={(event) => updateProvider(event.target.value as ModelProvider)}
-                  className="mt-1 h-7 w-full rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                  className="mt-1 h-8 w-full rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                 >
                   {PROVIDERS.map((provider) => (
                     <option key={provider.id} value={provider.id} className="bg-popover">
@@ -263,7 +263,7 @@ export function ModelConnectionsEditor() {
                 </select>
               </div>
               <div>
-                <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+                <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
                   Protocol
                 </label>
                 <select
@@ -271,7 +271,7 @@ export function ModelConnectionsEditor() {
                   onChange={(event) =>
                     setForm({ ...form, protocol: event.target.value as ApiProtocol })
                   }
-                  className="mt-1 h-7 w-full rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                  className="mt-1 h-8 w-full rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                 >
                   {PROTOCOLS.map((protocol) => (
                     <option key={protocol.id} value={protocol.id} className="bg-popover">
@@ -282,17 +282,17 @@ export function ModelConnectionsEditor() {
               </div>
             </div>
 
-            <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+            <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
               Base URL
             </label>
             <Input
               value={form.baseUrl}
               onChange={(event) => setForm({ ...form, baseUrl: event.target.value })}
               placeholder="https://ollama.com/v1"
-              className="h-7 font-mono text-[11px]"
+              className="h-8 font-mono text-[0.8125rem]"
             />
 
-            <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+            <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
               Context window · optional
             </label>
             <Input
@@ -300,10 +300,10 @@ export function ModelConnectionsEditor() {
               onChange={(event) => setForm({ ...form, contextWindow: event.target.value })}
               placeholder="Из pi get_state; можно задать вручную, например 1000000"
               inputMode="numeric"
-              className="h-7 font-mono text-[11px]"
+              className="h-8 font-mono text-[0.8125rem]"
             />
 
-            <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+            <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
               API Key
             </label>
             <div className="flex gap-1.5">
@@ -315,7 +315,7 @@ export function ModelConnectionsEditor() {
                   placeholder={
                     form.apiKeySet ? `Сохранён: ${form.maskedKey}` : "sk-..."
                   }
-                  className="h-7 pr-8 font-mono text-[11px]"
+                  className="h-8 pr-8 font-mono text-[0.8125rem]"
                   autoComplete="new-password"
                 />
                 <button
@@ -324,7 +324,7 @@ export function ModelConnectionsEditor() {
                   className="absolute right-1 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                   aria-label={showKey ? "Скрыть ключ" : "Показать ключ"}
                 >
-                  {showKey ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                  {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                 </button>
               </div>
               {form.apiKeySet ? (
@@ -333,11 +333,11 @@ export function ModelConnectionsEditor() {
                 </Badge>
               ) : null}
             </div>
-            <p className="text-[9px] leading-relaxed text-muted-foreground/50">
+            <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/50">
               Пустое поле при редактировании сохраняет текущий ключ.
             </p>
 
-            <label className="block text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground/60">
+            <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
               Модели подключения
             </label>
             <div className="flex gap-1.5">
@@ -351,25 +351,25 @@ export function ModelConnectionsEditor() {
                   }
                 }}
                 placeholder="Добавить ID модели вручную"
-                className="h-7 flex-1 font-mono text-[11px]"
+                className="h-8 flex-1 font-mono text-[0.8125rem]"
               />
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 shrink-0 px-2 text-[10.5px]"
+                className="h-8 shrink-0 px-2 text-sm"
                 onClick={() => addModel(form.modelInput)}
                 disabled={!form.modelInput.trim()}
               >
-                <Plus className="size-3" />
+                <Plus className="size-4" />
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 shrink-0 px-2 text-[10.5px]"
+                className="h-8 shrink-0 px-2.5 text-sm"
                 onClick={() => void loadModels()}
                 disabled={loadingModels || !form.baseUrl.trim()}
               >
-                <RefreshCw className={cn("size-3", loadingModels && "animate-spin")} />
+                <RefreshCw className={cn("size-4", loadingModels && "animate-spin")} />
                 Загрузить
               </Button>
             </div>
@@ -391,9 +391,9 @@ export function ModelConnectionsEditor() {
                     )}
                     aria-label={`Сделать ${model} моделью по умолчанию`}
                   >
-                    <Star className="size-3" fill={form.defaultModelId === model ? "currentColor" : "none"} />
+                    <Star className="size-3.5" fill={form.defaultModelId === model ? "currentColor" : "none"} />
                   </button>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground/85">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[0.8125rem] text-foreground/85">
                     {model}
                   </span>
                   {form.defaultModelId === model ? (
@@ -405,12 +405,12 @@ export function ModelConnectionsEditor() {
                     className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/40 hover:bg-destructive/10 hover:text-destructive"
                     aria-label={`Убрать ${model}`}
                   >
-                    <X className="size-3" />
+                    <X className="size-3.5" />
                   </button>
                 </div>
               ))}
               {form.models.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border px-2 py-2 text-center text-[9.5px] text-muted-foreground/55">
+                <div className="rounded-md border border-dashed border-border px-2 py-2 text-center text-[0.8125rem] text-muted-foreground/55">
                   Добавьте модели вручную или загрузите с эндпоинта.
                 </div>
               ) : null}
@@ -422,9 +422,9 @@ export function ModelConnectionsEditor() {
                   value={modelSearch}
                   onChange={(event) => setModelSearch(event.target.value)}
                   placeholder="Поиск по загруженным моделям"
-                  className="mb-1.5 h-6 text-[10px]"
+                  className="mb-1.5 h-8 text-sm"
                 />
-                <div className="max-h-[132px] space-y-0.5 overflow-y-auto">
+                <div className="max-h-[8.25rem] space-y-0.5 overflow-y-auto">
                   {filteredRemoteModels.map((model) => {
                     const checked = form.models.includes(model);
                     return (
@@ -433,7 +433,7 @@ export function ModelConnectionsEditor() {
                         type="button"
                         onClick={() => toggleModel(model)}
                         className={cn(
-                          "flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left font-mono text-[9.5px]",
+                          "flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left font-mono text-sm",
                           checked ? "bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent/40",
                         )}
                       >
@@ -450,7 +450,7 @@ export function ModelConnectionsEditor() {
                     );
                   })}
                   {filteredRemoteModels.length === 0 ? (
-                    <div className="px-1 py-2 text-center text-[9.5px] text-muted-foreground/55">
+                    <div className="px-1 py-2 text-center text-[0.8125rem] text-muted-foreground/55">
                       Ничего не найдено.
                     </div>
                   ) : null}
@@ -477,7 +477,7 @@ export function ModelConnectionsEditor() {
             className="rounded-md border border-border/60 bg-card/30 px-2.5 py-1.5"
           >
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-[11.5px] font-medium text-foreground/90">
+              <span className="truncate text-sm font-medium text-foreground/90">
                 {connection.name}
               </span>
               <Badge
@@ -499,18 +499,18 @@ export function ModelConnectionsEditor() {
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
                   aria-label={`Редактировать ${connection.name}`}
                 >
-                  <Pencil className="size-3" />
+                  <Pencil className="size-4" />
                 </button>
                 <InlineConfirmButton
                   onConfirm={() => void deleteModelConnection(connection.id)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-destructive/10 hover:text-destructive"
                   ariaLabel={`Удалить ${connection.name}`}
                 >
-                  <Trash2 className="size-3" />
+                  <Trash2 className="size-4" />
                 </InlineConfirmButton>
               </div>
             </div>
-            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[9px] text-muted-foreground/50">
+            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[0.8125rem] text-muted-foreground/50">
               <span className="truncate">
                 {connection.defaultModelId ?? connection.models[0] ?? "no model"}
               </span>
@@ -528,7 +528,7 @@ export function ModelConnectionsEditor() {
           </div>
         ))}
         {connections.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-[10.5px] text-muted-foreground/60">
+          <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-[0.8125rem] text-muted-foreground/60">
             Подключений нет. Добавьте провайдера и модель.
           </div>
         ) : null}

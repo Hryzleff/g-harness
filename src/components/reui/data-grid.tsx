@@ -175,7 +175,7 @@ export function DataGrid({
               <tr>
                 <td
                   colSpan={columns.length}
-                  className="px-3 py-6 text-center text-sm text-muted-foreground"
+                  className="px-3 py-6 text-center text-[0.8125rem] text-muted-foreground"
                 >
                   Нет строк, удовлетворяющих фильтру
                 </td>

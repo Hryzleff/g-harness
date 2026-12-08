@@ -39,16 +39,16 @@ export function Topbar() {
       data-tauri-drag-region
       className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border/60 bg-background/70 px-4 backdrop-blur"
     >
-      <div className="flex min-w-0 items-center gap-1.5 text-[11.5px]" data-tauri-drag-region>
+      <div className="flex min-w-0 items-center gap-1.5 text-sm" data-tauri-drag-region>
         <button
           type="button"
           onClick={() => (project ? void openProjectSettings(project.id) : void selectProject(null))}
           className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
         >
-          <Folder className="size-3 shrink-0" />
+          <Folder className="size-3.5 shrink-0" />
           <span className="truncate">{project?.name ?? "Вне проектов"}</span>
         </button>
-        <ChevronRight className="size-3 shrink-0 text-muted-foreground/35" />
+        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/35" />
         <span className="truncate font-medium text-foreground/90">
           {projectSettingsId
             ? "Настройки проекта"
@@ -56,8 +56,8 @@ export function Topbar() {
         </span>
         {!projectSettingsId && session?.goal ? (
           <Tooltip content="Цель сессии подмешивается в system-{session}.md · нажмите, чтобы отредактировать">
-            <div className="ml-1 flex h-6 max-w-[340px] items-center gap-1 rounded-full border border-primary/25 bg-primary/10 pl-1.5 pr-0.5 text-[10px] text-primary/90">
-              <Target className="size-2.5 shrink-0" />
+            <div className="ml-1 flex h-6 max-w-[21.25rem] items-center gap-1 rounded-full border border-primary/25 bg-primary/10 pl-1.5 pr-0.5 text-xs text-primary/90">
+              <Target className="size-3.5 shrink-0" />
               <button
                 type="button"
                 onClick={() => setDraft(`/goal ${session.goal}`)}
@@ -68,17 +68,17 @@ export function Topbar() {
               <button
                 type="button"
                 onClick={() => void setGoal(null)}
-                className="flex size-4 shrink-0 items-center justify-center rounded-full text-primary/60 transition-colors hover:bg-primary/15 hover:text-primary"
+                className="flex size-5 shrink-0 items-center justify-center rounded-full text-primary/60 transition-colors hover:bg-primary/15 hover:text-primary"
                 aria-label="Снять цель сессии"
               >
-                <X className="size-2.5" />
+                <X className="size-4" />
               </button>
             </div>
           </Tooltip>
         ) : null}
         {!projectSettingsId && activeMcp.length > 0 ? (
           <Badge variant="outline" size="xs" className="ml-1 hidden gap-1 font-mono md:inline-flex">
-            <Plug className="size-2.5" />
+            <Plug className="size-3.5" />
             {activeMcp.map((server) => server.shortName).join(" · ")}
           </Badge>
         ) : null}
@@ -87,12 +87,12 @@ export function Topbar() {
             content={`${connection.provider} · ${connection.protocol} · ${connection.baseUrl}`}
           >
             <Badge variant="outline" size="xs" className="ml-1 hidden gap-1 md:inline-flex">
-              <Cpu className="size-2.5" />
-              <span className="max-w-[140px] truncate">{connection.name}</span>
+              <Cpu className="size-3.5" />
+              <span className="max-w-[8.75rem] truncate">{connection.name}</span>
               <span className="font-mono text-muted-foreground/60">
                 {session?.modelId ?? activeModelId}
               </span>
-              <span className="rounded border border-border/60 px-1 font-mono text-[8px] text-muted-foreground/70">
+              <span className="rounded border border-border/60 px-1 font-mono text-xs text-muted-foreground/70">
                 {protocolShort(connection.protocol)}
               </span>
             </Badge>
@@ -104,7 +104,7 @@ export function Topbar() {
         <Tooltip content={pi?.detail ?? "Статус pi неизвестен"}>
           <div
             className={cn(
-              "flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-[10px]",
+              "flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-xs",
               rpc
                 ? "border-success/25 bg-success/10 text-success"
                 : "border-warning/25 bg-warning/10 text-warning",
@@ -123,8 +123,8 @@ export function Topbar() {
         <Tooltip
           content={project?.folders[0] ?? "Рабочая папка не выбрана"}
         >
-          <div className="hidden h-6 max-w-[280px] items-center gap-1.5 rounded-full border border-border bg-card/40 px-2 font-mono text-[10px] text-muted-foreground lg:flex">
-            <Folder className="size-3 shrink-0 text-muted-foreground/70" />
+          <div className="hidden h-6 max-w-[17.5rem] items-center gap-1.5 rounded-full border border-border bg-card/40 px-2 font-mono text-xs text-muted-foreground lg:flex">
+            <Folder className="size-3.5 shrink-0 text-muted-foreground/70" />
             <span className="truncate">{project?.folders[0] ?? "—"}</span>
           </div>
         </Tooltip>

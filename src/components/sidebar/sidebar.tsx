@@ -105,8 +105,8 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="flex w-[268px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
-      <div className="flex h-[60px] items-center gap-2.5 px-3.5">
+    <aside className="flex w-[18rem] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
+      <div className="flex h-[3.75rem] items-center gap-2.5 px-3.5">
         <LogoMark />
         <LogoWordmark />
       </div>
@@ -123,7 +123,7 @@ export function Sidebar() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Поиск по чатам"
-            className="h-8 w-full rounded-md border border-sidebar-border bg-transparent pl-8 pr-14 text-[12.5px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-ring/60 focus:bg-background/40"
+            className="h-9 w-full rounded-md border border-sidebar-border bg-transparent pl-8 pr-14 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-ring/60 focus:bg-background/40"
           />
           {search ? (
             <button
@@ -131,10 +131,10 @@ export function Sidebar() {
               onClick={() => setSearch("")}
               className="absolute right-8 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              <X className="size-3" />
+              <X className="size-3.5" />
             </button>
           ) : null}
-          <Kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[9px] opacity-70">
+          <Kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs opacity-70">
             {mod} K
           </Kbd>
         </div>
@@ -144,24 +144,24 @@ export function Sidebar() {
         <Button className="w-full justify-start" onClick={newChat}>
           <Plus className="size-3.5" />
           Новый чат
-          <span className="ml-auto font-mono text-[10px] font-normal opacity-60">{mod} N</span>
+          <span className="ml-auto font-mono text-xs font-normal opacity-60">{mod} N</span>
         </Button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <div className="mb-1 flex items-center justify-between px-1.5 pt-1">
-          <span className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
+          <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
             Проекты
           </span>
           <div className="flex items-center gap-0.5">
-            <span className="font-mono text-[9.5px] text-muted-foreground/40">{projects.length}</span>
+            <span className="font-mono text-xs text-muted-foreground/40">{projects.length}</span>
             <button
               type="button"
               onClick={() => setProjectFormOpen((value) => !value)}
               className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
               aria-label="Создать проект"
             >
-              <Plus className="size-3" />
+              <Plus className="size-3.5" />
             </button>
           </div>
         </div>
@@ -177,13 +177,13 @@ export function Sidebar() {
                 if (event.key === "Escape") setProjectFormOpen(false);
               }}
               placeholder="Название проекта"
-              className="h-7 w-full rounded border border-border bg-transparent px-2 text-[12px] outline-none focus:border-ring/60"
+              className="h-8 w-full rounded border border-border bg-transparent px-2 text-sm outline-none focus:border-ring/60"
             />
             <div className="mt-1 flex justify-end gap-1">
-              <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px]" onClick={() => setProjectFormOpen(false)}>
+              <Button size="sm" variant="ghost" className="h-8 px-2 text-sm" onClick={() => setProjectFormOpen(false)}>
                 Отмена
               </Button>
-              <Button size="sm" className="h-6 px-2 text-[10px]" onClick={submitProject}>
+              <Button size="sm" className="h-8 px-2 text-sm" onClick={submitProject}>
                 Создать
               </Button>
             </div>
@@ -202,7 +202,7 @@ export function Sidebar() {
             />
           ))}
           {projects.length === 0 ? (
-            <div className="px-2 py-3 text-center text-[10.5px] leading-relaxed text-muted-foreground/60">
+            <div className="px-2 py-3 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
               Создайте проект, чтобы привязать папки, правила и скиллы.
             </div>
           ) : null}
@@ -210,9 +210,9 @@ export function Sidebar() {
             <button
               type="button"
               onClick={toggleProjectsExpanded}
-              className="flex w-full items-center gap-1 px-2 py-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+              className="flex w-full items-center gap-1 px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
-              <ChevronRight className={cn("size-3 transition-transform", projectsExpanded && "rotate-90")} />
+              <ChevronRight className={cn("size-3.5 transition-transform", projectsExpanded && "rotate-90")} />
               {projectsExpanded ? "Свернуть" : `Показать все (${projects.length})`}
             </button>
           ) : null}
@@ -235,7 +235,7 @@ export function Sidebar() {
             ) : null}
 
             <div className="mb-1 mt-3 flex items-center justify-between px-1.5">
-              <span className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
+              <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
                 Чаты проекта
               </span>
               <div className="flex items-center gap-0.5">
@@ -243,7 +243,7 @@ export function Sidebar() {
                   <button
                     type="button"
                     onClick={() => setFilterMcp(null)}
-                    className="rounded px-1 text-[9.5px] text-primary hover:underline"
+                    className="inline-flex h-5 items-center rounded px-1 text-xs text-primary hover:underline"
                   >
                     сброс
                   </button>
@@ -272,7 +272,7 @@ export function Sidebar() {
                 ))}
               </div>
             ) : (
-              <div className="px-2 py-5 text-center text-[10.5px] leading-relaxed text-muted-foreground/60">
+              <div className="px-2 py-5 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                 {projectSessions.length === 0
                   ? "В проекте пока нет чатов."
                   : "Ничего не найдено."}
@@ -280,16 +280,16 @@ export function Sidebar() {
             )}
           </>
         ) : (
-          <div className="mt-3 px-2 py-3 text-[10.5px] leading-relaxed text-muted-foreground/55">
+          <div className="mt-3 px-2 py-3 text-[0.8125rem] leading-relaxed text-muted-foreground/55">
             Выберите проект или начните разовый чат в разделе «Вне проектов».
           </div>
         )}
 
         <div className="mb-1 mt-4 flex items-center justify-between px-1.5">
-          <span className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
+          <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
             Вне проектов
           </span>
-          <span className="font-mono text-[9.5px] text-muted-foreground/40">
+          <span className="font-mono text-xs text-muted-foreground/40">
             {conversations.length}
           </span>
         </div>
@@ -309,7 +309,7 @@ export function Sidebar() {
             ))}
           </div>
         ) : (
-          <div className="px-2 py-4 text-center text-[10.5px] leading-relaxed text-muted-foreground/55">
+          <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/55">
             Разовые вопросы без привязки к папкам.
           </div>
         )}
@@ -327,7 +327,7 @@ export function Sidebar() {
                   activeServers.length > 0 ? "bg-success/80" : "bg-muted-foreground/40",
                 )}
               />
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 {activeServers.length}/{servers.length}
               </span>
             </span>
@@ -337,7 +337,7 @@ export function Sidebar() {
         <QuickAction
           icon={<LayoutTemplate className="size-3.5" />}
           label="Шаблоны задач"
-          meta={<span className="font-mono text-[10px] text-muted-foreground">{templates.length}</span>}
+          meta={<span className="font-mono text-xs text-muted-foreground">{templates.length}</span>}
           onClick={() => openPanel("templates")}
         />
         <QuickAction
@@ -354,21 +354,21 @@ export function Sidebar() {
               type="button"
               className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
             >
-              <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-[10px] font-semibold text-white ring-1 ring-white/10">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-xs font-semibold text-white ring-1 ring-white/10">
                 {initials(userName) || "АС"}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[12px] font-medium text-foreground">{userName}</div>
-                <div className="truncate text-[10px] text-muted-foreground/75">{userRole}</div>
+                <div className="truncate text-sm font-medium text-foreground">{userName}</div>
+                <div className="truncate text-xs text-muted-foreground/75">{userRole}</div>
               </div>
               <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/60" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent side="right" align="end" sideOffset={8} className="w-[240px]">
+          <DropdownMenuContent side="right" align="end" sideOffset={8} className="w-[15rem]">
             <DropdownMenuLabel>Учётная запись</DropdownMenuLabel>
             <div className="px-2 pb-1.5">
-              <div className="text-[12px] font-medium text-foreground">{userName}</div>
-              <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+              <div className="text-sm font-medium text-foreground">{userName}</div>
+              <div className="mt-0.5 font-mono text-[0.8125rem] text-muted-foreground">
                 a.sokolova@corp.local
               </div>
             </div>
@@ -417,10 +417,10 @@ function SessionGroup({
   return (
     <div className="mb-1">
       <div className="flex items-center gap-1.5 px-1.5 py-1">
-        <span className="text-[9.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
+        <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
           {label}
         </span>
-        <span className="font-mono text-[9.5px] text-muted-foreground/50">{count}</span>
+        <span className="font-mono text-xs text-muted-foreground/50">{count}</span>
       </div>
       <div className="space-y-0.5">
         {sessions.map((session) => (
@@ -472,13 +472,13 @@ function ProjectRow({
       <Folder className={cn("size-3.5 shrink-0", active ? "text-primary/80" : "text-muted-foreground/60")} />
       <span
         className={cn(
-          "min-w-0 flex-1 truncate text-[12.5px]",
+          "min-w-0 flex-1 truncate text-sm",
           active ? "font-medium text-foreground" : "text-foreground/85",
         )}
       >
         {project.name}
       </span>
-      <span className="font-mono text-[9.5px] text-muted-foreground/40">{count}</span>
+      <span className="font-mono text-xs text-muted-foreground/40">{count}</span>
       <button
         type="button"
         onClick={(event) => {
@@ -488,7 +488,7 @@ function ProjectRow({
         className="flex size-5 items-center justify-center rounded text-muted-foreground/40 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
         aria-label={`Настройки проекта ${project.name}`}
       >
-        <Settings2 className="size-3" />
+        <Settings2 className="size-3.5" />
       </button>
     </div>
   );
@@ -538,10 +538,10 @@ function ChatRow({
       )}
     >
       <div className="flex items-center gap-1.5 pr-6">
-        {session.pinned ? <Pin className="size-3 shrink-0 text-primary/70" /> : null}
+        {session.pinned ? <Pin className="size-3.5 shrink-0 text-primary/70" /> : null}
         <span
           className={cn(
-            "min-w-0 truncate text-[12.5px] leading-5",
+            "min-w-0 truncate text-sm leading-5",
             active ? "font-medium text-foreground" : "text-foreground/90",
           )}
         >
@@ -549,7 +549,7 @@ function ChatRow({
         </span>
         <SessionActivity status={status} />
       </div>
-      <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/65">
+      <div className="mt-0.5 flex items-center gap-1 text-[0.8125rem] text-muted-foreground/65">
         <span className="shrink-0">{relativeTime(session.updatedAt)}</span>
         <span className="text-border">·</span>
         <span className="truncate">{session.preview || "Без сообщений"}</span>
@@ -567,17 +567,17 @@ function ChatRow({
               <MoreHorizontal className="size-3.5" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-[210px]">
+          <DropdownMenuContent align="end" className="w-[13rem]">
             <DropdownMenuItem onSelect={() => onTogglePin(session.id)}>
               {session.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
               {session.pinned ? "Открепить" : "Закрепить"}
             </DropdownMenuItem>
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] outline-none focus:bg-accent focus:text-accent-foreground">
+              <DropdownMenuSubTrigger className="relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none focus:bg-accent focus:text-accent-foreground">
                 <FolderInput className="size-3.5 text-muted-foreground" />
                 Перенести в проект
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="z-[80] min-w-[200px] rounded-lg border border-border bg-popover p-1 shadow-xl">
+              <DropdownMenuSubContent className="z-[80] min-w-[12.5rem] rounded-lg border border-border bg-popover p-1 shadow-xl">
                 <DropdownMenuItem onSelect={() => onMove(session.id, null)}>
                   <span className="flex size-3.5 items-center justify-center">
                     {!session.projectId ? <Check className="size-3.5 text-primary" /> : null}
@@ -659,7 +659,7 @@ function SessionActivity({ status }: { status: SessionStatus }) {
       aria-label={`Статус: ${activity.label}`}
     >
       <span className={cn("size-1.5 rounded-full", activity.dot)} />
-      <span className="text-[9.5px] font-medium leading-none">{activity.label}</span>
+      <span className="text-xs font-medium leading-none">{activity.label}</span>
     </span>
   );
 }
@@ -681,10 +681,10 @@ function McpFilterMenu({
           className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
           aria-label="Фильтр по MCP"
         >
-          <SlidersHorizontal className="size-3" />
+          <SlidersHorizontal className="size-3.5" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="right" className="w-[250px]">
+      <DropdownMenuContent align="end" side="right" className="w-[15.5rem]">
         <DropdownMenuLabel>Фильтр по MCP</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => onChange(null)}>
           <span className="flex size-3.5 items-center justify-center">
@@ -734,7 +734,7 @@ function QuickAction({
       <span className="flex size-6 items-center justify-center rounded border border-sidebar-border bg-background/30 text-muted-foreground">
         {icon}
       </span>
-      <span className="flex-1 truncate text-[12px] text-foreground/90">{label}</span>
+      <span className="flex-1 truncate text-sm text-foreground/90">{label}</span>
       {meta}
     </button>
   );

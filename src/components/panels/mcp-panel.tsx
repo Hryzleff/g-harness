@@ -154,7 +154,7 @@ export function McpPanel() {
         description="Внешние MCP-серверы из конфигурации и добавленные вручную."
         icon={<Plug className="size-4" />}
         footer={
-          <div className="flex items-start gap-2 text-[10.5px] leading-relaxed text-muted-foreground">
+          <div className="flex items-start gap-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
             <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success/80" />
             <span>
               Здесь только внешние MCP-транспорты. Встроенные инструменты рантайма
@@ -176,8 +176,8 @@ export function McpPanel() {
 
         <div className="mb-3 flex items-center justify-between gap-2">
           <FilterChips options={options} value={filter} onChange={setFilter} total={servers.length} />
-          <Button size="sm" className="h-7 shrink-0 px-2 text-[10.5px]" onClick={startAdd}>
-            <Plus className="size-3" />
+          <Button size="sm" className="h-8 shrink-0 px-2.5 text-sm" onClick={startAdd}>
+            <Plus className="size-3.5" />
             Добавить
           </Button>
         </div>
@@ -185,7 +185,7 @@ export function McpPanel() {
         {form ? (
           <div className="mb-4 rounded-lg border border-primary/25 bg-primary/5 p-3">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11.5px] font-medium text-foreground">
+              <span className="text-sm font-medium text-foreground">
                 {form.id ? "Настроить MCP-сервер" : "Новый MCP-сервер"}
               </span>
               <button
@@ -194,7 +194,7 @@ export function McpPanel() {
                 className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                 aria-label="Закрыть форму"
               >
-                <X className="size-3" />
+                <X className="size-4" />
               </button>
             </div>
             <div className="space-y-1.5">
@@ -202,7 +202,7 @@ export function McpPanel() {
                 value={form.name}
                 onChange={(event) => setForm({ ...form, name: event.target.value })}
                 placeholder="Имя сервера"
-                className="h-7 text-[11px]"
+                className="h-8 text-sm"
               />
               <div className="flex gap-1.5">
                 {(["stdio", "http"] as const).map((transport) => (
@@ -211,7 +211,7 @@ export function McpPanel() {
                     type="button"
                     onClick={() => setForm({ ...form, transport })}
                     className={cn(
-                      "flex-1 rounded border px-2 py-1 text-[10.5px] transition-colors",
+                      "h-8 flex-1 rounded border px-2 text-sm transition-colors",
                       form.transport === transport
                         ? "border-primary/35 bg-primary/10 text-foreground"
                         : "border-border/60 text-muted-foreground hover:bg-accent/40",
@@ -227,14 +227,14 @@ export function McpPanel() {
                     value={form.command}
                     onChange={(event) => setForm({ ...form, command: event.target.value })}
                     placeholder="Команда, например npx"
-                    className="h-7 font-mono text-[11px]"
+                    className="h-8 font-mono text-[0.8125rem]"
                   />
                   <textarea
                     value={form.args}
                     onChange={(event) => setForm({ ...form, args: event.target.value })}
                     placeholder="Аргументы: один на строку"
                     rows={3}
-                    className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+                    className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
                   />
                 </>
               ) : (
@@ -242,7 +242,7 @@ export function McpPanel() {
                   value={form.url}
                   onChange={(event) => setForm({ ...form, url: event.target.value })}
                   placeholder="https://example.com/mcp"
-                  className="h-7 font-mono text-[11px]"
+                  className="h-8 font-mono text-[0.8125rem]"
                 />
               )}
               <textarea
@@ -250,14 +250,14 @@ export function McpPanel() {
                 onChange={(event) => setForm({ ...form, env: event.target.value })}
                 placeholder={"Env: KEY=VALUE, один на строку\nTOKEN=${MCP_TOKEN}"}
                 rows={2}
-                className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+                className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
               />
               <textarea
                 value={form.headers}
                 onChange={(event) => setForm({ ...form, headers: event.target.value })}
                 placeholder={"Headers: Key: Value, один на строку\nAuthorization: Bearer ${MCP_TOKEN}"}
                 rows={2}
-                className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+                className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
               />
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
@@ -282,20 +282,20 @@ export function McpPanel() {
           ))}
           {servers.length === 0 && !form ? (
             <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center">
-              <div className="font-mono text-[22px] text-muted-foreground/50">0</div>
-              <div className="mt-1 text-[12px] font-medium text-foreground">Внешних MCP-серверов нет</div>
-              <p className="mx-auto mt-1 max-w-[280px] text-[10.5px] leading-relaxed text-muted-foreground">
+              <div className="font-mono text-[1.375rem] text-muted-foreground/50">0</div>
+              <div className="mt-1 text-sm font-medium text-foreground">Внешних MCP-серверов нет</div>
+              <p className="mx-auto mt-1 max-w-[17.5rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
                 Добавьте stdio-команду или HTTP-эндпоинт. Встроенные инструменты рантайма
                 настраиваются в разделе «Настройки».
               </p>
               <Button size="sm" className="mt-3" onClick={startAdd}>
-                <Plus className="size-3" />
+                <Plus className="size-3.5" />
                 Добавить MCP-сервер
               </Button>
             </div>
           ) : null}
           {servers.length > 0 && filtered.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[11.5px] text-muted-foreground">
+            <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[0.8125rem] text-muted-foreground">
               Нет серверов под этот фильтр
             </div>
           ) : null}
@@ -316,12 +316,12 @@ function Stat({
 }) {
   return (
     <div className="rounded-lg border border-border/70 bg-card/40 px-2.5 py-2">
-      <div className="text-[9px] font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
+      <div className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
         {label}
       </div>
       <div
         className={cn(
-          "mt-1 font-mono text-[16px] font-medium tabular-nums",
+          "mt-1 font-mono text-base font-medium tabular-nums",
           tone === "primary" && "text-primary",
           tone === "success" && "text-success",
           tone === "warning" && "text-warning",
@@ -360,10 +360,10 @@ function ServerCard({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[12.5px] font-medium text-foreground">{server.name}</span>
+            <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
             <StatusBadge server={server} />
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <span className="font-mono text-[9px] uppercase text-muted-foreground/50">
+              <span className="font-mono text-xs uppercase text-muted-foreground/50">
                 {server.transport}
               </span>
               <Switch
@@ -373,7 +373,7 @@ function ServerCard({
               />
             </div>
           </div>
-          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/85">
+          <p className="mt-1 text-[0.8125rem] leading-relaxed text-muted-foreground/85">
             {server.description}
           </p>
         </div>
@@ -384,7 +384,7 @@ function ServerCard({
           {server.tools.map((tool) => (
             <span
               key={tool}
-              className="rounded border border-border/60 bg-background/30 px-1.5 py-0.5 font-mono text-[9.5px] text-muted-foreground/80"
+              className="rounded border border-border/60 bg-background/30 px-1.5 py-0.5 font-mono text-xs text-muted-foreground/80"
             >
               {tool}
             </span>
@@ -392,52 +392,52 @@ function ServerCard({
         </div>
       ) : null}
 
-      <div className="mt-2.5 flex items-center gap-2 border-t border-border/50 pt-2 text-[9.5px]">
-        <span className="truncate font-mono text-muted-foreground/55" title={server.endpoint}>
+      <div className="mt-2.5 flex items-center gap-2 border-t border-border/50 pt-2 text-xs">
+        <span className="min-w-0 truncate font-mono text-[0.8125rem] text-muted-foreground/55" title={server.endpoint}>
           {server.endpoint}
         </span>
         <button
           type="button"
           onClick={onEdit}
-          className="ml-auto flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="ml-auto inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <Pencil className="size-2.5" />
+          <Pencil className="size-4" />
           Настроить
         </button>
         <InlineConfirmButton
           onConfirm={onDelete}
-          className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
         >
-          <Trash2 className="size-2.5" />
+          <Trash2 className="size-4" />
           Удалить
         </InlineConfirmButton>
         <button
           type="button"
           onClick={() => void checkHealth(server.id)}
           disabled={checking}
-          className="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
         >
-          <RefreshCw className={cn("size-2.5", checking && "animate-spin")} />
+          <RefreshCw className={cn("size-4", checking && "animate-spin")} />
           {checking ? "Проверка" : "Проверить"}
         </button>
       </div>
 
-      <div className="mt-1.5 flex items-center justify-between gap-2 text-[9.5px]">
+      <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
         <span className="flex min-w-0 items-center gap-1.5">
           {server.requiresKey ? (
             <>
-              <KeyRound className="size-2.5 shrink-0 text-warning/80" />
+              <KeyRound className="size-3.5 shrink-0 text-warning/80" />
               <span className="text-warning/90">Использует env/headers плейсхолдеры</span>
             </>
           ) : (
             <>
-              <Check className="size-2.5 shrink-0 text-muted-foreground/50" />
+              <Check className="size-3.5 shrink-0 text-muted-foreground/50" />
               <span className="text-muted-foreground/60">Без авторизации</span>
             </>
           )}
           {server.statusDetail ? (
             <Tooltip content={server.statusDetail}>
-              <span className="max-w-[190px] truncate text-muted-foreground/45">
+              <span className="max-w-[12rem] truncate text-muted-foreground/45">
                 · {server.statusDetail}
               </span>
             </Tooltip>

@@ -107,9 +107,9 @@ export default function App() {
         <div className="flex size-10 items-center justify-center rounded-xl border border-destructive/25 bg-destructive/10 text-destructive">
           <AlertTriangle className="size-5" />
         </div>
-        <div className="max-w-[420px] text-center">
-          <div className="text-[14px] font-medium text-foreground">Не удалось запустить клиент</div>
-          <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">{bootError}</p>
+        <div className="max-w-[26.25rem] text-center">
+          <div className="text-sm font-medium text-foreground">Не удалось запустить клиент</div>
+          <p className="mt-1.5 text-[0.8125rem] leading-relaxed text-muted-foreground">{bootError}</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
           <RefreshCw className="size-3.5" />
@@ -124,8 +124,8 @@ export default function App() {
       <div className="flex h-full flex-col items-center justify-center gap-4 bg-background">
         <LogoMark className="size-11 rounded-xl" />
         <div className="text-center">
-          <div className="text-[13px] font-medium text-foreground">G Harness</div>
-          <div className="mt-1 text-[10.5px] text-muted-foreground">Загружаем рабочую область…</div>
+          <div className="text-sm font-medium text-foreground">G Harness</div>
+          <div className="mt-1 text-[0.8125rem] text-muted-foreground">Загружаем рабочую область…</div>
         </div>
         <div className="h-0.5 w-36 overflow-hidden rounded-full bg-muted">
           <div className="h-full w-1/2 animate-pulse rounded-full bg-primary/70" />
@@ -151,8 +151,8 @@ export default function App() {
           classNames: {
             toast:
               "!bg-popover !border !border-border !text-popover-foreground !shadow-xl !rounded-lg",
-            title: "!text-[12.5px] !font-medium",
-            description: "!text-[11px] !text-muted-foreground",
+            title: "!text-sm !font-medium",
+            description: "!text-[0.8125rem] !text-muted-foreground",
             actionButton: "!bg-primary !text-primary-foreground",
           },
         }}

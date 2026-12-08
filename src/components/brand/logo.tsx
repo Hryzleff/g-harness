@@ -8,7 +8,7 @@ export function LogoMark({ className }: { className?: string }) {
         className,
       )}
     >
-      <span className="text-[13px] font-semibold leading-none tracking-[-0.04em]">G</span>
+      <span className="text-sm font-semibold leading-none tracking-[-0.04em]">G</span>
     </div>
   );
 }
@@ -17,11 +17,11 @@ export function LogoWordmark() {
   return (
     <div className="min-w-0 leading-none">
       <div className="flex items-center gap-1.5">
-        <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-foreground">
+        <span className="text-sm font-semibold tracking-[-0.015em] text-foreground">
           G Harness
         </span>
       </div>
-      <div className="mt-1 text-[9.5px] font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
+      <div className="mt-1 text-xs font-medium uppercase tracking-[0.09em] text-muted-foreground/80">
         AI engineering harness
       </div>
     </div>

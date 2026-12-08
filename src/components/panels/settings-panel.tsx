@@ -179,17 +179,17 @@ export function SettingsPanel() {
         title="Настройки"
         description="Подключения моделей, инструменты, MCP и диагностика рантайма."
         icon={<ShieldCheck className="size-4" />}
-        className="max-w-[1040px]"
+        className="max-w-[70rem]"
         bodyClassName="p-0"
         footer={
-          <div className="flex items-center justify-between text-[10px] text-muted-foreground/60">
+          <div className="flex items-center justify-between text-xs text-muted-foreground/60">
             <span>G Harness 0.1.0 · Tauri 2 · SQLite</span>
             <span>Изменения сохраняются в локальную SQLite</span>
           </div>
         }
       >
         <div className="flex h-full min-h-0">
-          <aside className="w-[236px] shrink-0 overflow-y-auto border-r border-border/60 bg-muted/10 px-3 py-4">
+          <aside className="w-[15.5rem] shrink-0 overflow-y-auto border-r border-border/60 bg-muted/10 px-3 py-4">
             <NavGroup label="Модели и доступ">
               <NavItem
                 active={section === "connections"}
@@ -275,7 +275,7 @@ export function SettingsPanel() {
                 <span className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
                   {meta.icon}
                 </span>
-                <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-foreground">
+                <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
                   {meta.title}
                 </h1>
                 <SectionStatus
@@ -290,12 +290,12 @@ export function SettingsPanel() {
                   uiScale={uiScale}
                 />
               </div>
-              <p className="mt-1.5 max-w-[640px] text-[11.5px] leading-relaxed text-muted-foreground">
+              <p className="mt-1.5 max-w-[40rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
                 {meta.description}
               </p>
             </div>
 
-            <div className="mx-auto w-full max-w-[780px] px-7 py-6">
+            <div className="mx-auto w-full max-w-[48.75rem] px-7 py-6">
               {section === "connections" ? <ModelConnectionsEditor /> : null}
               {section === "behavior" ? (
                 <BehaviorSection
@@ -376,7 +376,7 @@ export function SettingsPanel() {
 function NavGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="mb-4">
-      <div className="mb-1.5 px-2 text-[9px] font-medium uppercase tracking-[0.12em] text-muted-foreground/50">
+      <div className="mb-1.5 px-2 text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/50">
         {label}
       </div>
       <div className="space-y-0.5">{children}</div>
@@ -402,7 +402,7 @@ function NavItem({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
         active
           ? "bg-background text-foreground shadow-sm ring-1 ring-border/70"
           : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
@@ -413,7 +413,7 @@ function NavItem({
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {badge ? (
-        <span className="shrink-0 rounded border border-border/60 bg-muted/40 px-1 font-mono text-[9px] text-muted-foreground/70">
+        <span className="shrink-0 rounded border border-border/60 bg-muted/40 px-1 font-mono text-xs text-muted-foreground/70">
           {badge}
         </span>
       ) : null}
@@ -498,9 +498,9 @@ function Card({
     <section className="mb-4 rounded-xl border border-border/70 bg-card/40">
       <div className="flex items-start gap-2 border-b border-border/60 px-4 py-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-[12.5px] font-medium text-foreground">{title}</h2>
+          <h2 className="text-sm font-medium text-foreground">{title}</h2>
           {description ? (
-            <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">{description}</p>
+            <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">{description}</p>
           ) : null}
         </div>
         {action}
@@ -522,9 +522,9 @@ function SettingRow({
   return (
     <div className="flex items-center gap-4 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-[11.5px] font-medium text-foreground/90">{label}</div>
+        <div className="text-sm font-medium text-foreground/90">{label}</div>
         {description ? (
-          <div className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">{description}</div>
+          <div className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">{description}</div>
         ) : null}
       </div>
       <div className="shrink-0">{control}</div>
@@ -654,7 +654,7 @@ function BehaviorSection({
                   const [connectionId, modelId] = event.target.value.split("::");
                   onModel(connectionId, modelId ?? "");
                 }}
-                className="h-8 min-w-[260px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                className="h-9 min-w-[16.25rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
               >
                 {connections.flatMap((connection) =>
                   connection.models.map((model) => (
@@ -677,7 +677,7 @@ function BehaviorSection({
               <select
                 value={btwModelId}
                 onChange={(event) => onBtwModel(event.target.value)}
-                className="h-8 min-w-[210px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                className="h-9 min-w-[13.125rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
               >
                 <option value="" className="bg-popover">Как в сессии</option>
                 {connections.map((connection) => (
@@ -706,7 +706,7 @@ function BehaviorSection({
                 max={500}
                 value={head}
                 onChange={(event) => onHead(Number(event.target.value) || 1)}
-                className="h-8 w-[92px] text-right font-mono text-[11px]"
+                className="h-9 w-[5.75rem] text-right font-mono text-[0.8125rem]"
               />
             }
           />
@@ -720,7 +720,7 @@ function BehaviorSection({
                 max={500}
                 value={tail}
                 onChange={(event) => onTail(Number(event.target.value) || 1)}
-                className="h-8 w-[92px] text-right font-mono text-[11px]"
+                className="h-9 w-[5.75rem] text-right font-mono text-[0.8125rem]"
               />
             }
           />
@@ -902,7 +902,7 @@ function SkillsSection({
                 </Button>
                 <InlineConfirmButton
                   onConfirm={() => void remove(skill)}
-                  className="inline-flex h-7 items-center rounded px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  className="inline-flex h-8 items-center rounded px-2.5 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
                 >
                   Удалить
                 </InlineConfirmButton>
@@ -914,7 +914,7 @@ function SkillsSection({
                     onChange={(event) => setDuplicateSlug(event.target.value)}
                     placeholder="Слаг копии"
                     aria-label="Слаг копии"
-                    className="h-7 max-w-[240px] font-mono text-xs"
+                    className="h-8 max-w-[15rem] font-mono text-[0.8125rem]"
                   />
                   <Button
                     size="sm"
@@ -1361,7 +1361,7 @@ function RuntimeSection({
         description="Диагностика бинарника и режима запуска."
         action={
           <Button variant="ghost" size="sm" onClick={onCheck} disabled={checking}>
-            <RefreshCw className={cn("size-3", checking && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", checking && "animate-spin")} />
             Проверить
           </Button>
         }
@@ -1380,7 +1380,7 @@ function RuntimeSection({
             label="Бинарник"
             description="Путь из PI_BIN или PATH."
             control={
-              <span className="max-w-[320px] truncate font-mono text-[10px] text-muted-foreground">
+              <span className="max-w-[20rem] truncate font-mono text-[0.8125rem] text-muted-foreground">
                 {pi?.binaryPath ?? "не найден"}
               </span>
             }
@@ -1388,13 +1388,13 @@ function RuntimeSection({
           <SettingRow
             label="Версия"
             description="Версия pi-coding-agent."
-            control={<span className="font-mono text-[10px] text-muted-foreground">{pi?.version ?? "—"}</span>}
+            control={<span className="font-mono text-[0.8125rem] text-muted-foreground">{pi?.version ?? "—"}</span>}
           />
         </div>
       </Card>
 
       <Card title="Пути" description="Локальные файлы приложения.">
-        <div className="space-y-2 font-mono text-[10px] text-muted-foreground">
+        <div className="space-y-2 font-mono text-[0.8125rem] text-muted-foreground">
           <PathRow label="SQLite" value={dbPath} />
         </div>
       </Card>
@@ -1427,22 +1427,22 @@ function RuntimeSection({
         <div className="space-y-1">
           {audit.map((event) => (
             <div key={event.id} className="flex items-start gap-2 rounded-md border border-border/55 bg-background/25 px-2.5 py-1.5">
-              <ClipboardList className="mt-0.5 size-3 shrink-0 text-muted-foreground/50" />
+              <ClipboardList className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-[9.5px] text-foreground/75">{event.kind}</span>
-                  <span className="text-[9px] text-muted-foreground/45">
+                  <span className="font-mono text-xs text-foreground/75">{event.kind}</span>
+                  <span className="text-xs text-muted-foreground/45">
                     {new Date(event.createdAt).toLocaleString("ru-RU")}
                   </span>
                 </div>
-                <div className="truncate font-mono text-[9px] text-muted-foreground/50">
+                <div className="truncate font-mono text-[0.8125rem] text-muted-foreground/50">
                   {event.payload || "—"}
                 </div>
               </div>
             </div>
           ))}
           {audit.length === 0 ? (
-            <div className="py-4 text-center text-[10.5px] text-muted-foreground/55">
+            <div className="py-4 text-center text-[0.8125rem] text-muted-foreground/55">
               Записей пока нет.
             </div>
           ) : null}

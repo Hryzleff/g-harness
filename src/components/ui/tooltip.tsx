@@ -27,7 +27,7 @@ export function Tooltip({
           align={align}
           sideOffset={6}
           className={cn(
-            "z-[80] max-w-[280px] rounded-md border border-border bg-popover px-2 py-1 text-xs leading-snug text-popover-foreground shadow-lg animate-pop-in",
+            "z-[80] max-w-[17.5rem] rounded-md border border-border bg-popover px-2 py-1 text-[0.8125rem] leading-snug text-popover-foreground shadow-lg animate-pop-in",
           )}
         >
           {content}

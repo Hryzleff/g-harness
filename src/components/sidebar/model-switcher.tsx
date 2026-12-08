@@ -34,7 +34,7 @@ export function ModelSwitcher() {
 
   if (!current) {
     return (
-      <div className="rounded-lg border border-dashed border-sidebar-border px-2.5 py-2 text-[10.5px] text-muted-foreground/70">
+      <div className="rounded-lg border border-dashed border-sidebar-border px-2.5 py-2 text-[0.8125rem] text-muted-foreground/70">
         Подключения моделей не настроены.
       </div>
     );
@@ -48,38 +48,38 @@ export function ModelSwitcher() {
           className="group w-full rounded-lg border border-sidebar-border bg-card/50 px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-accent/50"
         >
           <div className="flex items-center justify-between">
-            <span className="text-[9px] font-medium uppercase tracking-[0.12em] text-muted-foreground/80">
+            <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/80">
               Подключение
             </span>
-            <span className="flex items-center gap-1 text-[9px] font-medium uppercase tracking-[0.08em] text-muted-foreground/60">
-              <Cpu className="size-2.5" />
+            <span className="flex items-center gap-1 text-xs font-medium uppercase tracking-[0.08em] text-muted-foreground/60">
+              <Cpu className="size-3.5" />
               {current.provider}
             </span>
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-2">
-            <span className="truncate text-[12.5px] font-medium text-foreground">{current.name}</span>
+            <span className="truncate text-sm font-medium text-foreground">{current.name}</span>
             <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-foreground" />
           </div>
-          <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground/75">
+          <div className="mt-0.5 truncate font-mono text-[0.8125rem] text-muted-foreground/75">
             {currentModelId}
           </div>
           <div className="mt-1 flex items-center gap-1">
             <span
               className={cn(
-                "rounded border border-border/60 bg-background/30 px-1 py-0 font-mono text-[8.5px]",
+                "rounded border border-border/60 bg-background/30 px-1 py-0 font-mono text-xs",
                 protocolMeta(current.protocol).tone,
               )}
             >
               {protocolShort(current.protocol)}
             </span>
-            <span className="truncate font-mono text-[8.5px] text-muted-foreground/45">
+            <span className="truncate font-mono text-[0.8125rem] text-muted-foreground/45">
               {current.baseUrl}
             </span>
           </div>
         </button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent side="right" align="start" sideOffset={8} className="w-[310px]">
+      <DropdownMenuContent side="right" align="start" sideOffset={8} className="w-[19.5rem]">
         <DropdownMenuLabel>Подключения моделей</DropdownMenuLabel>
         {connections.map((connection) => {
           const selected = connection.id === current.id;
@@ -99,12 +99,12 @@ export function ModelSwitcher() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[12.5px] font-medium text-foreground">{connection.name}</span>
+                  <span className="text-sm font-medium text-foreground">{connection.name}</span>
                   <Badge variant="outline" size="xs" className={protocolMeta(connection.protocol).tone}>
                     {protocolShort(connection.protocol)}
                   </Badge>
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                <div className="mt-0.5 truncate font-mono text-[0.8125rem] text-muted-foreground">
                   {connection.defaultModelId ?? connection.models[0] ?? "—"}
                 </div>
               </div>
@@ -112,7 +112,7 @@ export function ModelSwitcher() {
           );
         })}
         <DropdownMenuSeparator />
-        <div className="px-2 py-1 text-[10px] leading-relaxed text-muted-foreground/70">
+        <div className="px-2 py-1 text-[0.8125rem] leading-relaxed text-muted-foreground/70">
           Создание и редактирование — в «Настройках → Подключения моделей».
         </div>
       </DropdownMenuContent>

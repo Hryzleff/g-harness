@@ -51,7 +51,7 @@ export function TemplatesPanel() {
         description="Готовые сценарии для витрин, SQL и проверки качества данных."
         icon={<LayoutTemplate className="size-4" />}
         footer={
-          <div className="flex items-start gap-2 text-[10.5px] leading-relaxed text-muted-foreground">
+          <div className="flex items-start gap-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
             <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary/80" />
             При выборе шаблона текст подставляется в композер, а нужные MCP-коннекторы
             подключаются к текущему чату автоматически.
@@ -79,7 +79,7 @@ export function TemplatesPanel() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="truncate text-[12.5px] font-medium text-foreground">
+                      <span className="truncate text-sm font-medium text-foreground">
                         {template.title}
                       </span>
                       <Badge variant="outline" size="xs" className="shrink-0">
@@ -87,7 +87,7 @@ export function TemplatesPanel() {
                       </Badge>
                       <ArrowUpRight className="ml-auto size-3.5 shrink-0 text-muted-foreground/30 transition-colors group-hover:text-primary" />
                     </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    <p className="mt-1 text-[0.8125rem] leading-relaxed text-muted-foreground">
                       {template.description}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-1">
@@ -96,7 +96,7 @@ export function TemplatesPanel() {
                         return (
                           <span
                             key={id}
-                            className="rounded border border-border/60 bg-background/30 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.05em] text-muted-foreground/75"
+                            className="rounded border border-border/60 bg-background/30 px-1.5 py-0.5 font-mono text-xs uppercase tracking-[0.05em] text-muted-foreground/75"
                           >
                             {server?.shortName ?? id}
                           </span>
@@ -114,7 +114,7 @@ export function TemplatesPanel() {
             );
           })}
           {filtered.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[11.5px] text-muted-foreground">
+            <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[0.8125rem] text-muted-foreground">
               Шаблонов пока нет. Сохранённые шаблоны появятся здесь.
             </div>
           ) : null}

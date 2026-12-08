@@ -261,7 +261,7 @@ export function McpServersManager() {
       {form ? (
         <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[12px] font-medium text-foreground">
+            <span className="text-sm font-medium text-foreground">
               {form.id ? "Настроить MCP-сервер" : "Новый MCP-сервер"}
             </span>
             <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
@@ -273,7 +273,7 @@ export function McpServersManager() {
               value={form.name}
               onChange={(event) => setForm({ ...form, name: event.target.value })}
               placeholder="Имя сервера"
-              className="h-8 text-[11px]"
+              className="h-8 text-sm"
             />
             <div className="flex gap-1.5">
               {(["stdio", "http"] as const).map((transport) => (
@@ -282,7 +282,7 @@ export function McpServersManager() {
                   type="button"
                   onClick={() => setForm({ ...form, transport })}
                   className={cn(
-                    "flex-1 rounded-md border px-2 py-1 font-mono text-[10.5px]",
+                    "h-8 flex-1 rounded-md border px-2 font-mono text-sm",
                     form.transport === transport
                       ? "border-primary/35 bg-primary/10 text-foreground"
                       : "border-border/60 text-muted-foreground hover:bg-accent/40",
@@ -298,14 +298,14 @@ export function McpServersManager() {
                   value={form.command}
                   onChange={(event) => setForm({ ...form, command: event.target.value })}
                   placeholder="Команда, например npx"
-                  className="h-8 font-mono text-[11px]"
+                  className="h-8 font-mono text-[0.8125rem]"
                 />
                 <textarea
                   value={form.args}
                   onChange={(event) => setForm({ ...form, args: event.target.value })}
                   placeholder="Аргументы: один на строку"
                   rows={3}
-                  className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+                  className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
                 />
               </>
             ) : (
@@ -313,7 +313,7 @@ export function McpServersManager() {
                 value={form.url}
                 onChange={(event) => setForm({ ...form, url: event.target.value })}
                 placeholder="https://example.com/mcp"
-                className="h-8 font-mono text-[11px]"
+                className="h-8 font-mono text-[0.8125rem]"
               />
             )}
             <textarea
@@ -321,14 +321,14 @@ export function McpServersManager() {
               onChange={(event) => setForm({ ...form, env: event.target.value })}
               placeholder={"Env: KEY=VALUE, один на строку\nTOKEN=${MCP_TOKEN}"}
               rows={2}
-              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
             />
             <textarea
               value={form.headers}
               onChange={(event) => setForm({ ...form, headers: event.target.value })}
               placeholder={"Headers: Key: Value, один на строку\nAuthorization: Bearer ${MCP_TOKEN}"}
               rows={2}
-              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[10.5px] outline-none focus:border-ring/60"
+              className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
             />
           </div>
           <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
@@ -351,7 +351,7 @@ export function McpServersManager() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[12px] font-medium text-foreground">{server.name}</span>
+                  <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
                   <Badge
                     variant={
                       server.status === "online"
@@ -368,7 +368,7 @@ export function McpServersManager() {
                         ? "ошибка"
                         : "не проверен"}
                   </Badge>
-                  <span className="ml-auto font-mono text-[9px] uppercase text-muted-foreground/50">
+                  <span className="ml-auto font-mono text-xs uppercase text-muted-foreground/50">
                     {server.transport}
                   </span>
                   <Switch
@@ -377,27 +377,27 @@ export function McpServersManager() {
                     aria-label={`Включить ${server.name}`}
                   />
                 </div>
-                <div className="mt-1 truncate font-mono text-[9.5px] text-muted-foreground/55">
+                <div className="mt-1 truncate font-mono text-[0.8125rem] text-muted-foreground/55">
                   {server.endpoint}
                 </div>
               </div>
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
-              <Button variant="ghost" size="sm" className="h-6 px-2 text-[10px]" onClick={() => startEdit(server)}>
+              <Button variant="ghost" size="sm" className="h-8 px-2 text-sm" onClick={() => startEdit(server)}>
                 Настроить
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-[10px]"
+                className="h-8 px-2 text-sm"
                 onClick={() => void checkHealth(server.id)}
               >
-                <RefreshCw className="size-3" />
+                <RefreshCw className="size-4" />
                 Проверить
               </Button>
               <InlineConfirmButton
                 onConfirm={() => void removeMcpServer(server.id)}
-                className="inline-flex h-6 items-center rounded px-2 text-[10px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                className="inline-flex h-8 items-center rounded px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 Удалить
               </InlineConfirmButton>
@@ -408,7 +408,7 @@ export function McpServersManager() {
           <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
             <div className="font-mono text-2xl text-muted-foreground/50">0</div>
             <div className="mt-1 text-sm font-medium text-foreground">MCP-серверов нет</div>
-            <p className="mx-auto mt-1 max-w-[360px] text-xs leading-relaxed text-muted-foreground">
+            <p className="mx-auto mt-1 max-w-[22.5rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
               Добавьте stdio-команду, HTTP-эндпоинт или импортируйте JSON. Автоматического
               обнаружения нет.
             </p>

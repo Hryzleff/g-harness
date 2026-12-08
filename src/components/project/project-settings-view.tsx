@@ -241,7 +241,7 @@ export function ProjectSettingsView() {
   if (!project) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-        <div className="text-[13px] text-muted-foreground">Проект не найден</div>
+        <div className="text-sm text-muted-foreground">Проект не найден</div>
         <Button variant="outline" size="sm" onClick={closeProjectSettings}>
           Назад к чатам
         </Button>
@@ -403,13 +403,13 @@ export function ProjectSettingsView() {
           <ArrowLeft className="size-3.5" />
           К чатам
         </Button>
-        <span className="text-[10.5px] text-muted-foreground/50">Настройки проекта</span>
+        <span className="text-[0.8125rem] text-muted-foreground/50">Настройки проекта</span>
       </div>
 
       <div className="flex flex-1 overflow-hidden">
-        <nav className="hidden w-[198px] shrink-0 overflow-y-auto border-r border-border/60 px-3 py-5 xl:block">
-          <div className="mb-4 flex items-center gap-2 px-2 text-[10px] uppercase tracking-[0.12em] text-muted-foreground/50">
-            <Settings2 className="size-3" />
+        <nav className="hidden w-[14rem] shrink-0 overflow-y-auto border-r border-border/60 px-3 py-5 xl:block">
+          <div className="mb-4 flex items-center gap-2 px-2 text-xs uppercase tracking-[0.12em] text-muted-foreground/50">
+            <Settings2 className="size-3.5" />
             Проект
           </div>
           <SettingsNavItem label="Общие" section="project-general" />
@@ -423,7 +423,7 @@ export function ProjectSettingsView() {
         </nav>
 
         <div className="min-w-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[860px] px-7 py-6">
+          <div className="mx-auto w-full max-w-[53.75rem] px-7 py-6">
             <section id="project-general" className="scroll-mt-6">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
@@ -441,10 +441,10 @@ export function ProjectSettingsView() {
                             setEditingName(false);
                           }
                         }}
-                        className="h-9 max-w-[420px] text-[22px] font-semibold tracking-[-0.03em]"
+                        className="h-9 max-w-[26.25rem] text-[1.375rem] font-semibold tracking-[-0.03em]"
                       />
                     ) : (
-                      <h1 className="truncate text-[24px] font-semibold tracking-[-0.03em]">
+                      <h1 className="truncate text-2xl font-semibold tracking-[-0.03em]">
                         {project.name}
                       </h1>
                     )}
@@ -466,7 +466,7 @@ export function ProjectSettingsView() {
                       }
                     }}
                     placeholder="Описание проекта"
-                    className="mt-1 w-full max-w-[560px] bg-transparent text-[12px] text-muted-foreground outline-none placeholder:text-muted-foreground/40"
+                    className="mt-1 w-full max-w-[35rem] bg-transparent text-sm text-muted-foreground outline-none placeholder:text-muted-foreground/40"
                   />
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -500,8 +500,8 @@ export function ProjectSettingsView() {
                 <div className="divide-y divide-border/50">
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11.5px] text-foreground/85">Подключение по умолчанию</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                      <div className="text-sm text-foreground/85">Подключение по умолчанию</div>
+                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                         «Как глобально» оставляет глобальное подключение.
                       </div>
                     </div>
@@ -521,7 +521,7 @@ export function ProjectSettingsView() {
                           return { ...current, connectionId, modelId };
                         });
                       }}
-                      className="h-8 min-w-[240px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                      className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
                       <option value="" className="bg-popover">Как глобально</option>
                       {profile.connectionId &&
@@ -540,8 +540,8 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11.5px] text-foreground/85">Модель по умолчанию</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                      <div className="text-sm text-foreground/85">Модель по умолчанию</div>
+                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                         Список моделей зависит от выбранного подключения.
                       </div>
                     </div>
@@ -552,7 +552,7 @@ export function ProjectSettingsView() {
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, modelId: event.target.value }))
                       }
-                      className="h-8 min-w-[240px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <option value="" className="bg-popover">Как глобально</option>
                       {profile.modelId && !profileModels.includes(profile.modelId) ? (
@@ -570,8 +570,8 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11.5px] text-foreground/85">Уровень мышления</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                      <div className="text-sm text-foreground/85">Уровень мышления</div>
+                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                         «Как глобально» использует глобальный уровень.
                       </div>
                     </div>
@@ -581,7 +581,7 @@ export function ProjectSettingsView() {
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, thinking: event.target.value }))
                       }
-                      className="h-8 min-w-[240px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                      className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
                       <option value="" className="bg-popover">Как глобально</option>
                       {profile.thinking &&
@@ -600,8 +600,8 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11.5px] text-foreground/85">Режим выполнения</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                      <div className="text-sm text-foreground/85">Режим выполнения</div>
+                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                         «Как глобально» использует глобальный режим.
                       </div>
                     </div>
@@ -611,7 +611,7 @@ export function ProjectSettingsView() {
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, execution: event.target.value }))
                       }
-                      className="h-8 min-w-[240px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                      className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
                       <option value="" className="bg-popover">Как глобально</option>
                       {profile.execution &&
@@ -630,8 +630,8 @@ export function ProjectSettingsView() {
                 </div>
 
                 <div className="border-t border-border/50 px-3 py-2.5">
-                  <div className="text-[11.5px] text-foreground/85">Встроенные инструменты</div>
-                  <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground/60">
+                  <div className="text-sm text-foreground/85">Встроенные инструменты</div>
+                  <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                     «Наследовать» оставляет глобальную политику; «Вкл» и «Выкл» переопределяют
                     её для проекта.
                   </p>
@@ -649,10 +649,10 @@ export function ProjectSettingsView() {
                           className="flex flex-col gap-2 rounded-md border border-border/50 bg-card/25 px-2.5 py-2 sm:flex-row sm:items-center"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="font-mono text-[11px] text-foreground/85">
+                            <div className="font-mono text-[0.8125rem] text-foreground/85">
                               {tool.name}
                             </div>
-                            <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                            <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                               {tool.description}
                             </div>
                           </div>
@@ -665,7 +665,7 @@ export function ProjectSettingsView() {
                                 event.target.value as BuiltinOverrideMode,
                               )
                             }
-                            className="h-8 min-w-[150px] rounded-md border border-border bg-transparent px-2 text-[11px] text-foreground outline-none focus:border-ring/60"
+                            className="h-9 min-w-[9.375rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                           >
                             <option value="inherit" className="bg-popover">Наследовать</option>
                             <option value="on" className="bg-popover">Вкл</option>
@@ -675,7 +675,7 @@ export function ProjectSettingsView() {
                       );
                     })}
                     {builtinTools.length === 0 ? (
-                      <div className="px-1 text-[10px] text-muted-foreground/50">
+                      <div className="px-1 text-[0.8125rem] text-muted-foreground/50">
                         Встроенные инструменты не найдены.
                       </div>
                     ) : null}
@@ -683,14 +683,14 @@ export function ProjectSettingsView() {
                 </div>
 
                 {profileError ? (
-                  <div className="border-t border-destructive/25 bg-destructive/10 px-3 py-2 text-[10.5px] leading-relaxed text-destructive">
+                  <div className="border-t border-destructive/25 bg-destructive/10 px-3 py-2 text-[0.8125rem] leading-relaxed text-destructive">
                     {profileError}
                   </div>
                 ) : null}
 
                 <div className="flex justify-end border-t border-border/50 px-3 py-2">
                   <Button size="sm" onClick={() => void saveProfile()} disabled={profileBusy}>
-                    <Save className="size-3" />
+                    <Save className="size-3.5" />
                     {profileBusy ? "Сохраняю…" : "Сохранить профиль"}
                   </Button>
                 </div>
@@ -707,7 +707,7 @@ export function ProjectSettingsView() {
                       className="flex items-center gap-2 border-b border-border/50 px-3 py-2 last:border-b-0"
                     >
                       <Folder className="size-3.5 shrink-0 text-muted-foreground/60" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground/80">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[0.8125rem] text-foreground/80">
                         {folder}
                       </span>
                       <button
@@ -716,21 +716,21 @@ export function ProjectSettingsView() {
                         className="flex size-6 items-center justify-center rounded text-muted-foreground/40 transition-colors hover:bg-destructive/10 hover:text-destructive"
                         aria-label="Убрать папку"
                       >
-                        <X className="size-3" />
+                        <X className="size-3.5" />
                       </button>
                     </div>
                   ))
                 ) : (
-                  <div className="px-3 py-4 text-center text-[11px] text-muted-foreground/60">
+                  <div className="px-3 py-4 text-center text-[0.8125rem] text-muted-foreground/60">
                     Папки не привязаны. Агент работает в изолированной песочнице без чтения файлов.
                   </div>
                 )}
                 <button
                   type="button"
                   onClick={() => void addFolder()}
-                  className="flex w-full items-center justify-center gap-1.5 border-t border-border/50 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
+                  className="flex h-9 w-full items-center justify-center gap-1.5 border-t border-border/50 text-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
                 >
-                  <Plus className="size-3" />
+                  <Plus className="size-3.5" />
                   Добавить папку
                 </button>
               </div>
@@ -742,7 +742,7 @@ export function ProjectSettingsView() {
                 description="Бюджет контекста: правила, скиллы и описания MCP-инструментов"
               />
               <div className="mt-2 rounded-lg border border-border/75 bg-card/40 p-3.5">
-                <p className="mb-3 text-[10.5px] leading-relaxed text-muted-foreground/70">
+                <p className="mb-3 text-[0.8125rem] leading-relaxed text-muted-foreground/70">
                   Если правила превышают лимит, крупные локальные файлы автоматически заменяются
                   указателями на путь. Скиллы загружаются прогрессивно — только метаданные
                   названия и описания.
@@ -759,22 +759,22 @@ export function ProjectSettingsView() {
                 {details.rules ? <BreakdownList items={context?.rules.items ?? []} /> : null}
 
                 <div className="mt-4">
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center justify-between text-sm">
                     <span className="font-medium text-foreground/85">Прочие кастомизации</span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       {formatNumber(context?.other.used ?? 0)} / {formatNumber(context?.other.budget ?? 20000)} tokens
                       {" "}({(context?.other.percent ?? 0).toFixed(1)}%)
                     </span>
                   </div>
                   <SegmentedBar bar={context?.other} skills={context?.skills} mcp={context?.mcpTools} />
                   <div className="mt-1 flex justify-end">
-                    <label className="flex items-center gap-1 text-[9.5px] text-muted-foreground/50">
+                    <label className="flex items-center gap-1 text-xs text-muted-foreground/50">
                       Лимит прочих
                       <input
                         type="number"
                         value={otherBudget}
                         onChange={(event) => setOtherBudget(Number(event.target.value) || 20000)}
-                        className="w-[64px] rounded border border-border bg-transparent px-1 py-0.5 text-right font-mono text-[9.5px] outline-none"
+                        className="h-8 w-[4rem] rounded border border-border bg-transparent px-1 text-right font-mono text-[0.8125rem] outline-none"
                       />
                     </label>
                   </div>
@@ -801,7 +801,7 @@ export function ProjectSettingsView() {
                 </div>
 
                 {context?.warning ? (
-                  <div className="mt-3 rounded-md border border-warning/25 bg-warning/10 px-2.5 py-2 text-[10.5px] leading-relaxed text-warning">
+                  <div className="mt-3 rounded-md border border-warning/25 bg-warning/10 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-warning">
                     {context.warning}
                   </div>
                 ) : null}
@@ -817,8 +817,8 @@ export function ProjectSettingsView() {
                 {MASKING_ROWS.map((row) => (
                   <div key={row.key} className="flex items-center gap-3 px-3 py-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11.5px] text-foreground/85">{row.label}</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                      <div className="text-sm text-foreground/85">{row.label}</div>
+                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                         {row.description}
                       </div>
                     </div>
@@ -832,7 +832,7 @@ export function ProjectSettingsView() {
                   </div>
                 ))}
               </div>
-              <p className="mt-2 px-1 text-[10px] leading-relaxed text-muted-foreground/50">
+              <p className="mt-2 px-1 text-[0.8125rem] leading-relaxed text-muted-foreground/50">
                 Личные идентификаторы выключены по умолчанию: длинные числовые последовательности
                 часто оказываются обычными бизнес-показателями.
               </p>
@@ -848,11 +848,11 @@ export function ProjectSettingsView() {
                   value={rules}
                   onChange={(event) => setRules(event.target.value)}
                   rows={8}
-                  className="min-h-[150px] w-full resize-y bg-transparent px-3 py-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 outline-none placeholder:text-muted-foreground/40"
+                  className="min-h-[9.375rem] w-full resize-y bg-transparent px-3 py-2.5 font-mono text-[0.8125rem] leading-relaxed text-foreground/85 outline-none placeholder:text-muted-foreground/40"
                   placeholder="# Правила проекта&#10;&#10;- ..."
                 />
                 <div className="flex items-center justify-between border-t border-border/50 px-3 py-2">
-                  <div className="flex items-center gap-3 text-[10px] text-muted-foreground/60">
+                  <div className="flex items-center gap-3 text-xs text-muted-foreground/60">
                     <span className="font-mono">{formatNumber(Math.ceil(rules.length / 4))} tokens</span>
                     <label className="flex items-center gap-1">
                       Лимит
@@ -860,12 +860,12 @@ export function ProjectSettingsView() {
                         type="number"
                         value={rulesBudget}
                         onChange={(event) => setRulesBudget(Number(event.target.value) || 20000)}
-                        className="w-[64px] rounded border border-border bg-transparent px-1 py-0.5 text-right font-mono text-[10px] outline-none"
+                        className="h-8 w-[4rem] rounded border border-border bg-transparent px-1 text-right font-mono text-[0.8125rem] outline-none"
                       />
                     </label>
                   </div>
                   <Button size="sm" onClick={() => void saveRules()}>
-                    <Save className="size-3" />
+                    <Save className="size-3.5" />
                     Сохранить
                   </Button>
                 </div>
@@ -874,10 +874,10 @@ export function ProjectSettingsView() {
               <div className="mt-2 overflow-hidden rounded-lg border border-border/75 bg-card/40">
                 <div className="flex items-center gap-3 border-b border-border/50 px-3 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11.5px] text-foreground/85">
+                    <div className="text-sm text-foreground/85">
                       Наследовать глобальные правила
                     </div>
-                    <div className="text-[10px] leading-relaxed text-muted-foreground/60">
+                    <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                       Глобальные правила добавляются после правил проекта.
                     </div>
                   </div>
@@ -888,7 +888,7 @@ export function ProjectSettingsView() {
                   />
                 </div>
                 <div className="px-3 py-2.5">
-                  <div className="mb-1.5 text-[10px] uppercase tracking-[0.08em] text-muted-foreground/50">
+                  <div className="mb-1.5 text-xs uppercase tracking-[0.08em] text-muted-foreground/50">
                     Файлы .g-harness/rules
                   </div>
                   <div className="space-y-1">
@@ -900,17 +900,17 @@ export function ProjectSettingsView() {
                           file.disabled && "opacity-60",
                         )}
                       >
-                        <FileText className="size-3 shrink-0 text-muted-foreground/50" />
+                        <FileText className="size-3.5 shrink-0 text-muted-foreground/50" />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono text-[10px] text-muted-foreground/70">
+                          <div className="truncate font-mono text-[0.8125rem] text-muted-foreground/70">
                             {file.path}
                           </div>
                           <div className="flex items-center gap-2">
-                            <span className="text-[9.5px] text-muted-foreground/50">
+                            <span className="text-xs text-muted-foreground/50">
                               {file.disabled ? "выключен" : "включён"}
                             </span>
                             {file.tokens !== null ? (
-                              <span className="font-mono text-[9.5px] text-muted-foreground/45">
+                              <span className="font-mono text-xs text-muted-foreground/45">
                                 {formatNumber(file.tokens)} tok
                               </span>
                             ) : null}
@@ -929,14 +929,14 @@ export function ProjectSettingsView() {
                       </div>
                     ))}
                     {ruleFiles.length === 0 ? (
-                      <div className="px-1 text-[10px] text-muted-foreground/50">
+                      <div className="px-1 text-[0.8125rem] text-muted-foreground/50">
                         В папках проекта нет файлов .g-harness/rules/*.md.
                       </div>
                     ) : null}
                   </div>
                 </div>
                 {rulesError ? (
-                  <div className="border-t border-destructive/25 bg-destructive/10 px-3 py-2 text-[10.5px] leading-relaxed text-destructive">
+                  <div className="border-t border-destructive/25 bg-destructive/10 px-3 py-2 text-[0.8125rem] leading-relaxed text-destructive">
                     {rulesError}
                   </div>
                 ) : null}
@@ -953,19 +953,19 @@ export function ProjectSettingsView() {
                       {activeSkillCount}/{projectSkills.length}
                     </Badge>
                     <Button variant="outline" size="sm" onClick={() => void importSkill()}>
-                      <Plus className="size-3" />
+                      <Plus className="size-3.5" />
                       Импортировать SKILL.md
                     </Button>
                   </div>
                 }
               />
               <div className="relative mt-2">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/50" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50" />
                 <Input
                   value={skillSearch}
                   onChange={(event) => setSkillSearch(event.target.value)}
                   placeholder="Поиск по скиллам"
-                  className="h-8 pl-8 text-[11.5px]"
+                  className="h-9 pl-8 text-sm"
                 />
               </div>
 
@@ -975,7 +975,7 @@ export function ProjectSettingsView() {
                     key={filter.id}
                     variant={skillFilter === filter.id ? "secondary" : "ghost"}
                     size="sm"
-                    className="h-7 px-2 text-[11px]"
+                    className="h-8 px-2.5 text-sm"
                     onClick={() => setSkillFilter(filter.id)}
                   >
                     {filter.label}
@@ -985,7 +985,7 @@ export function ProjectSettingsView() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-7 px-2 text-[11px]"
+                    className="h-8 px-2.5 text-sm"
                     onClick={() => void setAllSkills(true)}
                   >
                     Включить все
@@ -993,7 +993,7 @@ export function ProjectSettingsView() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-7 px-2 text-[11px]"
+                    className="h-8 px-2.5 text-sm"
                     onClick={() => void setAllSkills(false)}
                   >
                     Выключить все
@@ -1017,7 +1017,7 @@ export function ProjectSettingsView() {
               />
 
               {skillsError ? (
-                <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[10.5px] leading-relaxed text-destructive">
+                <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[0.8125rem] leading-relaxed text-destructive">
                   {skillsError}
                 </p>
               ) : null}
@@ -1038,11 +1038,11 @@ export function ProjectSettingsView() {
                     >
                       <div className="flex items-start gap-2.5">
                         <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
-                          <Sparkles className="size-3" />
+                          <Sparkles className="size-3.5" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[12px] font-medium text-foreground">
+                            <span className="truncate text-sm font-medium text-foreground">
                               {skill.name}
                             </span>
                             <Badge variant={scopeBadge.variant} size="xs">
@@ -1051,11 +1051,11 @@ export function ProjectSettingsView() {
                             <Badge variant="outline" size="xs" className="font-mono">
                               {skill.slug}
                             </Badge>
-                            <span className="font-mono text-[9px] text-muted-foreground/40">
+                            <span className="font-mono text-xs text-muted-foreground/40">
                               полный: {formatNumber(skill.tokenEstimate)} tok
                             </span>
                           </div>
-                          <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+                          <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                             {skill.description || "Без описания"}
                           </p>
                         </div>
@@ -1077,7 +1077,7 @@ export function ProjectSettingsView() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-7 px-2 text-[11px]"
+                              className="h-8 px-2 text-sm"
                               onClick={() => editSkill(skill)}
                             >
                               Редактировать
@@ -1086,7 +1086,7 @@ export function ProjectSettingsView() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-7 px-2 text-[11px]"
+                              className="h-8 px-2 text-sm"
                               onClick={() => void forkSkill(skill)}
                             >
                               Ответвить в проект
@@ -1095,7 +1095,7 @@ export function ProjectSettingsView() {
                           {skill.scope === "project" ? (
                             <InlineConfirmButton
                               onConfirm={() => void removeSkill(skill)}
-                              className="inline-flex h-7 items-center rounded px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              className="inline-flex h-8 items-center rounded px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
                               ariaLabel={`Удалить скилл ${skill.name}`}
                             >
                               Удалить
@@ -1107,7 +1107,7 @@ export function ProjectSettingsView() {
                   );
                 })}
                 {filteredSkills.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[0.8125rem] text-muted-foreground">
                     Скиллы не найдены. G Harness читает .g-harness/skills в папках проекта
                     и собственное хранилище скиллов.
                   </div>
@@ -1136,7 +1136,7 @@ export function ProjectSettingsView() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[11.5px] text-foreground/85">
+                          <span className="truncate text-sm text-foreground/85">
                             {server.name}
                           </span>
                           {server.badge ? (
@@ -1145,7 +1145,7 @@ export function ProjectSettingsView() {
                             </Badge>
                           ) : null}
                         </div>
-                        <div className="font-mono text-[9px] text-muted-foreground/50">
+                        <div className="font-mono text-[0.8125rem] text-muted-foreground/50">
                           {server.tools.join(" · ")}
                         </div>
                       </div>
@@ -1158,7 +1158,7 @@ export function ProjectSettingsView() {
                   );
                 })}
                 {servers.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[11px] text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[0.8125rem] text-muted-foreground">
                     MCP-серверы не найдены. Подключения добавляются вручную; автоматического импорта нет.
                   </div>
                 ) : null}
@@ -1198,9 +1198,9 @@ function SectionTitle({
   return (
     <div className="flex items-end justify-between gap-3">
       <div>
-        <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-foreground">{title}</h2>
+        <h2 className="text-sm font-semibold tracking-[-0.01em] text-foreground">{title}</h2>
         {description ? (
-          <p className="mt-0.5 text-[10.5px] text-muted-foreground/65">{description}</p>
+          <p className="mt-0.5 text-[0.8125rem] text-muted-foreground/65">{description}</p>
         ) : null}
       </div>
       {action}
@@ -1213,7 +1213,7 @@ function SettingsNavItem({ label, section }: { label: string; section: string })
     <button
       type="button"
       onClick={() => document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" })}
-      className="mb-0.5 flex w-full items-center rounded-md px-2 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      className="mb-0.5 flex w-full items-center rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       {label}
     </button>
@@ -1238,9 +1238,9 @@ function BudgetRow({
   const percent = bar?.percent ?? 0;
   return (
     <div>
-      <div className="mb-1 flex items-center justify-between text-[11px]">
+      <div className="mb-1 flex items-center justify-between text-sm">
         <span className="font-medium text-foreground/85">{label}</span>
-        <span className="font-mono text-[10px] text-muted-foreground">
+        <span className="font-mono text-xs text-muted-foreground">
           {formatNumber(bar?.used ?? 0)} / {formatNumber(bar?.budget ?? 20000)} tokens ({percent.toFixed(1)}%)
         </span>
       </div>
@@ -1253,10 +1253,10 @@ function BudgetRow({
         <button
           type="button"
           onClick={onToggle}
-          className="flex items-center gap-1 text-[9.5px] text-muted-foreground/50 transition-colors hover:text-foreground"
+          className="inline-flex h-5 items-center gap-1 text-xs text-muted-foreground/50 transition-colors hover:text-foreground"
           data-detail={detailTab}
         >
-          {expanded ? <ChevronDown className="size-2.5" /> : <ChevronRight className="size-2.5" />}
+          {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
           {expanded ? "Скрыть детализацию" : "Показать детализацию"}
         </button>
       </div>
@@ -1304,37 +1304,37 @@ function LegendRow({
     <button
       type="button"
       onClick={onToggle}
-      className="flex items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-accent/40"
+      className="flex h-6 items-center gap-1.5 rounded px-1 text-left transition-colors hover:bg-accent/40"
     >
       <span className={cn("size-1.5 rounded-full", color)} />
-      <span className="text-[10px] text-foreground/70">{label}</span>
-      <span className="font-mono text-[9px] text-muted-foreground/50">
+      <span className="text-xs text-foreground/70">{label}</span>
+      <span className="font-mono text-xs text-muted-foreground/50">
         {formatNumber(used)} tok · {percent.toFixed(1)}%
       </span>
-      {expanded ? <ChevronDown className="size-2.5 text-muted-foreground/40" /> : <ChevronRight className="size-2.5 text-muted-foreground/40" />}
+      {expanded ? <ChevronDown className="size-3.5 text-muted-foreground/40" /> : <ChevronRight className="size-3.5 text-muted-foreground/40" />}
     </button>
   );
 }
 
 function BreakdownList({ items }: { items: BreakdownItem[] }) {
   if (items.length === 0) {
-    return <div className="mt-1 px-1 text-[10px] text-muted-foreground/50">Нет данных</div>;
+    return <div className="mt-1 px-1 text-[0.8125rem] text-muted-foreground/50">Нет данных</div>;
   }
   return (
     <div className="mt-1.5 space-y-0.5 rounded-md border border-border/50 bg-background/30 p-1.5">
       {items.map((item, index) => (
         <div key={`${item.source}-${item.label}-${index}`} className="flex items-center gap-2 px-1 py-0.5">
           <span className="size-1 rounded-full bg-muted-foreground/35" />
-          <span className="min-w-0 flex-1 truncate text-[10px] text-foreground/70">
+          <span className="min-w-0 flex-1 truncate text-xs text-foreground/70">
             {item.label}
             {item.path ? (
-              <span className="ml-1 font-mono text-[9px] text-muted-foreground/40">
+              <span className="ml-1 font-mono text-xs text-muted-foreground/40">
                 {item.path}
               </span>
             ) : null}
           </span>
           {item.demoted ? <Badge variant="warning" size="xs">path pointer</Badge> : null}
-          <span className="font-mono text-[9px] text-muted-foreground/45">{formatNumber(item.tokens)} tok</span>
+          <span className="font-mono text-xs text-muted-foreground/45">{formatNumber(item.tokens)} tok</span>
         </div>
       ))}
     </div>
