@@ -1,9 +1,9 @@
-import { Plus, RefreshCw, Server } from "lucide-react";
+import { FileJson, Plus, RefreshCw, Server } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
-import { Input } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useApp } from "@/lib/store";
 import type { McpServer, McpServerInput } from "@/lib/types";
@@ -51,16 +51,88 @@ function pairsToText(value: Record<string, string> | null | undefined): string {
     .join("\n");
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Mirrors the backend's accepted roots so Validate can count before Import. */
+function parseMcpServerCount(text: string): number {
+  const value: unknown = JSON.parse(text);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error('Корень JSON должен быть объектом с "mcpServers" или "servers".');
+  }
+  const record = value as Record<string, unknown>;
+  const servers = record.mcpServers ?? record.servers;
+  if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
+    throw new Error('MCP JSON должен содержать объект "mcpServers" или "servers".');
+  }
+  return Object.keys(servers).length;
+}
+
 export function McpServersManager() {
   const servers = useApp((state) => state.servers);
   const saveMcpServer = useApp((state) => state.saveMcpServer);
   const removeMcpServer = useApp((state) => state.removeMcpServer);
   const toggleServer = useApp((state) => state.toggleServer);
   const checkHealth = useApp((state) => state.checkHealth);
+  const importMcpJson = useApp((state) => state.importMcpJson);
   const [form, setForm] = useState<FormState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importCount, setImportCount] = useState<number | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  const startAdd = () => setForm({ ...EMPTY_FORM });
+  const startAdd = () => {
+    setImportOpen(false);
+    setForm({ ...EMPTY_FORM });
+  };
+
+  const startImport = () => {
+    setForm(null);
+    setImportOpen(true);
+    setImportText("");
+    setImportCount(null);
+    setImportError(null);
+    setImportMessage(null);
+  };
+
+  const closeImport = () => {
+    if (importing) return;
+    setImportOpen(false);
+    setImportError(null);
+    setImportMessage(null);
+  };
+
+  const validateImport = () => {
+    setImportError(null);
+    setImportMessage(null);
+    try {
+      setImportCount(parseMcpServerCount(importText));
+    } catch (error) {
+      setImportCount(null);
+      setImportError(messageOf(error));
+    }
+  };
+
+  const submitImport = async () => {
+    setImportError(null);
+    setImportMessage(null);
+    setImporting(true);
+    try {
+      const imported = await importMcpJson(importText);
+      setImportCount(imported.length);
+      setImportText("");
+      setImportMessage(`Импортировано серверов: ${imported.length}`);
+    } catch (error) {
+      // The dialog stays open with the backend's exact message.
+      setImportError(messageOf(error));
+    } finally {
+      setImporting(false);
+    }
+  };
   const startEdit = (server: McpServer) => {
     const parts = server.endpoint.split(/\s+/).filter(Boolean);
     setForm({
@@ -110,15 +182,81 @@ export function McpServersManager() {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          Внешние серверы с транспортом stdio или HTTP. Встроенные инструменты сюда не входят.
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          MCP-серверы G Harness с транспортом stdio или HTTP. Список ведётся вручную; встроенные
+          инструменты сюда не входят.
         </p>
-        <Button size="sm" className="h-7 px-2 text-[10.5px]" onClick={startAdd}>
-          <Plus className="size-3" />
-          Добавить
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button variant="outline" size="sm" onClick={startImport}>
+            <FileJson className="size-3.5" />
+            Импорт JSON
+          </Button>
+          <Button size="sm" onClick={startAdd}>
+            <Plus className="size-3.5" />
+            Добавить
+          </Button>
+        </div>
       </div>
+
+      {importOpen ? (
+        <div className="rounded-xl border border-info/25 bg-info/5 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-foreground">Импорт MCP JSON</span>
+            <Button variant="ghost" size="sm" onClick={closeImport} disabled={importing}>
+              Отмена
+            </Button>
+          </div>
+          <p className="mb-2 text-xs leading-relaxed text-muted-foreground">
+            Вставьте JSON с объектом <code className="font-mono">mcpServers</code> или{" "}
+            <code className="font-mono">servers</code>. Серверы добавляются только вручную, без
+            автоматического обнаружения файлов.
+          </p>
+          <Textarea
+            value={importText}
+            onChange={(event) => {
+              setImportText(event.target.value);
+              setImportCount(null);
+              setImportError(null);
+              setImportMessage(null);
+            }}
+            rows={7}
+            placeholder={'{"mcpServers":{"server":{"command":"npx","args":["-y","pkg"]}}}'}
+            className="font-mono text-xs"
+            aria-label="MCP JSON"
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={validateImport}
+              disabled={!importText.trim() || importing}
+            >
+              Проверить
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => void submitImport()}
+              disabled={!importText.trim() || importing}
+            >
+              {importing ? "Импортирую…" : "Импортировать"}
+            </Button>
+            <span className="ml-auto font-mono text-xs text-muted-foreground">
+              {importCount === null ? "" : `Серверов: ${importCount}`}
+            </span>
+          </div>
+          {importError ? (
+            <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed text-destructive">
+              {importError}
+            </p>
+          ) : null}
+          {importMessage ? (
+            <p className="mt-2 rounded-md border border-success/30 bg-success/10 px-2 py-1.5 text-xs text-success">
+              {importMessage}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {form ? (
         <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
@@ -266,13 +404,13 @@ export function McpServersManager() {
             </div>
           </div>
         ))}
-        {servers.length === 0 && !form ? (
+        {servers.length === 0 && !form && !importOpen ? (
           <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
-            <div className="font-mono text-[22px] text-muted-foreground/50">0</div>
-            <div className="mt-1 text-[12px] font-medium text-foreground">Внешних MCP-серверов нет</div>
-            <p className="mx-auto mt-1 max-w-[320px] text-[10.5px] leading-relaxed text-muted-foreground">
-              Добавьте stdio-команду или HTTP-эндпоинт. Список формируется только из реальных
-              внешних серверов.
+            <div className="font-mono text-2xl text-muted-foreground/50">0</div>
+            <div className="mt-1 text-sm font-medium text-foreground">MCP-серверов нет</div>
+            <p className="mx-auto mt-1 max-w-[360px] text-xs leading-relaxed text-muted-foreground">
+              Добавьте stdio-команду, HTTP-эндпоинт или импортируйте JSON. Автоматического
+              обнаружения нет.
             </p>
           </div>
         ) : null}

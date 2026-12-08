@@ -260,6 +260,8 @@ type AppStore = {
   toggleSessionMcp: (id: string) => Promise<void>;
   checkHealth: (id: string) => Promise<void>;
   saveMcpServer: (input: McpServerInput) => Promise<void>;
+  /** Manual import: appends/reconciles the returned managed servers. */
+  importMcpJson: (json: string) => Promise<McpServer[]>;
   removeMcpServer: (id: string) => Promise<void>;
   toggleBuiltinTool: (id: string, enabled: boolean) => Promise<void>;
   setModel: (connectionId: string, modelId: string) => Promise<void>;
@@ -1466,6 +1468,31 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось сохранить MCP-сервер", {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  importMcpJson: async (json) => {
+    try {
+      const imported = await api.importMcpJson(json);
+      const current = get().servers;
+      const byId = new Map(imported.map((server) => [server.id, server]));
+      const currentIds = new Set(current.map((server) => server.id));
+      const servers = current.map((server) => byId.get(server.id) ?? server);
+      for (const server of imported) {
+        if (!currentIds.has(server.id)) servers.push(server);
+      }
+      set({ servers });
+      if (imported.length > 0) {
+        toast.success(`Импортировано MCP-серверов: ${imported.length}`);
+      }
+      return imported;
+    } catch (error) {
+      // The dialog needs the exact backend message, so the error is rethrown
+      // after the toast for other callers.
+      toast.error("Не удалось импортировать MCP JSON", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     }
   },
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatMessage,
+  McpServer,
   Project,
   ProjectContextBreakdown,
   PromptRecord,
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   listSessions: vi.fn(),
   listSkills: vi.fn(),
   listPrompts: vi.fn(),
+  importMcpJson: vi.fn(),
   getProjectCustomizations: vi.fn(),
   toggleGlobalSkill: vi.fn(),
   toggleProjectSkill: vi.fn(),
@@ -92,6 +94,23 @@ function skillRow(overrides: Partial<Skill> = {}): Skill {
     enabled: false,
     path: null,
     modifiedAt: null,
+    ...overrides,
+  };
+}
+
+function mcpRow(overrides: Partial<McpServer> = {}): McpServer {
+  return {
+    id: "mcp-old",
+    name: "Old",
+    shortName: "old",
+    description: "",
+    transport: "stdio",
+    endpoint: "node server.js",
+    tools: [],
+    args: [],
+    enabled: true,
+    requiresKey: false,
+    status: "unknown",
     ...overrides,
   };
 }
@@ -1112,5 +1131,34 @@ describe("hermetic skill, rules, and prompt state", () => {
     await useApp.getState().refreshPrompts("p1");
     expect(mocks.listPrompts).toHaveBeenLastCalledWith("p1");
     expect(useApp.getState().prompts).toEqual([globalPrompt, projectPrompt]);
+  });
+});
+
+describe("MCP JSON import", () => {
+  it("appends imported servers and reconciles existing ids", async () => {
+    const existing = mcpRow();
+    const updated = mcpRow({ name: "Updated" });
+    const fresh = mcpRow({ id: "mcp-new", name: "New", shortName: "new" });
+    useApp.setState({ servers: [existing] });
+    mocks.importMcpJson.mockResolvedValue([updated, fresh]);
+
+    const result = await useApp.getState().importMcpJson('{"mcpServers":{"x":{}}}');
+
+    expect(mocks.importMcpJson).toHaveBeenCalledWith('{"mcpServers":{"x":{}}}');
+    expect(result).toEqual([updated, fresh]);
+    expect(useApp.getState().servers).toEqual([updated, fresh]);
+  });
+
+  it("keeps the exact backend error and leaves the list untouched", async () => {
+    const existing = mcpRow();
+    useApp.setState({ servers: [existing] });
+    mocks.importMcpJson.mockRejectedValue(
+      new Error("MCP server broken has neither url nor command"),
+    );
+
+    await expect(useApp.getState().importMcpJson("{}")).rejects.toThrow(
+      "MCP server broken has neither url nor command",
+    );
+    expect(useApp.getState().servers).toEqual([existing]);
   });
 });

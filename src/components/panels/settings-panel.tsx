@@ -1,8 +1,11 @@
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ClipboardList,
   Cpu,
+  MessageSquareText,
   Plug,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -13,14 +16,16 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
+import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
+import { isValidSlug, SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
 import { useApp } from "@/lib/store";
-import type { AuditEvent, MaskingPolicy } from "@/lib/types";
+import type { AuditEvent, MaskingPolicy, PromptRecord, Skill } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type SettingsSection =
@@ -29,6 +34,8 @@ type SettingsSection =
   | "builtin"
   | "mcp"
   | "skills"
+  | "prompts"
+  | "rules"
   | "masking"
   | "runtime";
 
@@ -57,9 +64,19 @@ const SECTION_META: Record<
     icon: <Plug className="size-4" />,
   },
   skills: {
-    title: "Скиллы и шаблоны",
-    description: "Реальные файлы Global/Project и сохранённые шаблоны задач.",
+    title: "Скиллы",
+    description: "Глобальные скиллы G Harness и сохранённые шаблоны задач.",
     icon: <Sparkles className="size-4" />,
+  },
+  prompts: {
+    title: "Промпты",
+    description: "Слэш-промпты из <config_dir>/prompts, доступные в любом чате.",
+    icon: <MessageSquareText className="size-4" />,
+  },
+  rules: {
+    title: "Глобальные правила",
+    description: "Markdown-правила для чатов без проекта и проектов с наследованием.",
+    icon: <ScrollText className="size-4" />,
   },
   masking: {
     title: "Маскирование PII",
@@ -83,6 +100,8 @@ export function SettingsPanel() {
   const modelConnections = useApp((state) => state.modelConnections);
   const skills = useApp((state) => state.skills);
   const templates = useApp((state) => state.templates);
+  const prompts = useApp((state) => state.prompts);
+  const globalRules = useApp((state) => state.globalRules);
   const defaultConnectionId = useApp((state) => state.defaultConnectionId);
   const defaultModelId = useApp((state) => state.defaultModelId);
   const btwModelId = useApp((state) => state.btwModelId);
@@ -91,6 +110,7 @@ export function SettingsPanel() {
   const warmSpare = useApp((state) => state.warmSpare);
   const refreshPi = useApp((state) => state.refreshPi);
   const refreshSkills = useApp((state) => state.refreshSkills);
+  const refreshPrompts = useApp((state) => state.refreshPrompts);
   const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
   const toggleBuiltinTool = useApp((state) => state.toggleBuiltinTool);
   const setDefaultModel = useApp((state) => state.setDefaultModel);
@@ -108,6 +128,7 @@ export function SettingsPanel() {
     if (!open) return;
     void refreshPi();
     void refreshSkills();
+    void refreshPrompts();
     void refreshSlashCommands();
     void api.listAuditEvents(8).then(setAudit).catch(() => setAudit([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,10 +144,7 @@ export function SettingsPanel() {
     () => skills.filter((skill) => skill.scope === "global"),
     [skills],
   );
-  const projectSkills = useMemo(
-    () => skills.filter((skill) => skill.scope !== "global"),
-    [skills],
-  );
+  const rulesTokens = Math.ceil(globalRules.length / 4);
 
   const onCheckPi = async () => {
     setCheckingPi(true);
@@ -196,7 +214,21 @@ export function SettingsPanel() {
                 onClick={() => setSection("skills")}
                 icon={<Sparkles className="size-3.5" />}
                 label="Скиллы и шаблоны"
-                badge={String(skills.length + templates.length)}
+                badge={String(globalSkills.length + templates.length)}
+              />
+              <NavItem
+                active={section === "prompts"}
+                onClick={() => setSection("prompts")}
+                icon={<MessageSquareText className="size-3.5" />}
+                label="Промпты"
+                badge={String(prompts.length)}
+              />
+              <NavItem
+                active={section === "rules"}
+                onClick={() => setSection("rules")}
+                icon={<ScrollText className="size-3.5" />}
+                label="Глобальные правила"
+                badge={globalRules.trim() ? "on" : "off"}
               />
             </NavGroup>
             <NavGroup label="Безопасность и среда">
@@ -232,7 +264,9 @@ export function SettingsPanel() {
                   enabled={enabledBuiltin}
                   total={builtinTools.length}
                   mcpCount={servers.length}
-                  skillCount={skills.length + templates.length}
+                  skillCount={globalSkills.length + templates.length}
+                  promptCount={prompts.length}
+                  rulesTokens={rulesTokens}
                 />
               </div>
               <p className="mt-1.5 max-w-[640px] text-[11.5px] leading-relaxed text-muted-foreground">
@@ -291,12 +325,10 @@ export function SettingsPanel() {
               ) : null}
               {section === "mcp" ? <McpServersManager /> : null}
               {section === "skills" ? (
-                <SkillsSection
-                  globalSkills={globalSkills}
-                  projectSkills={projectSkills}
-                  templates={templates}
-                />
+                <SkillsSection globalSkills={globalSkills} templates={templates} />
               ) : null}
+              {section === "prompts" ? <PromptsSection /> : null}
+              {section === "rules" ? <RulesSection /> : null}
               {section === "masking" ? <MaskingSection /> : null}
               {section === "runtime" ? (
                 <RuntimeSection
@@ -372,6 +404,8 @@ function SectionStatus({
   total,
   mcpCount,
   skillCount,
+  promptCount,
+  rulesTokens,
 }: {
   section: SettingsSection;
   pi?: string;
@@ -379,6 +413,8 @@ function SectionStatus({
   total: number;
   mcpCount: number;
   skillCount: number;
+  promptCount: number;
+  rulesTokens: number;
 }) {
   if (section === "connections") {
     return <Badge variant="outline" size="xs">SQLite</Badge>;
@@ -398,6 +434,16 @@ function SectionStatus({
   }
   if (section === "skills") {
     return <Badge variant="outline" size="xs">{skillCount}</Badge>;
+  }
+  if (section === "prompts") {
+    return <Badge variant="outline" size="xs">{promptCount}</Badge>;
+  }
+  if (section === "rules") {
+    return (
+      <Badge variant={rulesTokens > 0 ? "success" : "muted"} size="xs">
+        {rulesTokens} tok
+      </Badge>
+    );
   }
   if (section === "masking") {
     return <Badge variant="success" size="xs">включено</Badge>;
@@ -585,44 +631,201 @@ function BehaviorSection({
   );
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function SkillsSection({
   globalSkills,
-  projectSkills,
   templates,
 }: {
   globalSkills: ReturnType<typeof useApp.getState>["skills"];
-  projectSkills: ReturnType<typeof useApp.getState>["skills"];
   templates: ReturnType<typeof useApp.getState>["templates"];
 }) {
+  const refreshSkills = useApp((state) => state.refreshSkills);
+  const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Skill | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
+  const [duplicateSlug, setDuplicateSlug] = useState("");
+  const [duplicateBusy, setDuplicateBusy] = useState(false);
+
+  const startCreate = () => {
+    setEditing(null);
+    setEditorOpen(true);
+    setError(null);
+  };
+
+  const startEdit = (skill: Skill) => {
+    setEditing(skill);
+    setEditorOpen(true);
+    setError(null);
+  };
+
+  const startDuplicate = (skill: Skill) => {
+    setError(null);
+    setDuplicateOf(skill.id);
+    setDuplicateSlug(`${skill.slug}-copy`.slice(0, 64));
+  };
+
+  const duplicate = async (skill: Skill) => {
+    const nextSlug = duplicateSlug.trim();
+    if (!isValidSlug(nextSlug)) {
+      setError(
+        "Слаг копии: 1–64 символа, строчные латинские буквы, цифры и дефис; первый символ — буква или цифра.",
+      );
+      return;
+    }
+    setDuplicateBusy(true);
+    setError(null);
+    try {
+      await api.duplicateSkill(skill.id, nextSlug);
+      setDuplicateOf(null);
+      await refreshSkills();
+    } catch (duplicateError) {
+      setError(messageOf(duplicateError));
+    } finally {
+      setDuplicateBusy(false);
+    }
+  };
+
+  const remove = async (skill: Skill) => {
+    setError(null);
+    try {
+      await api.deleteSkill(skill.id);
+      if (editing?.id === skill.id) setEditing(null);
+      if (duplicateOf === skill.id) setDuplicateOf(null);
+      await refreshSkills();
+    } catch (deleteError) {
+      setError(messageOf(deleteError));
+    }
+  };
+
+  const importSkill = async () => {
+    setError(null);
+    try {
+      const selection = await openDialog({
+        multiple: false,
+        filters: [{ name: "SKILL.md", extensions: ["md"] }],
+      });
+      if (typeof selection !== "string") return;
+      await api.importSkillFile({ scope: "global" }, selection);
+      await refreshSkills();
+    } catch (importError) {
+      setError(messageOf(importError));
+    }
+  };
+
   return (
     <>
       <Card
-        title="Скиллы"
-        description="Читаются из ~/.pi/agent/skills и .pi/skills проекта."
-        action={<Badge variant="outline" size="xs">{globalSkills.length + projectSkills.length}</Badge>}
+        title="Глобальные скиллы"
+        description="Файлы из <config_dir>/skills. Включённые скиллы доступны в чатах без проекта."
+        action={
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Button variant="outline" size="sm" onClick={() => void importSkill()}>
+              Импортировать SKILL.md
+            </Button>
+            <Button size="sm" onClick={startCreate}>
+              Новый скилл
+            </Button>
+          </div>
+        }
       >
+        <SkillEditor
+          open={editorOpen}
+          initial={editing}
+          scope="global"
+          onClose={() => {
+            setEditorOpen(false);
+            setEditing(null);
+          }}
+          onSaved={async () => {
+            setEditing(null);
+            await refreshSkills();
+          }}
+        />
+        {error ? (
+          <p className="mb-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed text-destructive">
+            {error}
+          </p>
+        ) : null}
         <div className="divide-y divide-border/60">
-          {[...globalSkills, ...projectSkills].map((skill) => (
-            <div key={skill.id} className="flex items-start gap-2 py-2.5">
-              <Sparkles className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[11.5px] font-medium text-foreground/90">
-                    {skill.name}
-                  </span>
-                  <Badge variant={skill.scope === "global" ? "outline" : "info"} size="xs">
-                    {skill.scope === "global" ? "Global" : "Project"}
-                  </Badge>
+          {globalSkills.map((skill) => (
+            <div key={skill.id} className="py-2.5">
+              <div className="flex items-start gap-2">
+                <Sparkles className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-sm font-medium text-foreground/90">
+                      {skill.name}
+                    </span>
+                    <Badge variant="outline" size="xs">{skill.slug}</Badge>
+                    <Badge variant={skill.enabled ? "success" : "muted"} size="xs">
+                      {skill.enabled ? "по умолчанию" : "выключен"}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {skill.description || "Без описания"}
+                  </p>
+                  {skill.path ? (
+                    <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground/50">
+                      {skill.path}
+                    </p>
+                  ) : null}
                 </div>
-                <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
-                  {skill.description}
-                </p>
+                <Switch
+                  checked={skill.enabled}
+                  onCheckedChange={(enabled) => void toggleGlobalSkill(skill.id, enabled)}
+                  aria-label={`Включить ${skill.name} по умолчанию`}
+                />
               </div>
+              <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+                <Button variant="ghost" size="sm" onClick={() => startEdit(skill)}>
+                  Редактировать
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => startDuplicate(skill)}>
+                  Дублировать
+                </Button>
+                <InlineConfirmButton
+                  onConfirm={() => void remove(skill)}
+                  className="inline-flex h-7 items-center rounded px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  Удалить
+                </InlineConfirmButton>
+              </div>
+              {duplicateOf === skill.id ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 bg-background/40 p-2">
+                  <Input
+                    value={duplicateSlug}
+                    onChange={(event) => setDuplicateSlug(event.target.value)}
+                    placeholder="Слаг копии"
+                    aria-label="Слаг копии"
+                    className="h-7 max-w-[240px] font-mono text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    onClick={() => void duplicate(skill)}
+                    disabled={duplicateBusy}
+                  >
+                    {duplicateBusy ? "Создаю…" : "Создать копию"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDuplicateOf(null)}
+                    disabled={duplicateBusy}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ))}
-          {globalSkills.length + projectSkills.length === 0 ? (
-            <div className="py-6 text-center text-[10.5px] text-muted-foreground/60">
-              Реальных файлов скиллов не найдено.
+          {globalSkills.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted-foreground/60">
+              Глобальных скиллов нет. Создайте SKILL.md или импортируйте файл.
             </div>
           ) : null}
         </div>
@@ -637,24 +840,313 @@ function SkillsSection({
           {templates.map((template) => (
             <div key={template.id} className="py-2.5">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-[11.5px] font-medium text-foreground/90">
+                <span className="truncate text-sm font-medium text-foreground/90">
                   {template.title}
                 </span>
                 <Badge variant="outline" size="xs">{template.category}</Badge>
               </div>
-              <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                 {template.description}
               </p>
             </div>
           ))}
           {templates.length === 0 ? (
-            <div className="py-6 text-center text-[10.5px] text-muted-foreground/60">
+            <div className="py-6 text-center text-xs text-muted-foreground/60">
               Шаблонов нет.
             </div>
           ) : null}
         </div>
       </Card>
     </>
+  );
+}
+
+type PromptFormState = {
+  id: string | null;
+  name: string;
+  description: string;
+  argumentHint: string;
+  body: string;
+};
+
+const EMPTY_PROMPT_FORM: PromptFormState = {
+  id: null,
+  name: "",
+  description: "",
+  argumentHint: "",
+  body: "",
+};
+
+function PromptsSection() {
+  const prompts = useApp((state) => state.prompts);
+  const refreshPrompts = useApp((state) => state.refreshPrompts);
+  const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
+  const [form, setForm] = useState<PromptFormState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const startCreate = () => {
+    setForm({ ...EMPTY_PROMPT_FORM });
+    setError(null);
+  };
+
+  const startEdit = (prompt: PromptRecord) => {
+    setForm({
+      id: prompt.id,
+      name: prompt.name,
+      description: prompt.description,
+      argumentHint: prompt.argumentHint ?? "",
+      body: prompt.body,
+    });
+    setError(null);
+  };
+
+  const submit = async () => {
+    if (!form) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const argumentHint = form.argumentHint.trim();
+      if (form.id) {
+        await api.updatePrompt({
+          promptId: form.id,
+          description: form.description.trim(),
+          argumentHint: argumentHint || null,
+          body: form.body,
+        });
+      } else {
+        const slug = form.name.trim();
+        if (!isValidSlug(slug)) {
+          setError(
+            "Имя промпта: 1–64 символа, строчные латинские буквы, цифры и дефис; первый символ — буква или цифра.",
+          );
+          return;
+        }
+        await api.createPrompt({
+          scope: "global",
+          slug,
+          description: form.description.trim(),
+          argumentHint: argumentHint || null,
+          body: form.body,
+        });
+      }
+      await refreshPrompts();
+      void refreshSlashCommands();
+      setForm(null);
+    } catch (submitError) {
+      setError(messageOf(submitError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (prompt: PromptRecord) => {
+    setError(null);
+    try {
+      await api.deletePrompt(prompt.id);
+      if (form?.id === prompt.id) setForm(null);
+      await refreshPrompts();
+      void refreshSlashCommands();
+    } catch (deleteError) {
+      setError(messageOf(deleteError));
+    }
+  };
+
+  return (
+    <Card
+      title="Глобальные промпты"
+      description="Слэш-промпты из <config_dir>/prompts; доступны как /имя в любом чате."
+      action={
+        <Button size="sm" onClick={startCreate}>
+          Новый промпт
+        </Button>
+      }
+    >
+      {form ? (
+        <div className="mb-3 rounded-xl border border-primary/25 bg-primary/5 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-foreground">
+              {form.id ? "Редактировать промпт" : "Новый глобальный промпт"}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => setForm(null)} disabled={busy}>
+              Отмена
+            </Button>
+          </div>
+          <div className="space-y-2">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 text-xs text-muted-foreground">Имя (slug)</div>
+                <Input
+                  value={form.name}
+                  readOnly={form.id !== null}
+                  disabled={form.id !== null}
+                  onChange={(event) => setForm({ ...form, name: event.target.value })}
+                  placeholder="deploy"
+                  className="font-mono"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-xs text-muted-foreground">Описание</div>
+                <Input
+                  value={form.description}
+                  onChange={(event) => setForm({ ...form, description: event.target.value })}
+                  placeholder="Когда использовать"
+                />
+              </div>
+            </div>
+            <div>
+              <div className="mb-1 text-xs text-muted-foreground">Подсказка аргумента</div>
+              <Input
+                value={form.argumentHint}
+                onChange={(event) => setForm({ ...form, argumentHint: event.target.value })}
+                placeholder="<окружение>"
+                className="font-mono"
+              />
+            </div>
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>Текст промпта (Markdown)</span>
+                <span className="font-mono">{Math.ceil(form.body.length / 4)} токенов</span>
+              </div>
+              <Textarea
+                value={form.body}
+                onChange={(event) => setForm({ ...form, body: event.target.value })}
+                rows={6}
+                className="font-mono text-sm"
+              />
+            </div>
+            {error ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed text-destructive">
+                {error}
+              </p>
+            ) : null}
+          </div>
+          <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
+            <Button variant="ghost" size="sm" onClick={() => setForm(null)} disabled={busy}>
+              Отмена
+            </Button>
+            <Button size="sm" onClick={() => void submit()} disabled={busy}>
+              {busy ? "Сохраняю…" : form.id ? "Сохранить" : "Создать"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {error && !form ? (
+        <p className="mb-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed text-destructive">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="divide-y divide-border/60">
+        {prompts.map((prompt) => (
+          <div key={prompt.id} className="py-2.5">
+            <div className="flex items-start gap-2">
+              <MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-sm font-medium text-foreground/90">
+                    /{prompt.name}
+                  </span>
+                  {prompt.argumentHint ? (
+                    <Badge variant="outline" size="xs">{prompt.argumentHint}</Badge>
+                  ) : null}
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  {prompt.description || "Без описания"}
+                </p>
+                {prompt.body ? (
+                  <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground/60">
+                    {prompt.body}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+              <Button variant="ghost" size="sm" onClick={() => startEdit(prompt)}>
+                Редактировать
+              </Button>
+              <InlineConfirmButton
+                onConfirm={() => void remove(prompt)}
+                className="inline-flex h-7 items-center rounded px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                Удалить
+              </InlineConfirmButton>
+            </div>
+          </div>
+        ))}
+        {prompts.length === 0 ? (
+          <div className="py-6 text-center text-xs text-muted-foreground/60">
+            Глобальных промптов нет.
+          </div>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+function RulesSection() {
+  const globalRules = useApp((state) => state.globalRules);
+  const setGlobalRules = useApp((state) => state.setGlobalRules);
+  const [draft, setDraft] = useState(globalRules);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraft(globalRules);
+  }, [globalRules]);
+
+  const tokens = Math.ceil(draft.length / 4);
+  const dirty = draft !== globalRules;
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await setGlobalRules(draft);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Глобальные правила"
+      description="Markdown из SQLite. Применяются к чатам без проекта и к проектам с включённым наследованием."
+      action={
+        <Badge variant={tokens > 0 ? "success" : "muted"} size="xs">
+          {tokens} tok
+        </Badge>
+      }
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          Правила харнесса для всех подходящих чатов.
+        </span>
+        <span className="shrink-0 font-mono text-xs text-muted-foreground/70">
+          {tokens} токенов · {draft.length} символов
+        </span>
+      </div>
+      <Textarea
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        placeholder={"# Правила\n\n- Отвечай по-русски.\n- Сначала читай существующий код."}
+        rows={14}
+        className="font-mono text-sm"
+        aria-label="Глобальные правила"
+      />
+      <div className="mt-3 flex justify-end gap-1.5 border-t border-border/60 pt-3">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setDraft(globalRules)}
+          disabled={!dirty || saving}
+        >
+          Отменить
+        </Button>
+        <Button size="sm" onClick={() => void save()} disabled={!dirty || saving}>
+          {saving ? "Сохраняю…" : "Сохранить правила"}
+        </Button>
+      </div>
+    </Card>
   );
 }
 
