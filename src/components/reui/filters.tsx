@@ -31,14 +31,14 @@ export function FilterChips({
         type="button"
         onClick={() => onChange(null)}
         className={cn(
-          "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-colors",
+          "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[0.8125rem] transition-colors",
           value === null
             ? "border-primary/30 bg-primary/10 text-primary"
             : "border-border bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
         {allLabel}
-        {totalCount > 0 ? <span className="font-mono text-[10px] opacity-70">{totalCount}</span> : null}
+        {totalCount > 0 ? <span className="font-mono text-xs opacity-70">{totalCount}</span> : null}
       </button>
       {options.map((option) => {
         const active = value === option.value;
@@ -48,7 +48,7 @@ export function FilterChips({
             type="button"
             onClick={() => onChange(active ? null : option.value)}
             className={cn(
-              "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-colors",
+              "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[0.8125rem] transition-colors",
               active
                 ? "border-primary/30 bg-primary/10 text-primary"
                 : "border-border bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -56,7 +56,7 @@ export function FilterChips({
           >
             {option.label}
             {option.count !== undefined ? (
-              <span className="font-mono text-[10px] opacity-70">{option.count}</span>
+              <span className="font-mono text-xs opacity-70">{option.count}</span>
             ) : null}
           </button>
         );

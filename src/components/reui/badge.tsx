@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
  * Variants are preserved; rendering is simplified to a span without Pro dependencies.
  */
 const badgeVariants = cva(
-  "inline-flex w-fit shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-transparent font-medium transition-colors [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*=size-])]:size-3",
+  "inline-flex w-fit shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-transparent font-medium transition-colors [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*=size-])]:size-3.5",
   {
     variants: {
       variant: {
@@ -22,10 +22,10 @@ const badgeVariants = cva(
         invert: "border-transparent bg-foreground text-background",
       },
       size: {
-        xs: "h-4 min-w-4 px-1 text-[9.5px] leading-none",
-        sm: "h-[18px] min-w-4 px-1.5 text-[10px] leading-none",
-        default: "h-5 min-w-5 px-1.5 text-[10.5px] leading-none",
-        lg: "h-6 min-w-6 px-2 text-[11px] leading-none",
+        xs: "h-5 min-w-5 px-1.5 text-xs leading-none",
+        sm: "h-5 min-w-5 px-1.5 text-xs leading-none",
+        default: "h-6 min-w-6 px-2 text-xs leading-none",
+        lg: "h-7 min-w-7 px-2 text-xs leading-none",
       },
       radius: {
         default: "rounded-md",

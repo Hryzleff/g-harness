@@ -27,7 +27,7 @@ export function SheetContent({
       <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-[1.5px] animate-fade-in" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed inset-y-0 right-0 z-[61] flex w-full max-w-[540px] flex-col border-l border-border bg-card shadow-2xl shadow-black/40 outline-none animate-sheet-in",
+          "fixed inset-y-0 right-0 z-[61] flex w-full max-w-[36rem] flex-col border-l border-border bg-card shadow-2xl shadow-black/40 outline-none animate-sheet-in",
           className,
         )}
       >
@@ -38,11 +38,11 @@ export function SheetContent({
             </div>
           ) : null}
           <div className="min-w-0 flex-1">
-            <DialogPrimitive.Title className="text-[14.5px] font-semibold tracking-[-0.01em] text-foreground">
+            <DialogPrimitive.Title className="text-base font-semibold tracking-[-0.01em] text-foreground">
               {title}
             </DialogPrimitive.Title>
             {description ? (
-              <DialogPrimitive.Description className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+              <DialogPrimitive.Description className="mt-1 text-[0.8125rem] leading-relaxed text-muted-foreground">
                 {description}
               </DialogPrimitive.Description>
             ) : null}

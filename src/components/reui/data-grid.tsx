@@ -35,7 +35,7 @@ function Cell({ value, compact }: { value: unknown; compact?: boolean }) {
     return <span className="tabular-nums">{formatNumber(value)}</span>;
   }
   if (typeof value === "boolean") {
-    return <span className="font-mono text-[11px]">{value ? "true" : "false"}</span>;
+    return <span className="font-mono text-[0.8125rem]">{value ? "true" : "false"}</span>;
   }
   const text = String(value);
   return (
@@ -43,7 +43,7 @@ function Cell({ value, compact }: { value: unknown; compact?: boolean }) {
       title={text}
       className={cn(
         "block truncate",
-        isIdentifier(value) && "font-mono text-[11.5px] text-foreground/85",
+        isIdentifier(value) && "font-mono text-[0.8125rem] text-foreground/85",
         compact && "max-w-[220px]",
       )}
     >
@@ -92,7 +92,7 @@ export function DataGrid({
   return (
     <div className={cn("overflow-hidden rounded-lg border border-border bg-card/40", className)}>
       <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/25 px-2.5 py-1.5">
-        <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
+        <div className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
           <span className="font-mono uppercase tracking-[0.08em]">
             {visibleRows} {plural(visibleRows, ["строка", "строки", "строк"])}
           </span>
@@ -104,22 +104,22 @@ export function DataGrid({
         </div>
         <div className="flex items-center gap-1.5">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/70" />
             <Input
               value={globalFilter}
               onChange={(event) => setGlobalFilter(event.target.value)}
               placeholder="Фильтр"
-              className="h-6 w-[128px] rounded border-transparent bg-transparent pl-6 text-[11px] focus-visible:bg-background"
+              className="h-6 w-[128px] rounded border-transparent bg-transparent pl-6 text-[0.8125rem] focus-visible:bg-background"
             />
           </div>
           {onExport ? (
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 gap-1 px-1.5 text-[10.5px] text-muted-foreground"
+              className="h-6 gap-1 px-1.5 text-[0.8125rem] text-muted-foreground"
               onClick={onExport}
             >
-              <Download className="size-3" />
+              <Download className="size-3.5" />
               {exportLabel}
             </Button>
           ) : null}
@@ -127,7 +127,7 @@ export function DataGrid({
       </div>
 
       <div className="overflow-auto" style={{ maxHeight }}>
-        <table className="w-full border-collapse text-left text-[12px]">
+        <table className="w-full border-collapse text-left text-[0.8125rem]">
           <thead className="sticky top-0 z-10 bg-card">
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
@@ -141,15 +141,15 @@ export function DataGrid({
                       <button
                         type="button"
                         onClick={header.column.getToggleSortingHandler()}
-                        className="group inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.07em] text-muted-foreground transition-colors hover:text-foreground"
+                        className="group inline-flex items-center gap-1 font-mono text-[0.8125rem] uppercase tracking-[0.07em] text-muted-foreground transition-colors hover:text-foreground"
                       >
                         {flexRender(header.column.columnDef.header, header.getContext())}
                         {sorted === "asc" ? (
-                          <ArrowUp className="size-3 text-foreground/70" />
+                          <ArrowUp className="size-3.5 text-foreground/70" />
                         ) : sorted === "desc" ? (
-                          <ArrowDown className="size-3 text-foreground/70" />
+                          <ArrowDown className="size-3.5 text-foreground/70" />
                         ) : (
-                          <ArrowUpDown className="size-3 opacity-0 transition-opacity group-hover:opacity-50" />
+                          <ArrowUpDown className="size-3.5 opacity-0 transition-opacity group-hover:opacity-50" />
                         )}
                       </button>
                     </th>
@@ -175,7 +175,7 @@ export function DataGrid({
               <tr>
                 <td
                   colSpan={columns.length}
-                  className="px-3 py-6 text-center text-[11.5px] text-muted-foreground"
+                  className="px-3 py-6 text-center text-sm text-muted-foreground"
                 >
                   Нет строк, удовлетворяющих фильтру
                 </td>

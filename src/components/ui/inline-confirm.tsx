@@ -58,7 +58,7 @@ export function InlineConfirmButton({
   }
   return (
     <span ref={containerRef} className={cn("inline-flex items-center gap-1", confirmClassName)}>
-      <span className="text-[9.5px] text-warning/90">Подтвердить?</span>
+      <span className="text-xs text-warning/90">Подтвердить?</span>
       <button
         type="button"
         onClick={(event) => {
@@ -66,7 +66,7 @@ export function InlineConfirmButton({
           onConfirm();
           setArmed(false);
         }}
-        className="rounded bg-destructive/90 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-destructive"
+        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
       >
         Да
       </button>
@@ -76,7 +76,7 @@ export function InlineConfirmButton({
           event.stopPropagation();
           setArmed(false);
         }}
-        className="rounded px-1.5 py-0.5 text-[9.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         Отмена
       </button>
@@ -97,14 +97,14 @@ export function ConfirmActions({
     <span
       className={cn("inline-flex items-center gap-1 rounded border border-warning/25 bg-warning/10 px-1.5 py-0.5", className)}
     >
-      <span className="text-[9.5px] text-warning/90">Подтвердить?</span>
+      <span className="text-xs text-warning/90">Подтвердить?</span>
       <button
         type="button"
         onClick={(event) => {
           event.stopPropagation();
           onConfirm();
         }}
-        className="rounded bg-destructive/90 px-1.5 py-0.5 text-[9.5px] font-medium text-white hover:bg-destructive"
+        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
       >
         Да
       </button>
@@ -114,7 +114,7 @@ export function ConfirmActions({
           event.stopPropagation();
           onCancel();
         }}
-        className="rounded px-1.5 py-0.5 text-[9.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         Отмена
       </button>
