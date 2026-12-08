@@ -878,7 +878,7 @@ function SkillsSection({
                       {skill.enabled ? "по умолчанию" : "выключен"}
                     </Badge>
                   </div>
-                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                     {skill.description || "Без описания"}
                   </p>
                   {skill.path ? (
@@ -936,7 +936,7 @@ function SkillsSection({
             </div>
           ))}
           {globalSkills.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground/60">
+            <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
               Глобальных скиллов нет. Создайте SKILL.md или импортируйте файл.
             </div>
           ) : null}
@@ -957,13 +957,13 @@ function SkillsSection({
                 </span>
                 <Badge variant="outline" size="xs">{template.category}</Badge>
               </div>
-              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                 {template.description}
               </p>
             </div>
           ))}
           {templates.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground/60">
+            <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
               Шаблонов нет.
             </div>
           ) : null}
@@ -1084,7 +1084,7 @@ function PromptsSection() {
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
               <div>
-                <div className="mb-1 text-xs text-muted-foreground">Имя (slug)</div>
+                <div className="mb-1 text-sm text-muted-foreground">Имя (slug)</div>
                 <Input
                   value={form.name}
                   readOnly={form.id !== null}
@@ -1095,7 +1095,7 @@ function PromptsSection() {
                 />
               </div>
               <div>
-                <div className="mb-1 text-xs text-muted-foreground">Описание</div>
+                <div className="mb-1 text-sm text-muted-foreground">Описание</div>
                 <Input
                   value={form.description}
                   onChange={(event) => setForm({ ...form, description: event.target.value })}
@@ -1104,7 +1104,7 @@ function PromptsSection() {
               </div>
             </div>
             <div>
-              <div className="mb-1 text-xs text-muted-foreground">Подсказка аргумента</div>
+              <div className="mb-1 text-sm text-muted-foreground">Подсказка аргумента</div>
               <Input
                 value={form.argumentHint}
                 onChange={(event) => setForm({ ...form, argumentHint: event.target.value })}
@@ -1121,7 +1121,7 @@ function PromptsSection() {
                 value={form.body}
                 onChange={(event) => setForm({ ...form, body: event.target.value })}
                 rows={6}
-                className="font-mono text-sm"
+                className="font-mono text-[0.8125rem]"
               />
             </div>
             {error ? (
@@ -1161,11 +1161,11 @@ function PromptsSection() {
                     <Badge variant="outline" size="xs">{prompt.argumentHint}</Badge>
                   ) : null}
                 </div>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                   {prompt.description || "Без описания"}
                 </p>
                 {prompt.body ? (
-                  <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground/60">
+                  <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-[0.8125rem] text-muted-foreground/60">
                     {prompt.body}
                   </p>
                 ) : null}
@@ -1177,7 +1177,7 @@ function PromptsSection() {
               </Button>
               <InlineConfirmButton
                 onConfirm={() => void remove(prompt)}
-                className="inline-flex h-7 items-center rounded px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                className="inline-flex h-8 items-center rounded px-2.5 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 Удалить
               </InlineConfirmButton>
@@ -1185,7 +1185,7 @@ function PromptsSection() {
           </div>
         ))}
         {prompts.length === 0 ? (
-          <div className="py-6 text-center text-xs text-muted-foreground/60">
+          <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
             Глобальных промптов нет.
           </div>
         ) : null}
@@ -1227,7 +1227,7 @@ function RulesSection() {
       }
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">
+        <span className="text-[0.8125rem] text-muted-foreground">
           Правила харнесса для всех подходящих чатов.
         </span>
         <span className="shrink-0 font-mono text-xs text-muted-foreground/70">
@@ -1239,7 +1239,7 @@ function RulesSection() {
         onChange={(event) => setDraft(event.target.value)}
         placeholder={"# Правила\n\n- Отвечай по-русски.\n- Сначала читай существующий код."}
         rows={14}
-        className="font-mono text-sm"
+        className="font-mono text-[0.8125rem]"
         aria-label="Глобальные правила"
       />
       <div className="mt-3 flex justify-end gap-1.5 border-t border-border/60 pt-3">

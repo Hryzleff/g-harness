@@ -183,7 +183,7 @@ export function McpServersManager() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
           MCP-серверы G Harness с транспортом stdio или HTTP. Список ведётся вручную; встроенные
           инструменты сюда не входят.
         </p>
@@ -207,7 +207,7 @@ export function McpServersManager() {
               Отмена
             </Button>
           </div>
-          <p className="mb-2 text-xs leading-relaxed text-muted-foreground">
+          <p className="mb-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
             Вставьте JSON с объектом <code className="font-mono">mcpServers</code> или{" "}
             <code className="font-mono">servers</code>. Серверы добавляются только вручную, без
             автоматического обнаружения файлов.
@@ -222,7 +222,7 @@ export function McpServersManager() {
             }}
             rows={7}
             placeholder={'{"mcpServers":{"server":{"command":"npx","args":["-y","pkg"]}}}'}
-            className="font-mono text-xs"
+            className="font-mono text-[0.8125rem]"
             aria-label="MCP JSON"
           />
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -246,12 +246,12 @@ export function McpServersManager() {
             </span>
           </div>
           {importError ? (
-            <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed text-destructive">
+            <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[0.8125rem] leading-relaxed text-destructive">
               {importError}
             </p>
           ) : null}
           {importMessage ? (
-            <p className="mt-2 rounded-md border border-success/30 bg-success/10 px-2 py-1.5 text-xs text-success">
+            <p className="mt-2 rounded-md border border-success/30 bg-success/10 px-2 py-1.5 text-[0.8125rem] text-success">
               {importMessage}
             </p>
           ) : null}
