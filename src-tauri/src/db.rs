@@ -16,6 +16,9 @@ pub const MASKING_SETTING: &str = "masking_json";
 /// The `app_settings` key guarding the one-time hermetic isolation migration.
 pub const HERMETIC_MIGRATION_KEY: &str = "hermetic_isolation_v1";
 
+/// The `app_settings` key holding the globally enabled skill IDs as a JSON array.
+pub const GLOBAL_ENABLED_SKILL_IDS_KEY: &str = "global_enabled_skill_ids";
+
 /// Parses a stored masking policy without accepting a typo as a default.
 ///
 /// `MaskingPolicy` carries `#[serde(default)]` and, as declared in `masking.rs`,
@@ -1222,6 +1225,32 @@ impl Db {
         Ok(())
     }
 
+    /// Global enablement for chats without a project. Absent means empty; a
+    /// present but malformed value is an error, never a silent empty list.
+    pub fn global_enabled_skill_ids(&self) -> Result<Vec<String>, AppError> {
+        match self.get_setting(GLOBAL_ENABLED_SKILL_IDS_KEY)? {
+            None => Ok(Vec::new()),
+            Some(raw) => Ok(serde_json::from_str(&raw).map_err(|error| {
+                AppError::Other(format!("global_enabled_skill_ids is invalid: {error}"))
+            })?),
+        }
+    }
+
+    pub fn set_global_skill_enabled(&self, skill_id: &str, enabled: bool) -> Result<(), AppError> {
+        let mut enabled_ids = self.global_enabled_skill_ids()?;
+        if enabled {
+            if !enabled_ids.iter().any(|id| id == skill_id) {
+                enabled_ids.push(skill_id.to_string());
+            }
+        } else {
+            enabled_ids.retain(|id| id != skill_id);
+        }
+        self.set_setting(
+            GLOBAL_ENABLED_SKILL_IDS_KEY,
+            &serde_json::to_string(&enabled_ids)?,
+        )
+    }
+
     /// Writes one skill ID into a project's enabled list. Discovery and the
     /// commands own validation; this method only persists the JSON array.
     pub fn set_project_skill_enabled(
@@ -2190,6 +2219,39 @@ mod tests {
             .expect("disable");
         assert!(db.project("p1").unwrap().enabled_skill_ids.is_empty());
         assert!(db.set_project_skill_enabled("missing", id, true).is_err());
+    }
+
+    #[test]
+    fn global_skill_enablement_starts_empty_and_persists_a_json_array() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(db.global_enabled_skill_ids().expect("empty").is_empty());
+
+        db.set_global_skill_enabled("global:a", true)
+            .expect("enable");
+        db.set_global_skill_enabled("global:a", true)
+            .expect("deduplicate");
+        assert_eq!(db.global_enabled_skill_ids().unwrap(), vec!["global:a"]);
+        assert_eq!(
+            db.get_setting(GLOBAL_ENABLED_SKILL_IDS_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("[\"global:a\"]")
+        );
+
+        db.set_global_skill_enabled("global:a", false)
+            .expect("disable");
+        assert!(db.global_enabled_skill_ids().unwrap().is_empty());
+        assert_eq!(
+            db.get_setting(GLOBAL_ENABLED_SKILL_IDS_KEY)
+                .unwrap()
+                .as_deref(),
+            Some("[]")
+        );
+
+        // Hand-edited corruption is an error, not a silent empty list.
+        db.set_setting(GLOBAL_ENABLED_SKILL_IDS_KEY, "not json")
+            .expect("raw");
+        assert!(db.global_enabled_skill_ids().is_err());
     }
 
     #[test]

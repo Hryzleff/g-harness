@@ -174,14 +174,23 @@ pub fn skill_prompt_block(skill_name: &str, instructions: &str, user_args: &str)
 /// Resolve `/skill:<slug> [args]` against the enabled skills of the project.
 /// Returns the prompt block and the user arguments; anything else (unknown
 /// slash text, a disabled skill) is an ordinary prompt for the caller.
+///
+/// The slug is matched exactly, and collisions resolve in the spec's order:
+/// project store, repo store, then global. The caller's discovery list may be
+/// sorted however it likes; this function owns the precedence.
 pub fn skill_turn(text: &str, skills: &[crate::models::Skill]) -> Option<(String, String)> {
     let rest = text.strip_prefix("/skill:")?;
     let mut parts = rest.splitn(2, char::is_whitespace);
     let slug = parts.next().unwrap_or_default().trim();
     let args = parts.next().unwrap_or_default().trim();
-    let skill = skills
-        .iter()
-        .find(|skill| skill.enabled && slash::slugify(&skill.name) == slash::slugify(slug))?;
+    if crate::skills::validate_slug(slug).is_err() {
+        return None;
+    }
+    let skill = ["project", "repo", "global"].iter().find_map(|scope| {
+        skills
+            .iter()
+            .find(|skill| skill.enabled && skill.slug == slug && skill.scope == *scope)
+    })?;
     let user_args = if args.is_empty() {
         format!("Apply the \"{}\" skill to the current task.", skill.name)
     } else {
@@ -507,13 +516,101 @@ pub fn get_project_customizations(
     Ok(customizations::build(&state.db, &project_id)?.breakdown)
 }
 
+/// The command-visible skill list. Without a project this is the global store
+/// with enablement from `global_enabled_skill_ids`; with a project discovery
+/// already applies that project's `enabled_skill_ids`.
+fn list_skills_for(db: &Db, project: Option<&Project>) -> Result<Vec<Skill>, AppError> {
+    let mut skills = crate::skills::discover(db.config_dir(), project);
+    if project.is_none() {
+        let enabled = db.global_enabled_skill_ids()?;
+        for skill in &mut skills {
+            skill.enabled = enabled.iter().any(|id| id == &skill.id);
+        }
+    }
+    Ok(skills)
+}
+
+/// Re-reads a just-written skill so the returned `enabled` flag reflects the
+/// persisted setting instead of the engine's disk-only view.
+fn with_enablement(db: &Db, skill: Skill) -> Result<Skill, AppError> {
+    let id = skill.id.clone();
+    let project = match skill.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    list_skills_for(db, project.as_ref())?
+        .into_iter()
+        .find(|candidate| candidate.id == id)
+        .ok_or_else(|| AppError::Other(format!("Skill {id} was not found after writing to disk")))
+}
+
+fn toggle_global_skill_for(db: &Db, skill_id: &str, enabled: bool) -> Result<(), AppError> {
+    let known = crate::skills::discover(db.config_dir(), None);
+    if !known.iter().any(|skill| skill.id == skill_id) {
+        return Err(AppError::denied(format!(
+            "Skill {skill_id} was not found on disk"
+        )));
+    }
+    db.set_global_skill_enabled(skill_id, enabled)
+}
+
+fn toggle_project_skill_for(
+    db: &Db,
+    project_id: &str,
+    skill_id: &str,
+    enabled: bool,
+) -> Result<(), AppError> {
+    let project = db.project(project_id)?;
+    let known = crate::skills::discover(db.config_dir(), Some(&project));
+    if !known.iter().any(|skill| skill.id == skill_id) {
+        return Err(AppError::denied(format!(
+            "Skill {skill_id} was not found on disk"
+        )));
+    }
+    db.set_project_skill_enabled(project_id, skill_id, enabled)
+}
+
+fn delete_skill_for(db: &Db, skill_id: &str) -> Result<(), AppError> {
+    let projects = db.projects()?;
+    let (skill, _) = crate::skills::resolve_skill(db.config_dir(), &projects, skill_id)?;
+    crate::skills::delete(db.config_dir(), &projects, skill_id)?;
+    match skill.scope.as_str() {
+        "global" => db.set_global_skill_enabled(skill_id, false)?,
+        "project" => {
+            if let Some(project_id) = skill.project_id.as_deref() {
+                db.set_project_skill_enabled(project_id, skill_id, false)?;
+            }
+        }
+        _ => {}
+    }
+    db.log_audit(
+        None,
+        skill.project_id.as_deref(),
+        "skill_deleted",
+        &skill.name,
+    )?;
+    Ok(())
+}
+
+fn fork_skill_to_project_for(db: &Db, skill_id: &str, project_id: &str) -> Result<Skill, AppError> {
+    let projects = db.projects()?;
+    let forked = crate::skills::fork_to_project(db.config_dir(), &projects, skill_id, project_id)?;
+    db.set_project_skill_enabled(project_id, skill_id, false)?;
+    db.set_project_skill_enabled(project_id, &forked.id, true)?;
+    db.log_audit(None, Some(project_id), "skill_forked", &forked.name)?;
+    with_enablement(db, forked)
+}
+
 #[tauri::command]
-pub fn list_skills(state: State<'_, AppState>, project_id: String) -> Result<Vec<Skill>, AppError> {
-    let project = state.db.project(&project_id)?;
-    Ok(crate::skills::discover(
-        state.db.config_dir(),
-        Some(&project),
-    ))
+pub fn list_skills(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<Skill>, AppError> {
+    let project = match project_id.as_deref() {
+        Some(project_id) => Some(state.db.project(project_id)?),
+        None => None,
+    };
+    list_skills_for(&state.db, project.as_ref())
 }
 
 #[tauri::command]
@@ -526,53 +623,137 @@ pub fn list_all_skills(state: State<'_, AppState>) -> Result<Vec<Skill>, AppErro
 }
 
 #[tauri::command]
+pub fn create_skill(
+    state: State<'_, AppState>,
+    input: CreateSkillInput,
+) -> Result<Skill, AppError> {
+    let scope = input.scope.trim();
+    if scope == "project" {
+        let project_id = input
+            .project_id
+            .as_deref()
+            .ok_or_else(|| AppError::Other("A project id is required".into()))?;
+        state.db.project(project_id)?;
+    }
+    let skill = crate::skills::create(
+        state.db.config_dir(),
+        scope,
+        input.project_id.as_deref(),
+        &input.slug,
+        &input.name,
+        &input.description,
+        &input.instructions,
+    )?;
+    state.db.log_audit(
+        None,
+        skill.project_id.as_deref(),
+        "skill_created",
+        &skill.name,
+    )?;
+    with_enablement(&state.db, skill)
+}
+
+#[tauri::command]
+pub fn update_skill(
+    state: State<'_, AppState>,
+    input: UpdateSkillInput,
+) -> Result<Skill, AppError> {
+    let projects = state.db.projects()?;
+    let skill = crate::skills::update(
+        state.db.config_dir(),
+        &projects,
+        &input.skill_id,
+        &input.name,
+        &input.description,
+        &input.instructions,
+    )?;
+    state.db.log_audit(
+        None,
+        skill.project_id.as_deref(),
+        "skill_updated",
+        &skill.name,
+    )?;
+    with_enablement(&state.db, skill)
+}
+
+#[tauri::command]
+pub fn delete_skill(state: State<'_, AppState>, skill_id: String) -> Result<(), AppError> {
+    delete_skill_for(&state.db, &skill_id)
+}
+
+#[tauri::command]
+pub fn duplicate_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+    new_slug: String,
+) -> Result<Skill, AppError> {
+    let projects = state.db.projects()?;
+    let skill = crate::skills::duplicate(state.db.config_dir(), &projects, &skill_id, &new_slug)?;
+    state.db.log_audit(
+        None,
+        skill.project_id.as_deref(),
+        "skill_duplicated",
+        &skill.name,
+    )?;
+    with_enablement(&state.db, skill)
+}
+
+#[tauri::command]
+pub fn import_skill_file(
+    state: State<'_, AppState>,
+    scope: String,
+    project_id: Option<String>,
+    source_path: String,
+    slug: Option<String>,
+) -> Result<Skill, AppError> {
+    if scope.trim() == "project" {
+        let project_id = project_id
+            .as_deref()
+            .ok_or_else(|| AppError::Other("A project id is required".into()))?;
+        state.db.project(project_id)?;
+    }
+    let skill = crate::skills::import_file(
+        state.db.config_dir(),
+        scope.trim(),
+        project_id.as_deref(),
+        Path::new(&source_path),
+        slug.as_deref(),
+    )?;
+    state.db.log_audit(
+        None,
+        skill.project_id.as_deref(),
+        "skill_imported",
+        &skill.name,
+    )?;
+    with_enablement(&state.db, skill)
+}
+
+#[tauri::command]
+pub fn fork_skill_to_project(
+    state: State<'_, AppState>,
+    skill_id: String,
+    project_id: String,
+) -> Result<Skill, AppError> {
+    fork_skill_to_project_for(&state.db, &skill_id, &project_id)
+}
+
+#[tauri::command]
+pub fn toggle_global_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+    enabled: bool,
+) -> Result<(), AppError> {
+    toggle_global_skill_for(&state.db, &skill_id, enabled)
+}
+
+#[tauri::command]
 pub fn toggle_project_skill(
     state: State<'_, AppState>,
     project_id: String,
     skill_id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
-    let project = state.db.project(&project_id)?;
-    let known = crate::skills::discover(state.db.config_dir(), Some(&project));
-    if !known.iter().any(|skill| skill.id == skill_id) {
-        return Err(AppError::denied(format!(
-            "Skill {skill_id} was not found on disk"
-        )));
-    }
-    state
-        .db
-        .set_project_skill_enabled(&project_id, &skill_id, enabled)
-}
-
-#[tauri::command]
-pub fn create_project_skill(
-    state: State<'_, AppState>,
-    input: CreateSkillInput,
-) -> Result<Skill, AppError> {
-    if input.name.trim().is_empty() || input.instructions.trim().is_empty() {
-        return Err(AppError::Other(
-            "Project skill name and instructions are required".into(),
-        ));
-    }
-    let project = state.db.project(&input.project_id)?;
-    let skill = crate::skills::create_project_skill(
-        state.db.config_dir(),
-        &project,
-        input.name.trim(),
-        input.description.trim(),
-        input.instructions.trim(),
-    )?;
-    state
-        .db
-        .set_project_skill_enabled(&input.project_id, &skill.id, true)?;
-    state
-        .db
-        .log_audit(None, Some(&input.project_id), "skill_created", &skill.name)?;
-    let project = state.db.project(&input.project_id)?;
-    crate::skills::discover(state.db.config_dir(), Some(&project))
-        .into_iter()
-        .find(|item| item.id == skill.id)
-        .ok_or_else(|| AppError::Other("Skill was not found after writing to disk".into()))
+    toggle_project_skill_for(&state.db, &project_id, &skill_id, enabled)
 }
 
 #[tauri::command]
@@ -971,10 +1152,7 @@ pub async fn send_prompt(
     let mut prompt_text = text.clone();
     let mut skill_block = String::new();
     if text.starts_with("/skill:") {
-        let skills = project
-            .as_ref()
-            .map(|project| crate::skills::discover(db.config_dir(), Some(project)))
-            .unwrap_or_default();
+        let skills = list_skills_for(&db, project.as_ref())?;
         if let Some((block, user_args)) = skill_turn(&text, &skills) {
             skill_block = block;
             prompt_text = user_args;
@@ -2176,6 +2354,7 @@ mod tests {
     fn test_skill(name: &str, instructions: &str) -> crate::models::Skill {
         crate::models::Skill {
             id: format!("skill-{name}"),
+            slug: slash::slugify(name),
             name: name.to_string(),
             description: format!("{name} skill"),
             instructions: instructions.to_string(),
@@ -2184,6 +2363,7 @@ mod tests {
             token_estimate: 10,
             enabled: true,
             path: None,
+            modified_at: None,
         }
     }
 
@@ -2208,6 +2388,221 @@ mod tests {
         assert!(block.ends_with(&format!("{user_args}\n")));
         // An unknown skill is not a skill turn: the text goes through as is.
         assert!(skill_turn("/skill:missing x", &skills).is_none());
+        assert!(skill_turn("/skill:../review x", &skills).is_none());
+    }
+
+    #[test]
+    fn skill_turn_resolves_project_then_repo_then_global_by_slug() {
+        let mut global = test_skill("Shared", "Global body.");
+        global.scope = "global".into();
+        global.slug = "shared".into();
+        let mut project = test_skill("Shared", "Project body.");
+        project.scope = "project".into();
+        project.slug = "shared".into();
+        let mut repo = test_skill("Shared", "Repo body.");
+        repo.scope = "repo".into();
+        repo.slug = "shared".into();
+        let mut skills = vec![global.clone(), project.clone(), repo.clone()];
+
+        let (block, _) = skill_turn("/skill:shared", &skills).expect("project wins");
+        assert!(block.contains("Project body."), "{block}");
+
+        skills[1].enabled = false;
+        let (block, _) = skill_turn("/skill:shared", &skills).expect("repo second");
+        assert!(block.contains("Repo body."), "{block}");
+
+        skills[2].enabled = false;
+        let (block, _) = skill_turn("/skill:shared", &skills).expect("global last");
+        assert!(block.contains("Global body."), "{block}");
+
+        // The slash name is the stored slug, not a slugified display name.
+        let mut renamed = test_skill("Reviewer", "Body.");
+        renamed.slug = "code-review".into();
+        let (_, _) = skill_turn("/skill:code-review", &[renamed]).expect("slug wins");
+    }
+
+    fn insert_test_project(db: &Db, folder: &Path) -> crate::models::Project {
+        db.insert_project(&CreateProjectInput {
+            name: "Test".into(),
+            description: String::new(),
+            folders: vec![folder.display().to_string()],
+            mcp_ids: Vec::new(),
+        })
+        .expect("project")
+    }
+
+    #[test]
+    fn toggle_global_skill_writes_a_json_array_and_lists_enabled() {
+        let db = Db::open_in_memory().expect("db");
+        let skill = crate::skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "review",
+            "Review",
+            "Checks",
+            "Body.",
+        )
+        .expect("create");
+
+        toggle_global_skill_for(&db, &skill.id, true).expect("enable");
+        assert_eq!(
+            db.get_setting("global_enabled_skill_ids")
+                .expect("setting")
+                .as_deref(),
+            Some("[\"global:review\"]")
+        );
+        let listed = list_skills_for(&db, None).expect("list");
+        assert!(
+            listed
+                .iter()
+                .find(|item| item.id == "global:review")
+                .expect("listed")
+                .enabled
+        );
+
+        toggle_global_skill_for(&db, &skill.id, false).expect("disable");
+        assert_eq!(
+            db.get_setting("global_enabled_skill_ids")
+                .expect("setting")
+                .as_deref(),
+            Some("[]")
+        );
+        assert!(toggle_global_skill_for(&db, "global:missing", true).is_err());
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn toggle_project_skill_accepts_only_discovered_ids() {
+        let db = Db::open_in_memory().expect("db");
+        let folder = std::env::temp_dir().join(format!("gh-toggle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let project = insert_test_project(&db, &folder);
+        let global = crate::skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "global-one",
+            "Global One",
+            "",
+            "Global body.",
+        )
+        .expect("global");
+        let repo_dir = folder.join(".g-harness/skills/repo-one");
+        std::fs::create_dir_all(&repo_dir).expect("repo dir");
+        std::fs::write(
+            repo_dir.join("SKILL.md"),
+            "---\nname: Repo One\n---\n\nRepo body.\n",
+        )
+        .expect("repo skill");
+        let repo = crate::skills::discover(db.config_dir(), Some(&project))
+            .into_iter()
+            .find(|skill| skill.scope == "repo")
+            .expect("repo skill");
+
+        toggle_project_skill_for(&db, &project.id, &global.id, true).expect("global toggle");
+        toggle_project_skill_for(&db, &project.id, &repo.id, true).expect("repo toggle");
+        let enabled = db.project(&project.id).expect("project").enabled_skill_ids;
+        assert!(enabled.contains(&global.id), "{enabled:?}");
+        assert!(enabled.contains(&repo.id), "{enabled:?}");
+
+        assert!(
+            toggle_project_skill_for(&db, &project.id, "skill-file:C:/anywhere/SKILL.md", true)
+                .is_err(),
+            "a dead skill-file ID must never be accepted"
+        );
+        assert!(toggle_project_skill_for(&db, &project.id, "global:missing", true).is_err());
+        assert!(toggle_project_skill_for(&db, "missing-project", &global.id, true).is_err());
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn fork_skill_disables_the_global_id_and_enables_the_project_copy() {
+        let db = Db::open_in_memory().expect("db");
+        let folder = std::env::temp_dir().join(format!("gh-fork-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let project = insert_test_project(&db, &folder);
+        let global = crate::skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "review",
+            "Review",
+            "",
+            "Body.",
+        )
+        .expect("global");
+        toggle_project_skill_for(&db, &project.id, &global.id, true).expect("enable global");
+
+        let forked = fork_skill_to_project_for(&db, &global.id, &project.id).expect("fork");
+        assert_eq!(forked.id, format!("project:{}:review", project.id));
+        assert!(forked.enabled);
+        let enabled = db.project(&project.id).expect("project").enabled_skill_ids;
+        assert!(!enabled.contains(&global.id), "{enabled:?}");
+        assert!(enabled.contains(&forked.id), "{enabled:?}");
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn delete_skill_removes_the_id_from_enablement() {
+        let db = Db::open_in_memory().expect("db");
+        let folder = std::env::temp_dir().join(format!("gh-delete-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let project = insert_test_project(&db, &folder);
+        let global = crate::skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "review",
+            "Review",
+            "",
+            "Body.",
+        )
+        .expect("global");
+        toggle_global_skill_for(&db, &global.id, true).expect("enable global");
+
+        delete_skill_for(&db, &global.id).expect("delete global");
+        assert_eq!(
+            db.get_setting("global_enabled_skill_ids")
+                .expect("setting")
+                .as_deref(),
+            Some("[]")
+        );
+        assert!(!db.config_dir().join("skills/review").exists());
+
+        let local = crate::skills::create(
+            db.config_dir(),
+            "project",
+            Some(&project.id),
+            "local",
+            "Local",
+            "",
+            "Body.",
+        )
+        .expect("project skill");
+        toggle_project_skill_for(&db, &project.id, &local.id, true).expect("enable project");
+        delete_skill_for(&db, &local.id).expect("delete project");
+        assert!(db
+            .project(&project.id)
+            .expect("project")
+            .enabled_skill_ids
+            .is_empty());
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
     }
 
     #[test]

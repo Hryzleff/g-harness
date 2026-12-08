@@ -508,6 +508,7 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub struct Skill {
     pub id: String,
+    pub slug: String,
     pub name: String,
     pub description: String,
     pub instructions: String,
@@ -517,6 +518,8 @@ pub struct Skill {
     pub enabled: bool,
     /// Absolute path of the `SKILL.md` this skill was read from; `None` for DB-only rows.
     pub path: Option<std::path::PathBuf>,
+    /// File modification time as RFC 3339 UTC, when the file can be read.
+    pub modified_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -553,9 +556,25 @@ pub struct UpdateProjectInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSkillInput {
-    pub project_id: String,
+    pub scope: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub slug: String,
     pub name: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSkillInput {
+    pub skill_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub instructions: String,
 }
 

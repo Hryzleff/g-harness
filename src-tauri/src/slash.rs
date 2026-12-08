@@ -186,9 +186,8 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             }
         }
         for skill in active_skills(db, project)? {
-            let slug = slugify(&skill.name);
             commands.push(SlashCommand {
-                name: format!("skill:{slug}"),
+                name: format!("skill:{}", skill.slug),
                 description: skill.description.clone(),
                 source: if skill.scope == "global" {
                     "Global".into()

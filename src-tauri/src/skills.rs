@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, SecondsFormat, Utc};
+
 use crate::error::AppError;
 use crate::models::{Project, Skill};
 use crate::slash::slugify;
+
+const MAX_SLUG_LEN: usize = 64;
 
 fn global_skills_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("skills")
@@ -121,7 +125,7 @@ fn read_skill(
     let (meta, instructions) = split_frontmatter(&content);
     let slug = dir_slug(skill_dir);
     let id = skill_id(scope, project_id, skill_dir);
-    let name = meta_value(&meta, "name").unwrap_or(slug);
+    let name = meta_value(&meta, "name").unwrap_or_else(|| slug.clone());
     let description = meta_value(&meta, "description").unwrap_or_default();
     let enabled = project
         .map(|project| {
@@ -131,8 +135,13 @@ fn read_skill(
                 .any(|candidate| candidate == &id)
         })
         .unwrap_or(false);
+    let modified_at = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .map(|time| DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true));
     Some(Skill {
         id,
+        slug,
         name,
         description,
         token_estimate: (instructions.chars().count() / 4).max(1) as u32,
@@ -141,6 +150,7 @@ fn read_skill(
         project_id: project_id.map(str::to_string),
         enabled,
         path: Some(path),
+        modified_at,
     })
 }
 
@@ -221,38 +231,395 @@ fn dir_slug(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Writes a real `<config_dir>/projects/<project_id>/skills/<slug>/SKILL.md`.
-pub fn create_project_skill(
-    config_dir: &Path,
-    project: &Project,
-    name: &str,
-    description: &str,
-    instructions: &str,
-) -> Result<Skill, AppError> {
-    let slug = slugify(name);
+/// A slug is the only path component a caller may choose. Validate it before
+/// any `Path::join`, so `..`, `/`, `\`, drive colons, and Unicode separators
+/// never reach the filesystem.
+pub fn validate_slug(slug: &str) -> Result<(), AppError> {
+    let invalid = |reason: &str| {
+        AppError::Other(format!(
+            "Invalid skill slug {slug:?}: {reason} (use 1-64 lowercase ASCII letters, digits, or '-')"
+        ))
+    };
     if slug.is_empty() {
-        return Err(AppError::Other(
-            "Skill name must contain letters or digits".into(),
-        ));
+        return Err(invalid("it is empty"));
     }
-    let dir = project_store_skills_dir(config_dir, project).join(&slug);
-    std::fs::create_dir_all(&dir)?;
-    let body = format!(
-        "---\nname: {name}\ndescription: {description}\n---\n\n{instructions}\n",
-        name = single_line(name),
-        description = single_line(description),
-        instructions = instructions.trim()
-    );
-    std::fs::write(dir.join("SKILL.md"), body)?;
-    let id = skill_id("project", Some(project.id.as_str()), &dir);
-    discover(config_dir, Some(project))
+    if slug.len() > MAX_SLUG_LEN {
+        return Err(invalid("it is longer than 64 characters"));
+    }
+    for (index, ch) in slug.chars().enumerate() {
+        if !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') {
+            return Err(invalid(
+                "only lowercase ASCII letters, digits, and '-' are allowed",
+            ));
+        }
+        if index == 0 && !ch.is_ascii_alphanumeric() {
+            return Err(invalid("it must start with a letter or digit"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_project_segment(project_id: &str) -> Result<&str, AppError> {
+    if project_id.is_empty()
+        || project_id == "."
+        || project_id == ".."
+        || project_id.contains('/')
+        || project_id.contains('\\')
+    {
+        return Err(AppError::Other(format!(
+            "Invalid project id {project_id:?} for a skill path"
+        )));
+    }
+    Ok(project_id)
+}
+
+/// The owned skill root for a writable scope. Repo skills are read-only and
+/// deliberately have no root here.
+fn owned_skills_dir(
+    config_dir: &Path,
+    scope: &str,
+    project_id: Option<&str>,
+) -> Result<PathBuf, AppError> {
+    match scope {
+        "global" => Ok(global_skills_dir(config_dir)),
+        "project" => {
+            let project_id = project_id.ok_or_else(|| {
+                AppError::Other("A project-scoped skill requires a project id".into())
+            })?;
+            Ok(config_dir
+                .join("projects")
+                .join(validate_project_segment(project_id)?)
+                .join("skills"))
+        }
+        "repo" => Err(AppError::denied(
+            "Repo skills are read-only; the app cannot write .g-harness/skills",
+        )),
+        other => Err(AppError::Other(format!(
+            "Unknown skill scope {other:?}; expected 'global' or 'project'"
+        ))),
+    }
+}
+
+/// Resolves a stable ID against discovery, then returns the skill directory.
+/// Discovery is the allow-list: an ID that does not name a real `SKILL.md`
+/// under an owned root, a project folder's `.g-harness/skills`, or a
+/// caller-supplied project never resolves.
+pub fn resolve_skill(
+    config_dir: &Path,
+    projects: &[Project],
+    id: &str,
+) -> Result<(Skill, PathBuf), AppError> {
+    let skill = discover_all(config_dir, projects)
         .into_iter()
         .find(|skill| skill.id == id)
-        .ok_or_else(|| AppError::Other("Could not read the created SKILL.md".into()))
+        .ok_or_else(|| AppError::Other(format!("Skill {id} was not found on disk")))?;
+    let path = skill
+        .path
+        .as_ref()
+        .ok_or_else(|| AppError::Other(format!("Skill {id} has no SKILL.md path")))?;
+    if !path.is_file() {
+        return Err(AppError::Other(format!(
+            "Skill {id} does not point at a readable SKILL.md"
+        )));
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| AppError::Other(format!("Skill {id} has no parent directory")))?
+        .to_path_buf();
+    Ok((skill, dir))
+}
+
+/// Writes `<file>.tmp-<uuid>`, removes the target if present, then renames.
+/// The only bytes ever written are a full serialized file.
+fn atomic_write(path: &Path, body: &str) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::Other("Skill path has no parent directory".into()))?;
+    std::fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| AppError::Other("Skill path has no valid file name".into()))?;
+    let temp = parent.join(format!("{name}.tmp-{}", uuid::Uuid::new_v4()));
+    if let Err(error) = std::fs::write(&temp, body) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    if path.exists() {
+        if let Err(error) = std::fs::remove_file(path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn serialize_skill(name: &str, description: &str, body: &str) -> String {
+    format!(
+        "---\nname: {}\ndescription: {}\n---\n\n{}\n",
+        yaml_scalar(name),
+        yaml_scalar(description),
+        body.trim()
+    )
+}
+
+fn yaml_scalar(value: &str) -> String {
+    let line = single_line(value);
+    if line.is_empty() {
+        return "\"\"".into();
+    }
+    let first = line.chars().next().unwrap_or_default();
+    let needs_quotes = matches!(
+        first,
+        '-' | '?'
+            | ':'
+            | '#'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '&'
+            | '*'
+            | '!'
+            | '|'
+            | '>'
+            | '\''
+            | '"'
+            | '%'
+            | '@'
+            | '`'
+    ) || line.contains(": ")
+        || line.contains(" #")
+        || line.ends_with(':');
+    if needs_quotes {
+        format!("\"{}\"", line.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        line
+    }
 }
 
 fn single_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn owned_skill_id(scope: &str, project_id: Option<&str>, slug: &str) -> String {
+    match scope {
+        "global" => format!("global:{slug}"),
+        "project" => format!("project:{}:{slug}", project_id.unwrap_or_default()),
+        other => format!("{other}:{slug}"),
+    }
+}
+
+/// Creates a skill under an owned global or project store. Existing slugs are
+/// a typed error; repo scope is rejected before any path is built.
+pub fn create(
+    config_dir: &Path,
+    scope: &str,
+    project_id: Option<&str>,
+    slug: &str,
+    name: &str,
+    description: &str,
+    instructions: &str,
+) -> Result<Skill, AppError> {
+    validate_slug(slug)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Other("Skill name is required".into()));
+    }
+    let root = owned_skills_dir(config_dir, scope, project_id)?;
+    let dir = root.join(slug);
+    let path = dir.join("SKILL.md");
+    if path.exists() {
+        return Err(AppError::Other(format!(
+            "Skill {} already exists",
+            owned_skill_id(scope, project_id, slug)
+        )));
+    }
+    atomic_write(&path, &serialize_skill(name, description, instructions))?;
+    read_skill(&dir, scope, project_id, None)
+        .ok_or_else(|| AppError::Other("Could not read the created SKILL.md".into()))
+}
+
+/// Rewrites frontmatter and body in place. The ID and slug never change.
+pub fn update(
+    config_dir: &Path,
+    projects: &[Project],
+    id: &str,
+    name: &str,
+    description: &str,
+    instructions: &str,
+) -> Result<Skill, AppError> {
+    let (skill, dir) = resolve_skill(config_dir, projects, id)?;
+    if skill.scope == "repo" {
+        return Err(AppError::denied("Repo skills are read-only"));
+    }
+    validate_slug(&skill.slug)?;
+    let root = owned_skills_dir(config_dir, &skill.scope, skill.project_id.as_deref())?;
+    if !dir.starts_with(&root) || dir == root {
+        return Err(AppError::denied(
+            "Skill update escaped its owned skill root",
+        ));
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Other("Skill name is required".into()));
+    }
+    atomic_write(
+        &dir.join("SKILL.md"),
+        &serialize_skill(name, description, instructions),
+    )?;
+    let mut updated = read_skill(&dir, &skill.scope, skill.project_id.as_deref(), None)
+        .ok_or_else(|| AppError::Other("Could not read the updated SKILL.md".into()))?;
+    updated.enabled = skill.enabled;
+    Ok(updated)
+}
+
+/// Deletes an owned skill directory. Resolving first proves the directory was
+/// discovered from an owned root; repo skills never reach `remove_dir_all`.
+pub fn delete(config_dir: &Path, projects: &[Project], id: &str) -> Result<(), AppError> {
+    let (skill, dir) = resolve_skill(config_dir, projects, id)?;
+    if skill.scope == "repo" {
+        return Err(AppError::denied("Repo skills are read-only"));
+    }
+    let root = owned_skills_dir(config_dir, &skill.scope, skill.project_id.as_deref())?;
+    if !dir.starts_with(&root) || dir == root {
+        return Err(AppError::denied(
+            "Skill delete escaped its owned skill root",
+        ));
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// Copies one owned skill to a new slug in the same store.
+pub fn duplicate(
+    config_dir: &Path,
+    projects: &[Project],
+    id: &str,
+    new_slug: &str,
+) -> Result<Skill, AppError> {
+    validate_slug(new_slug)?;
+    let (skill, source_dir) = resolve_skill(config_dir, projects, id)?;
+    if skill.scope == "repo" {
+        return Err(AppError::denied("Repo skills are read-only"));
+    }
+    let root = owned_skills_dir(config_dir, &skill.scope, skill.project_id.as_deref())?;
+    if !source_dir.starts_with(&root) || source_dir == root {
+        return Err(AppError::denied(
+            "Skill duplication escaped its owned skill root",
+        ));
+    }
+    let target_dir = root.join(new_slug);
+    let target_path = target_dir.join("SKILL.md");
+    if target_path.exists() {
+        return Err(AppError::Other(format!(
+            "Skill {} already exists",
+            owned_skill_id(&skill.scope, skill.project_id.as_deref(), new_slug)
+        )));
+    }
+    let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
+    atomic_write(&target_path, &content)?;
+    read_skill(&target_dir, &skill.scope, skill.project_id.as_deref(), None)
+        .ok_or_else(|| AppError::Other("Could not read the duplicated SKILL.md".into()))
+}
+
+/// Imports exactly one user-selected Markdown file. Its frontmatter supplies
+/// name/description; an explicit slug wins over a slug derived from the name.
+pub fn import_file(
+    config_dir: &Path,
+    scope: &str,
+    project_id: Option<&str>,
+    source: &Path,
+    slug: Option<&str>,
+) -> Result<Skill, AppError> {
+    if !source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("md"))
+        .unwrap_or(false)
+    {
+        return Err(AppError::Other("Skill import requires a .md file".into()));
+    }
+    let content = std::fs::read_to_string(source)?;
+    let (meta, instructions) = split_frontmatter(&content);
+    let file_stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let name = meta_value(&meta, "name").unwrap_or_else(|| file_stem.to_string());
+    let name = if name.trim().is_empty() {
+        return Err(AppError::Other(
+            "Skill import needs a name in frontmatter or its file name".into(),
+        ));
+    } else {
+        name.trim()
+    };
+    let description = meta_value(&meta, "description").unwrap_or_default();
+    let slug = match slug {
+        Some(slug) => {
+            let slug = slug.trim();
+            validate_slug(slug)?;
+            slug.to_string()
+        }
+        None => {
+            let from_name = slugify(name);
+            let candidate = if from_name.is_empty() {
+                slugify(file_stem)
+            } else {
+                from_name
+            };
+            let candidate = candidate.replace('_', "-");
+            validate_slug(&candidate)?;
+            candidate
+        }
+    };
+    create(
+        config_dir,
+        scope,
+        project_id,
+        &slug,
+        name,
+        &description,
+        &instructions,
+    )
+}
+
+/// Copies a global skill into a project store. Command callers toggle the
+/// global ID off and the new project ID on; the disk copy itself is inert.
+pub fn fork_to_project(
+    config_dir: &Path,
+    projects: &[Project],
+    skill_id: &str,
+    project_id: &str,
+) -> Result<Skill, AppError> {
+    let (skill, source_dir) = resolve_skill(config_dir, projects, skill_id)?;
+    if skill.scope != "global" {
+        return Err(AppError::Other(
+            "Only global skills can be forked into a project".into(),
+        ));
+    }
+    validate_slug(&skill.slug)?;
+    let project = projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .ok_or_else(|| AppError::Other(format!("Project {project_id} not found")))?;
+    let root = owned_skills_dir(config_dir, "project", Some(&project.id))?;
+    let target_dir = root.join(&skill.slug);
+    let target_path = target_dir.join("SKILL.md");
+    if target_path.exists() {
+        return Err(AppError::Other(format!(
+            "Project {} already has a skill named {}",
+            project.id, skill.slug
+        )));
+    }
+    let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
+    atomic_write(&target_path, &content)?;
+    read_skill(&target_dir, "project", Some(&project.id), Some(project))
+        .ok_or_else(|| AppError::Other("Could not read the forked SKILL.md".into()))
 }
 
 /// Splits YAML frontmatter from the Markdown body. An unclosed block is not
@@ -275,14 +642,7 @@ fn split_frontmatter(content: &str) -> (Vec<(String, String)>, String) {
                 continue;
             }
             if let Some((key, value)) = line.split_once(':') {
-                meta.push((
-                    key.trim().to_lowercase(),
-                    value
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .trim()
-                        .to_string(),
-                ));
+                meta.push((key.trim().to_lowercase(), unquote(value)));
             }
         } else {
             body.push_str(line);
@@ -295,6 +655,18 @@ fn split_frontmatter(content: &str) -> (Vec<(String, String)>, String) {
     (meta, body.trim().to_string())
 }
 
+fn unquote(value: &str) -> String {
+    let value = value.trim();
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        return serde_json::from_str::<String>(value)
+            .unwrap_or_else(|_| value[1..value.len() - 1].to_string());
+    }
+    if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+        return value[1..value.len() - 1].replace("''", "'");
+    }
+    value.to_string()
+}
+
 fn meta_value(meta: &[(String, String)], key: &str) -> Option<String> {
     meta.iter()
         .find(|(name, _)| name == key)
@@ -305,11 +677,23 @@ fn meta_value(meta: &[(String, String)], key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Db;
+    use crate::models::CreateProjectInput;
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn insert_project(db: &Db, folder: &Path) -> Project {
+        db.insert_project(&CreateProjectInput {
+            name: "Test".into(),
+            description: String::new(),
+            folders: vec![folder.display().to_string()],
+            mcp_ids: Vec::new(),
+        })
+        .expect("project")
     }
 
     fn temp_project(id: &str, folder: &Path) -> Project {
@@ -365,6 +749,8 @@ mod tests {
             "repo:".to_string() + &canonical_dir.display().to_string().replace('\\', "/")
         );
         assert_eq!(skills[0].name, "owned");
+        assert_eq!(skills[0].slug, "owned");
+        assert!(skills[0].modified_at.is_some());
         assert_eq!(skills[0].description, "Owned skill");
         assert_eq!(skills[0].scope, "repo");
         assert!(!skills[0].enabled);
@@ -429,6 +815,7 @@ mod tests {
     fn test_skill(name: &str, enabled: bool, path: Option<PathBuf>) -> Skill {
         Skill {
             id: format!("skill-{name}"),
+            slug: crate::slash::slugify(name),
             name: name.into(),
             description: format!("{name} description"),
             instructions: String::new(),
@@ -437,6 +824,7 @@ mod tests {
             token_estimate: 1,
             enabled,
             path,
+            modified_at: None,
         }
     }
 
@@ -505,29 +893,305 @@ mod tests {
     }
 
     #[test]
-    fn creating_skill_writes_into_the_owned_project_store() {
-        let config = temp_dir("gh-cfg");
-        let folder = temp_dir("gh-repo");
-        let project = temp_project("prj-test", &folder);
-        let skill = create_project_skill(
+    fn crud_creates_global_skill_and_rejects_unsafe_slugs() {
+        let config = temp_dir("gh-crud");
+        let created = create(
             &config,
-            &project,
+            "global",
+            None,
+            "review",
+            "Review",
+            "Checks code",
+            "Read the diff.",
+        )
+        .expect("create");
+        assert_eq!(created.id, "global:review");
+        assert_eq!(created.slug, "review");
+        assert_eq!(created.scope, "global");
+        assert_eq!(created.name, "Review");
+        assert_eq!(created.description, "Checks code");
+        assert_eq!(created.instructions.trim(), "Read the diff.");
+        assert!(created.modified_at.is_some());
+        let path = config.join("skills/review/SKILL.md");
+        assert!(path.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "---\nname: Review\ndescription: Checks code\n---\n\nRead the diff.\n"
+        );
+
+        let error = create(&config, "global", None, "review", "Again", "", "x")
+            .expect_err("duplicate slug");
+        assert!(error.to_string().contains("already exists"), "{error}");
+
+        let mut unsafe_slugs = vec![
+            "..".to_string(),
+            ".".to_string(),
+            "a/b".to_string(),
+            "a\\b".to_string(),
+            "..\\escape".to_string(),
+            "-leading".to_string(),
+            "Upper".to_string(),
+            "space slug".to_string(),
+            String::new(),
+        ];
+        unsafe_slugs.push("a".repeat(65));
+        for slug in unsafe_slugs {
+            let error = create(&config, "global", None, &slug, "Bad", "", "x")
+                .expect_err(&format!("slug {slug:?} must be rejected"));
+            assert!(!error.to_string().is_empty(), "slug {slug:?}");
+        }
+
+        assert!(
+            create(&config, "repo", None, "repo-skill", "Repo", "", "x").is_err(),
+            "repo skills are read-only"
+        );
+        assert!(!config.join("skills/a").exists());
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_update_rewrites_frontmatter_and_body_and_keeps_the_id() {
+        let config = temp_dir("gh-crud");
+        let created = create(
+            &config,
+            "global",
+            None,
+            "review",
+            "Review",
+            "Old",
+            "Old body.",
+        )
+        .expect("create");
+        let updated = update(
+            &config,
+            &[],
+            &created.id,
+            "Review v2",
+            "New description",
+            "New body.",
+        )
+        .expect("update");
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.slug, "review");
+        assert_eq!(updated.name, "Review v2");
+        assert_eq!(updated.description, "New description");
+        assert_eq!(updated.instructions.trim(), "New body.");
+        let raw = std::fs::read_to_string(config.join("skills/review/SKILL.md")).expect("read");
+        assert!(raw.contains("name: Review v2"), "{raw}");
+        assert!(raw.contains("description: New description"), "{raw}");
+        assert!(raw.contains("New body."), "{raw}");
+        assert!(!raw.contains("Old body."), "{raw}");
+
+        assert!(update(&config, &[], "global:missing", "Missing", "", "x").is_err());
+
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_project_scope_lives_in_the_owned_project_store() {
+        let db = Db::open_in_memory().expect("db");
+        let folder = temp_dir("gh-crud-repo");
+        let project = insert_project(&db, &folder);
+        let created = create(
+            db.config_dir(),
+            "project",
+            Some(&project.id),
+            "weekly-report",
             "Weekly Report",
             "Summary",
             "Build a summary.",
         )
         .expect("create");
-        assert_eq!(skill.id, "project:prj-test:weekly-report");
-        assert!(config
-            .join("projects/prj-test/skills/weekly-report/SKILL.md")
+        assert_eq!(created.id, format!("project:{}:weekly-report", project.id));
+        assert_eq!(created.project_id.as_deref(), Some(project.id.as_str()));
+        assert!(db
+            .config_dir()
+            .join("projects")
+            .join(&project.id)
+            .join("skills/weekly-report/SKILL.md")
+            .is_file());
+        let discovered = discover(db.config_dir(), Some(&project));
+        assert!(discovered.iter().any(|skill| skill.id == created.id));
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_delete_and_duplicate_never_leave_the_owned_roots() {
+        let config = temp_dir("gh-crud");
+        let created = create(
+            &config, "global", None, "review", "Review", "Checks", "Body.",
+        )
+        .expect("create");
+        let copy = duplicate(&config, &[], &created.id, "review-copy").expect("duplicate");
+        assert_eq!(copy.id, "global:review-copy");
+        assert_eq!(copy.slug, "review-copy");
+        assert_eq!(copy.name, "Review");
+        assert!(config.join("skills/review-copy/SKILL.md").is_file());
+        assert!(duplicate(&config, &[], &created.id, "review-copy").is_err());
+
+        let (_, dir) = resolve_skill(&config, &[], "global:review-copy").expect("resolve");
+        assert_eq!(dir, config.join("skills/review-copy"));
+        delete(&config, &[], "global:review-copy").expect("delete");
+        assert!(!dir.exists());
+        assert!(resolve_skill(&config, &[], "global:review-copy").is_err());
+        assert!(delete(&config, &[], "global:review-copy").is_err());
+
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_import_reads_skill_md_frontmatter_and_validates_the_extension() {
+        let config = temp_dir("gh-crud");
+        let sources = temp_dir("gh-crud-src");
+        let source = sources.join("incoming.md");
+        std::fs::write(
+            &source,
+            "---\nname: \"Imported Skill\"\ndescription: From file\n---\n\nUse it.\n",
+        )
+        .expect("source");
+        let imported = import_file(&config, "global", None, &source, None).expect("import");
+        assert_eq!(imported.id, "global:imported-skill");
+        assert_eq!(imported.slug, "imported-skill");
+        assert_eq!(imported.name, "Imported Skill");
+        assert_eq!(imported.description, "From file");
+        assert_eq!(imported.instructions.trim(), "Use it.");
+        assert!(config.join("skills/imported-skill/SKILL.md").is_file());
+        assert!(import_file(&config, "global", None, &source, None).is_err());
+
+        let explicit = import_file(&config, "global", None, &source, Some("custom-slug"))
+            .expect("explicit slug");
+        assert_eq!(explicit.id, "global:custom-slug");
+
+        let text = sources.join("incoming.txt");
+        std::fs::write(&text, "nope").expect("text");
+        assert!(import_file(&config, "global", None, &text, None).is_err());
+        assert!(import_file(&config, "repo", None, &source, Some("repo-copy")).is_err());
+        assert!(import_file(&config, "global", None, &source, Some("../escape")).is_err());
+
+        let _ = std::fs::remove_dir_all(sources);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_fork_copies_a_global_skill_into_the_project_store() {
+        let db = Db::open_in_memory().expect("db");
+        let folder = temp_dir("gh-crud-repo");
+        let project = insert_project(&db, &folder);
+        let global = create(
+            db.config_dir(),
+            "global",
+            None,
+            "review",
+            "Review",
+            "Checks",
+            "Read the diff.",
+        )
+        .expect("create");
+        let forked = fork_to_project(
+            db.config_dir(),
+            std::slice::from_ref(&project),
+            &global.id,
+            &project.id,
+        )
+        .expect("fork");
+        assert_eq!(forked.id, format!("project:{}:review", project.id));
+        assert_eq!(forked.slug, "review");
+        assert_eq!(forked.instructions.trim(), "Read the diff.");
+        assert!(db
+            .config_dir()
+            .join("projects")
+            .join(&project.id)
+            .join("skills/review/SKILL.md")
             .is_file());
         assert!(
-            !folder.join(".pi").exists(),
-            "the old .pi writer must be gone"
+            fork_to_project(
+                db.config_dir(),
+                std::slice::from_ref(&project),
+                &global.id,
+                &project.id
+            )
+            .is_err(),
+            "the target slug must not be overwritten"
         );
-        assert!(discover(&config, Some(&project))
-            .iter()
-            .any(|s| s.name == "Weekly Report"));
+        let project_skill = create(
+            db.config_dir(),
+            "project",
+            Some(&project.id),
+            "local",
+            "Local",
+            "",
+            "Local body.",
+        )
+        .expect("project skill");
+        assert!(
+            fork_to_project(
+                db.config_dir(),
+                std::slice::from_ref(&project),
+                &project_skill.id,
+                &project.id
+            )
+            .is_err(),
+            "only global skills can be forked"
+        );
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_repo_skills_are_read_only() {
+        let config = temp_dir("gh-crud");
+        let folder = temp_dir("gh-crud-repo");
+        let project = temp_project("prj-crud", &folder);
+        let repo_dir = folder.join(".g-harness/skills/read-only");
+        write_skill(
+            &repo_dir,
+            "name: Read only\ndescription: Repo\n",
+            "Repo body.\n",
+        );
+        let repo_id = skill_id("repo", Some(&project.id), &repo_dir);
+        let discovered = discover(&config, Some(&project));
+        assert!(discovered.iter().any(|skill| skill.id == repo_id));
+
+        let (resolved, dir) =
+            resolve_skill(&config, std::slice::from_ref(&project), &repo_id).expect("resolve repo");
+        assert_eq!(resolved.scope, "repo");
+        assert_eq!(dir, repo_dir);
+
+        let source = config.join("incoming.md");
+        std::fs::write(&source, "---\nname: Incoming\n---\n\nBody.\n").expect("source");
+        assert!(create(&config, "repo", Some(&project.id), "x", "X", "", "x").is_err());
+        assert!(update(
+            &config,
+            std::slice::from_ref(&project),
+            &repo_id,
+            "x",
+            "",
+            "x"
+        )
+        .is_err());
+        assert!(delete(&config, std::slice::from_ref(&project), &repo_id).is_err());
+        assert!(duplicate(&config, std::slice::from_ref(&project), &repo_id, "copy").is_err());
+        assert!(import_file(&config, "repo", Some(&project.id), &source, Some("copy")).is_err());
+
+        let foreign = temp_dir("gh-crud-foreign");
+        write_skill(&foreign.join("foreign"), "name: Foreign\n", "No.\n");
+        let foreign_dir = std::fs::canonicalize(foreign.join("foreign")).expect("canonical");
+        let foreign_id = format!(
+            "repo:{}",
+            foreign_dir.display().to_string().replace('\\', "/")
+        );
+        assert!(resolve_skill(&config, std::slice::from_ref(&project), &foreign_id).is_err());
+        assert!(resolve_skill(&config, &[project], "global:../escape").is_err());
+        assert!(resolve_skill(&config, &[], "project:../escape:skill").is_err());
+
+        let _ = std::fs::remove_dir_all(foreign);
         let _ = std::fs::remove_dir_all(folder);
         let _ = std::fs::remove_dir_all(config);
     }

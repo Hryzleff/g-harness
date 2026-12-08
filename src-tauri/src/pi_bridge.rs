@@ -3967,6 +3967,7 @@ mod tests {
 
         let skill = |path: &Path| Skill {
             id: format!("skill-file:{}", path.display()),
+            slug: "csv-audit".into(),
             name: "csv-audit".into(),
             description: "Audit CSV files".into(),
             instructions: "Audit CSV files.".into(),
@@ -3975,6 +3976,7 @@ mod tests {
             token_estimate: 4,
             enabled: true,
             path: Some(path.to_path_buf()),
+            modified_at: None,
         };
         let revision = |fingerprint: &str| {
             config_revision(&RevisionInputs {
