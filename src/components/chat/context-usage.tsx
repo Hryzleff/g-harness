@@ -384,10 +384,10 @@ function ContextReport({
                 </span>
               </div>
               <div className="mt-2 overflow-hidden rounded-lg border border-border/70">
-                <div className="grid grid-cols-[minmax(0,1fr)_70px_52px] gap-2 border-b border-border/70 bg-muted/25 px-2.5 py-1.5 text-xs uppercase tracking-[0.07em] text-muted-foreground/60">
-                  <span>Блок</span>
-                  <span className="text-right">Токены</span>
-                  <span className="text-right">Символы</span>
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,4.5rem)_minmax(0,4.5rem)] gap-2 border-b border-border/70 bg-muted/25 px-2.5 py-1.5 text-xs uppercase tracking-[0.07em] text-muted-foreground/60">
+                  <span className="min-w-0 truncate">Блок</span>
+                  <span className="min-w-0 truncate text-right">Токены</span>
+                  <span className="min-w-0 truncate text-right">Символы</span>
                 </div>
                 {stats.topItems.length === 0 ? (
                   <div className="px-2.5 py-4 text-center text-xs text-muted-foreground/60">
@@ -397,7 +397,7 @@ function ContextReport({
                   stats.topItems.map((item, index) => (
                     <div
                       key={`${item.source}-${index}-${item.label}`}
-                      className="grid grid-cols-[minmax(0,1fr)_70px_52px] items-center gap-2 border-b border-border/40 px-2.5 py-1.5 last:border-b-0"
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,4.5rem)_minmax(0,4.5rem)] items-center gap-2 border-b border-border/40 px-2.5 py-1.5 last:border-b-0"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
@@ -421,10 +421,10 @@ function ContextReport({
                           </div>
                         ) : null}
                       </div>
-                      <span className="text-right font-mono text-xs tabular-nums text-foreground/75">
+                      <span className="min-w-0 truncate text-right font-mono text-xs tabular-nums text-foreground/75">
                         ~{formatCompact(item.tokens)}
                       </span>
-                      <span className="text-right font-mono text-xs tabular-nums text-muted-foreground/60">
+                      <span className="min-w-0 truncate text-right font-mono text-xs tabular-nums text-muted-foreground/60">
                         {formatNumber(item.characters)}
                       </span>
                     </div>

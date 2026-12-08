@@ -133,7 +133,7 @@ export function EmptyState() {
         <button
           type="button"
           onClick={() => openPanel("mcp")}
-          className="transition-colors hover:text-foreground"
+          className="inline-flex min-h-6 items-center transition-colors hover:text-foreground"
         >
           MCP-серверы
         </button>
@@ -141,7 +141,7 @@ export function EmptyState() {
         <button
           type="button"
           onClick={() => openPanel("settings")}
-          className="transition-colors hover:text-foreground"
+          className="inline-flex min-h-6 items-center transition-colors hover:text-foreground"
         >
           Аудит вызовов — в истории чатов
         </button>
@@ -165,7 +165,7 @@ export function EmptyState() {
               setDraft(`/${name} `);
               window.setTimeout(() => document.getElementById("composer-input")?.focus(), 40);
             }}
-            className="rounded border border-border/60 bg-background/30 px-2 py-0.5 font-mono text-xs text-muted-foreground/75 transition-colors hover:border-primary/30 hover:text-foreground"
+            className="inline-flex h-6 items-center rounded border border-border/60 bg-background/30 px-2 font-mono text-xs text-muted-foreground/75 transition-colors hover:border-primary/30 hover:text-foreground"
           >
             /{name}
           </button>
