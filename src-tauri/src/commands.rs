@@ -27,7 +27,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
     let servers = state.db.mcp_servers()?;
     let sessions = state.db.list_sessions(None, None)?;
     let templates = state.db.templates()?;
-    let skills = crate::skills::discover_all(&projects);
+    let skills = crate::skills::discover_all(state.db.config_dir(), &projects);
     let model_connections = state.db.model_connections()?;
     let active_connection_id = state
         .db
@@ -512,13 +512,19 @@ pub fn get_project_customizations(
 #[tauri::command]
 pub fn list_skills(state: State<'_, AppState>, project_id: String) -> Result<Vec<Skill>, AppError> {
     let project = state.db.project(&project_id)?;
-    Ok(crate::skills::discover(Some(&project)))
+    Ok(crate::skills::discover(
+        state.db.config_dir(),
+        Some(&project),
+    ))
 }
 
 #[tauri::command]
 pub fn list_all_skills(state: State<'_, AppState>) -> Result<Vec<Skill>, AppError> {
     let projects = state.db.projects()?;
-    Ok(crate::skills::discover_all(&projects))
+    Ok(crate::skills::discover_all(
+        state.db.config_dir(),
+        &projects,
+    ))
 }
 
 #[tauri::command]
@@ -529,7 +535,7 @@ pub fn toggle_project_skill(
     enabled: bool,
 ) -> Result<(), AppError> {
     let project = state.db.project(&project_id)?;
-    let known = crate::skills::discover(Some(&project));
+    let known = crate::skills::discover(state.db.config_dir(), Some(&project));
     if !known.iter().any(|skill| skill.id == skill_id) {
         return Err(AppError::denied(format!(
             "Skill {skill_id} was not found on disk"
@@ -552,6 +558,7 @@ pub fn create_project_skill(
     }
     let project = state.db.project(&input.project_id)?;
     let skill = crate::skills::create_project_skill(
+        state.db.config_dir(),
         &project,
         input.name.trim(),
         input.description.trim(),
@@ -564,7 +571,7 @@ pub fn create_project_skill(
         .db
         .log_audit(None, Some(&input.project_id), "skill_created", &skill.name)?;
     let project = state.db.project(&input.project_id)?;
-    crate::skills::discover(Some(&project))
+    crate::skills::discover(state.db.config_dir(), Some(&project))
         .into_iter()
         .find(|item| item.id == skill.id)
         .ok_or_else(|| AppError::Other("Skill was not found after writing to disk".into()))
@@ -851,6 +858,7 @@ pub async fn run_side_question(
         None => (String::new(), Vec::new()),
     };
     let project_name = project.as_ref().map(|project| project.name.clone());
+    let project_id = project.as_ref().map(|project| project.id.clone());
 
     let mut mcp_ids = session.mcp_ids.clone();
     if mcp_ids.is_empty() {
@@ -872,6 +880,7 @@ pub async fn run_side_question(
         servers,
         system_addendum,
         project_folders,
+        project_id,
         goal: session.goal.clone(),
         builtin: builtin_policy,
         masking: masking_policy,
@@ -952,7 +961,7 @@ pub async fn send_prompt(
     if text.starts_with("/skill:") {
         let skills = project
             .as_ref()
-            .map(|project| crate::skills::discover(Some(project)))
+            .map(|project| crate::skills::discover(db.config_dir(), Some(project)))
             .unwrap_or_default();
         if let Some((block, user_args)) = skill_turn(&text, &skills) {
             skill_block = block;
@@ -1814,12 +1823,13 @@ mod tests {
     use std::sync::Arc;
 
     fn test_state(db: Db) -> AppState {
+        let config_dir = db.config_dir().to_path_buf();
         AppState {
             db: Arc::new(db),
             bridge: Arc::new(PiBridge::default()),
             pool: Arc::new(pi_pool::PiPool::new()),
-            config_dir: std::path::PathBuf::from("C:/rt"),
-            runtime_dir: std::path::PathBuf::from("C:/rt"),
+            config_dir: config_dir.clone(),
+            runtime_dir: config_dir,
         }
     }
 

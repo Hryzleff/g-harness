@@ -20,7 +20,7 @@ struct DiscoveredFile {
 
 pub fn build(db: &Db, project_id: &str) -> Result<ProjectContextSnapshot, AppError> {
     let project = db.project(project_id)?;
-    let skills = crate::skills::discover(Some(&project));
+    let skills = crate::skills::discover(db.config_dir(), Some(&project));
     let servers = db.mcp_servers()?;
     build_from(project, skills, servers)
 }
@@ -44,7 +44,7 @@ fn build_from(
         .cloned()
         .collect();
 
-    let discovered = scan_folders(&project.folders, limits::MAX_SCAN_FILES);
+    let discovered = scan_folders(&project.folders);
     let discovered_files: Vec<String> = discovered
         .iter()
         .map(|file| file.path.display().to_string())
@@ -302,32 +302,23 @@ fn compose_system_prompt(
     prompt
 }
 
-fn scan_folders(folders: &[String], max_files: usize) -> Vec<DiscoveredFile> {
+/// Only `<folder>/.g-harness/rules/*.md` is a rule file. Foreign harness
+/// files (`AGENTS.md`, `CLAUDE.md`, `.pi/rules`) are never read.
+fn scan_folders(folders: &[String]) -> Vec<DiscoveredFile> {
     let mut result = Vec::new();
     for folder in folders {
         let root = Path::new(folder);
         if !root.is_dir() {
             continue;
         }
-        for name in ["AGENTS.md", "CLAUDE.md"] {
-            let path = root.join(name);
-            if let Some(file) = read_rule(
-                &path,
-                if name == "AGENTS.md" {
-                    "agents-md"
-                } else {
-                    "claude-md"
-                },
-            ) {
-                result.push(file);
-            }
-        }
-        collect_dir(&root.join(".pi").join("rules"), "rules-file", &mut result);
-        if result.len() >= max_files {
-            break;
-        }
+        collect_dir(
+            &root.join(".g-harness").join("rules"),
+            "rules-file",
+            &mut result,
+        );
     }
-    result.truncate(max_files);
+    result.sort_by(|a, b| a.path.cmp(&b.path));
+    result.dedup_by(|a, b| a.path == b.path);
     result
 }
 
@@ -373,11 +364,59 @@ mod tests {
     use crate::models::{CreateProjectInput, UpdateProjectInput};
 
     #[test]
-    fn discovers_agents_file_and_demotes_large_rules() {
+    fn hermetic_rule_scan_reads_only_owned_rules() {
         let root = std::env::temp_dir().join(format!("g-harness-project-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join(".pi").join("rules")).unwrap();
+        std::fs::create_dir_all(root.join(".g-harness").join("rules")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "Leaked agent rules").unwrap();
+        std::fs::write(root.join("CLAUDE.md"), "Leaked claude rules").unwrap();
         std::fs::write(
-            root.join("AGENTS.md"),
+            root.join(".pi").join("rules").join("leak.md"),
+            "Leaked pi rule",
+        )
+        .unwrap();
+        let owned = root.join(".g-harness").join("rules").join("owned.md");
+        std::fs::write(&owned, "Owned rule").unwrap();
+
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Test project".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.add_project_folder(&project.id, &root.display().to_string())
+            .expect("folder");
+        let context = build(&db, &project.id).expect("context");
+
+        assert!(context.system_prompt.contains("owned.md"));
+        assert!(context.system_prompt.contains("Owned rule"));
+        assert!(!context.system_prompt.contains("AGENTS"));
+        assert!(!context.system_prompt.contains("CLAUDE"));
+        assert!(!context.system_prompt.contains("leak.md"));
+        assert!(!context.system_prompt.contains("Leaked"));
+        assert_eq!(
+            context.breakdown.discovered_files,
+            vec![owned.display().to_string()]
+        );
+        assert!(context
+            .breakdown
+            .rules
+            .items
+            .iter()
+            .any(|item| item.source == "rules-file"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn large_owned_rule_files_are_demoted_to_path_pointers() {
+        let root = std::env::temp_dir().join(format!("g-harness-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".g-harness").join("rules")).unwrap();
+        std::fs::write(
+            root.join(".g-harness").join("rules").join("huge.md"),
             "# Rules\n\n".to_string() + &"Long rule. ".repeat(4000),
         )
         .unwrap();
@@ -393,18 +432,8 @@ mod tests {
             .expect("project");
         db.add_project_folder(&project.id, &root.display().to_string())
             .expect("folder");
-        let mut context = build(&db, &project.id).expect("context");
-        assert!(context
-            .breakdown
-            .discovered_files
-            .iter()
-            .any(|path| path.ends_with("AGENTS.md")));
-        assert!(context
-            .breakdown
-            .rules
-            .items
-            .iter()
-            .any(|item| item.source == "agents-md"));
+        let context = build(&db, &project.id).expect("context");
+        assert!(context.breakdown.warning.is_none());
 
         db.update_project(
             &project.id,
@@ -419,12 +448,12 @@ mod tests {
             },
         )
         .expect("budget");
-        context = build(&db, &project.id).expect("context");
+        let context = build(&db, &project.id).expect("context");
         assert!(context.breakdown.warning.is_some());
         assert!(context.breakdown.rules.items.iter().any(|item| item
             .path
             .as_ref()
-            .is_some_and(|path| path.ends_with("AGENTS.md"))
+            .is_some_and(|path| path.ends_with("huge.md"))
             && item.demoted));
 
         let _ = std::fs::remove_dir_all(root);
@@ -449,33 +478,35 @@ mod tests {
     }
 
     fn write_skill(root: &Path, slug: &str, description: &str) -> PathBuf {
-        let dir = root.join(".pi").join("skills").join(slug);
+        let dir = root.join(".g-harness").join("skills").join(slug);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("SKILL.md");
         std::fs::write(
             &path,
-            format!("---\ndescription: {description}\n---\nUse it.\n"),
+            format!("---\nname: {slug}\ndescription: {description}\n---\nUse it.\n"),
         )
         .unwrap();
-        path
+        dir
     }
 
     #[test]
     fn system_prompt_lists_active_skills_once_with_their_skill_md_path() {
         let root = std::env::temp_dir().join(format!("gh-prompt-{}", uuid::Uuid::new_v4()));
-        let skill_md = write_skill(&root, "csv-audit", "Quick CSV audit");
+        let skill_dir = write_skill(&root, "csv-audit", "Quick CSV audit");
+        let skill_md = skill_dir.join("SKILL.md");
         write_skill(&root, "hidden", "Hidden skill");
         let mut project = project_in(&root);
+        let db = Db::open_in_memory().expect("db");
 
-        let disabled = crate::skills::discover(Some(&project));
+        let disabled = crate::skills::discover(db.config_dir(), Some(&project));
         let snapshot = build_from(project.clone(), disabled, Vec::new()).expect("context");
         assert!(!snapshot.system_prompt.contains("Quick CSV audit"));
         assert!(!snapshot.system_prompt.contains("Hidden skill"));
 
-        project.enabled_skill_ids = vec![crate::skills::skill_id(&skill_md)];
-        let mut skills = crate::skills::discover(Some(&project));
+        project.enabled_skill_ids = vec![crate::skills::skill_id("repo", None, &skill_dir)];
+        let mut skills = crate::skills::discover(db.config_dir(), Some(&project));
         // The same file can be reported twice when folders overlap.
-        skills.extend(crate::skills::discover(Some(&project)));
+        skills.extend(crate::skills::discover(db.config_dir(), Some(&project)));
         let snapshot = build_from(project.clone(), skills, Vec::new()).expect("context");
         let path = skill_md.display().to_string();
         assert_eq!(snapshot.system_prompt.matches(&path).count(), 1);

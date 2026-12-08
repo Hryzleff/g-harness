@@ -13,25 +13,25 @@ pub struct PromptFile {
     pub path: PathBuf,
 }
 
-pub fn global_prompts_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR") {
-        return Some(PathBuf::from(dir).join("prompts"));
-    }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(
-        PathBuf::from(home)
-            .join(".pi")
-            .join("agent")
-            .join("prompts"),
-    )
+/// Global slash prompts live in G Harness' own configuration directory.
+pub fn global_prompts_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("prompts")
 }
 
-pub fn project_prompts_dirs(folders: &[String]) -> Vec<PathBuf> {
-    folders
-        .iter()
-        .map(|folder| Path::new(folder).join(".pi").join("prompts"))
-        .filter(|dir| dir.is_dir())
-        .collect()
+/// Project-owned prompt directories: the per-project store, then every
+/// attached folder's `.g-harness/prompts`. No `.pi` or home fallback.
+pub fn project_prompts_dirs(config_dir: &Path, project: &Project) -> Vec<PathBuf> {
+    let mut dirs = vec![config_dir
+        .join("projects")
+        .join(&project.id)
+        .join("prompts")];
+    dirs.extend(
+        project
+            .folders
+            .iter()
+            .map(|folder| Path::new(folder).join(".g-harness").join("prompts")),
+    );
+    dirs
 }
 
 pub fn scan_dir(dir: &Path) -> Vec<PromptFile> {
@@ -113,25 +113,25 @@ fn split_frontmatter(content: &str) -> (Vec<(String, String)>, String) {
     (meta, body)
 }
 
-/// Rebuilds the runtime prompt directory so edits made by `/learn` are visible
-/// on the next turn. Global wins over project, then project folders in order.
-pub fn copy_prompts(target: &Path, folders: &[String]) -> usize {
-    copy_prompts_from(global_prompts_dir().as_deref(), target, folders)
-}
-
-fn copy_prompts_from(global: Option<&Path>, target: &Path, folders: &[String]) -> usize {
+/// Rebuilds the runtime prompt directory from G Harness' owned stores.
+///
+/// Global prompts win over project ones, then project stores and folders in
+/// order. Nothing outside the owned directories is scanned.
+pub fn copy_prompts(target: &Path, config_dir: &Path, project: Option<&Project>) -> usize {
     let _ = std::fs::remove_dir_all(target);
     std::fs::create_dir_all(target).ok();
+
+    let mut sources: Vec<PathBuf> = scan_dir(&global_prompts_dir(config_dir))
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    if let Some(project) = project {
+        for dir in project_prompts_dirs(config_dir, project) {
+            sources.extend(scan_dir(&dir).into_iter().map(|file| file.path));
+        }
+    }
+
     let mut copied_names: HashSet<String> = HashSet::new();
-
-    let mut sources: Vec<PathBuf> = Vec::new();
-    if let Some(global) = global {
-        sources.extend(scan_dir(global).into_iter().map(|file| file.path));
-    }
-    for dir in project_prompts_dirs(folders) {
-        sources.extend(scan_dir(&dir).into_iter().map(|file| file.path));
-    }
-
     let mut copied = 0;
     for source in sources {
         let Some(name) = source
@@ -171,10 +171,8 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
         },
     ];
 
-    if let Some(global) = global_prompts_dir() {
-        for file in scan_dir(&global) {
-            commands.push(prompt_command(file, "Global"));
-        }
+    for file in scan_dir(&global_prompts_dir(db.config_dir())) {
+        commands.push(prompt_command(file, "Global"));
     }
 
     let project = match project_id {
@@ -182,7 +180,7 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
         None => None,
     };
     if let Some(project) = &project {
-        for dir in project_prompts_dirs(&project.folders) {
+        for dir in project_prompts_dirs(db.config_dir(), project) {
             for file in scan_dir(&dir) {
                 commands.push(prompt_command(file, "Project"));
             }
@@ -233,8 +231,7 @@ fn prompt_command(file: PromptFile, source: &str) -> SlashCommand {
 }
 
 fn active_skills(db: &Db, project: &Project) -> Result<Vec<crate::models::Skill>, AppError> {
-    let _ = db;
-    Ok(crate::skills::discover(Some(project))
+    Ok(crate::skills::discover(db.config_dir(), Some(project))
         .into_iter()
         .filter(|skill| skill.enabled)
         .collect())
@@ -266,32 +263,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn project_in(root: &Path) -> Project {
+        Project {
+            id: "prj-prompts".into(),
+            name: "Prompts".into(),
+            description: String::new(),
+            folders: vec![root.display().to_string()],
+            mcp_ids: Vec::new(),
+            enabled_skill_ids: Vec::new(),
+            rules_markdown: String::new(),
+            rules_token_budget: 20000,
+            customizations_token_budget: 20000,
+            sort_order: 0,
+            chat_count: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn write_prompt(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
     #[test]
-    fn rebuilds_runtime_prompts_from_disk() {
+    fn hermetic_prompt_list_reads_only_owned_directories() {
+        use crate::models::CreateProjectInput;
+
+        let db = Db::open_in_memory().expect("db");
+        let config = db.config_dir();
+        let repo = temp_dir("repo");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Prompts".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.add_project_folder(&project.id, &repo.display().to_string())
+            .expect("folder");
+        let project = db.project(&project.id).expect("reload");
+
+        write_prompt(&config.join("prompts/global.md"), "global");
+        write_prompt(
+            &config
+                .join("projects")
+                .join(&project.id)
+                .join("prompts/project.md"),
+            "project",
+        );
+        write_prompt(&repo.join(".g-harness/prompts/repo.md"), "repo");
+        // Foreign prompt trees: neither may appear in the list.
+        write_prompt(&repo.join(".pi/prompts/leak.md"), "leak");
+
+        let commands = list(&db, Some(&project.id)).expect("list");
+        let mut prompts: Vec<&str> = commands
+            .iter()
+            .filter(|command| command.kind == "prompt")
+            .map(|command| command.name.as_str())
+            .collect();
+        prompts.sort();
+
+        assert_eq!(prompts, vec!["global", "project", "repo"]);
+        assert!(
+            !commands.iter().any(|command| command.name.contains("leak")),
+            "foreign prompt leaked into the list: {commands:#?}"
+        );
+
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn copy_prompts_copies_only_owned_prompts() {
+        let db = Db::open_in_memory().expect("db");
+        let config = db.config_dir().to_path_buf();
         let root = temp_dir("copy-root");
-        let global = root.join("global");
         let target = root.join("target");
-        std::fs::create_dir_all(&global).unwrap();
+        let repo = temp_dir("copy-repo");
+        let project = project_in(&repo);
+
+        write_prompt(&config.join("prompts/one.md"), "one");
+        write_prompt(
+            &config
+                .join("projects")
+                .join(&project.id)
+                .join("prompts/project.md"),
+            "project",
+        );
+        write_prompt(&repo.join(".g-harness/prompts/repo.md"), "repo");
+        write_prompt(&repo.join(".pi/prompts/leak.md"), "leak");
         std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(global.join("one.md"), "one").unwrap();
-        std::fs::write(global.join("two.md"), "two").unwrap();
-        std::fs::write(target.join("two.md"), "stale").unwrap();
         std::fs::write(target.join("removed.md"), "stale").unwrap();
 
-        let folder_dir = root.join("folder");
-        let prompts = folder_dir.join(".pi").join("prompts");
-        std::fs::create_dir_all(&prompts).unwrap();
-        std::fs::write(prompts.join("project.md"), "project").unwrap();
-        let files = folder_dir.display().to_string();
-
-        let copied = copy_prompts_from(Some(&global), &target, std::slice::from_ref(&files));
+        let copied = copy_prompts(&target, &config, Some(&project));
 
         assert_eq!(copied, 3);
-        assert_eq!(
-            std::fs::read_to_string(target.join("two.md")).unwrap(),
-            "two"
-        );
-        assert!(!target.join("removed.md").exists());
         assert_eq!(
             std::fs::read_to_string(target.join("one.md")).unwrap(),
             "one"
@@ -300,13 +367,20 @@ mod tests {
             std::fs::read_to_string(target.join("project.md")).unwrap(),
             "project"
         );
-
-        std::fs::write(global.join("two.md"), "two-updated").unwrap();
-        copy_prompts_from(Some(&global), &target, std::slice::from_ref(&files));
         assert_eq!(
-            std::fs::read_to_string(target.join("two.md")).unwrap(),
-            "two-updated"
+            std::fs::read_to_string(target.join("repo.md")).unwrap(),
+            "repo"
+        );
+        assert!(!target.join("removed.md").exists());
+        assert!(!target.join("leak.md").exists());
+
+        std::fs::write(config.join("prompts/one.md"), "one-updated").unwrap();
+        copy_prompts(&target, &config, Some(&project));
+        assert_eq!(
+            std::fs::read_to_string(target.join("one.md")).unwrap(),
+            "one-updated"
         );
         let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(repo);
     }
 }

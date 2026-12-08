@@ -324,6 +324,7 @@ pub struct SideQuestionContext {
     pub servers: Vec<McpServer>,
     pub system_addendum: String,
     pub project_folders: Vec<String>,
+    pub project_id: Option<String>,
     pub goal: Option<String>,
     pub builtin: BuiltinPolicy,
     /// The masking categories of this chat's project: `/btw` content is
@@ -779,7 +780,7 @@ fn skills_fingerprint(db: &Db, project_id: Option<&str>) -> Result<String, AppEr
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let mut items: Vec<String> = crate::skills::discover(project.as_ref())
+    let mut items: Vec<String> = crate::skills::discover(db.config_dir(), project.as_ref())
         .into_iter()
         .filter(|skill| skill.enabled)
         .map(|skill| skill_fingerprint_item(&skill))
@@ -871,13 +872,18 @@ fn prepare_turn_for(
         &plan.builtin,
         &plan.execution_mode,
     );
+    let project = match plan.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
     let prepared = prepare_agent(
         app,
         agent_key,
         &model,
         &plan.model_id,
         plan.working_dir.as_deref(),
-        &plan.project_folders,
+        db.config_dir(),
+        project.as_ref(),
         &system_text,
     )?;
     let state = app.state::<AppState>();
@@ -1263,7 +1269,8 @@ fn prepare_agent(
     model: &ModelConnection,
     model_id: &str,
     working_dir: Option<&std::path::Path>,
-    project_folders: &[String],
+    config_dir: &Path,
+    project: Option<&Project>,
     system_text: &str,
 ) -> Result<PreparedAgent, AppError> {
     let runtime_dir = app.state::<AppState>().runtime_dir.clone();
@@ -1319,7 +1326,7 @@ fn prepare_agent(
 
     // Global pi prompts win over project prompts; copies never overwrite each other.
     let prompts_dir = agent_dir.join("prompts");
-    let copied = slash::copy_prompts(&prompts_dir, project_folders);
+    let copied = slash::copy_prompts(&prompts_dir, config_dir, project);
 
     let safe_session: String = session_key
         .chars()
@@ -2879,13 +2886,18 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         .iter()
         .map(std::path::PathBuf::from)
         .find(|path| path.is_dir());
+    let project = match ctx.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
     let prepared = prepare_agent(
         &ctx.app,
         &format!("{}-btw", ctx.session_id),
         &model,
         &ctx.model_id,
         working_dir.as_deref(),
-        &ctx.project_folders,
+        db.config_dir(),
+        project.as_ref(),
         &system_text,
     )?;
 

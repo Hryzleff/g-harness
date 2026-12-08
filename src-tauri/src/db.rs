@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{SecondsFormat, Utc};
@@ -52,6 +52,12 @@ pub fn now_iso() -> String {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// G Harness' own configuration directory: the parent of `g-harness.db`.
+    ///
+    /// Skills, prompts, and per-project stores live below this path. Owning it
+    /// on the handle means every read takes the same directory instead of
+    /// re-deriving home or environment fallbacks at each call site.
+    config_dir: PathBuf,
 }
 
 pub struct NewSession<'a> {
@@ -74,6 +80,10 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let db = Self {
             conn: Mutex::new(conn),
+            config_dir: path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
         db.init()?;
         db.seed()?;
@@ -85,10 +95,16 @@ impl Db {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            config_dir: std::env::temp_dir()
+                .join(format!("g-harness-mem-{}", uuid::Uuid::new_v4())),
         };
         db.init()?;
         db.seed()?;
         Ok(db)
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
     }
 
     fn init(&self) -> Result<(), AppError> {
