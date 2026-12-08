@@ -443,17 +443,6 @@ export type UpdateSkillInput = {
   instructions?: string;
 };
 
-/**
- * Shape of the pre-hermetic project-create form. Kept only until Task 10
- * replaces the UI call; it maps onto `createSkill` with the project scope.
- */
-export type CreateProjectSkillInput = {
-  projectId: string;
-  name: string;
-  description: string;
-  instructions: string;
-};
-
 /** A slash prompt managed on disk. `name` is the slug (the `.md` file stem). */
 export type PromptRecord = {
   id: string;

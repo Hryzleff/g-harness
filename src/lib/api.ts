@@ -9,7 +9,6 @@ import type {
   ContextPreviewInput,
   ContextStats,
   CreateProjectInput,
-  CreateProjectSkillInput,
   CreatePromptInput,
   CreateSessionInput,
   CreateSkillInput,
@@ -258,28 +257,6 @@ export async function toggleProjectSkill(
   enabled: boolean,
 ): Promise<void> {
   await call<void>("toggle_project_skill", { projectId, skillId, enabled });
-}
-
-/** Temporary slug derivation for the pre-Task-10 form, which only collects a name. */
-function legacyProjectSkillSlug(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  return slug || `project-skill-${Date.now().toString(36)}`;
-}
-
-/** Thin compatibility wrapper until Task 10 replaces the old project-create call. */
-export async function createProjectSkill(input: CreateProjectSkillInput): Promise<Skill> {
-  return createSkill({
-    scope: "project",
-    projectId: input.projectId,
-    slug: legacyProjectSkillSlug(input.name),
-    name: input.name,
-    description: input.description,
-    instructions: input.instructions,
-  });
 }
 
 export async function listPrompts(projectId?: string | null): Promise<PromptRecord[]> {

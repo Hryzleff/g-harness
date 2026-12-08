@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   getProjectCustomizations: vi.fn(),
   toggleGlobalSkill: vi.fn(),
   toggleProjectSkill: vi.fn(),
-  createProjectSkill: vi.fn(),
   forkSkillToProject: vi.fn(),
   importSkillFile: vi.fn(),
   updateSkill: vi.fn(),
@@ -993,20 +992,55 @@ describe("hermetic skill, rules, and prompt state", () => {
       { ...local, enabled: false },
     ]);
 
-    await useApp.getState().toggleProjectSkill("p1", local.id, false);
+    const toggled = await useApp.getState().toggleProjectSkill("p1", local.id, false);
 
+    expect(toggled).toBe(true);
     expect(mocks.toggleProjectSkill).toHaveBeenCalledWith("p1", local.id, false);
     expect(mocks.listSkills).toHaveBeenCalledWith("p1");
     expect(mocks.getProjectCustomizations).toHaveBeenCalledWith("p1");
     expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
-    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([review.id]);
+    // The project list, not the optimistic local edit, is authoritative for
+    // enablement.
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([]);
     // Global enablement comes only from the unscoped list, never from the
     // project view's per-project `enabled` flags.
     expect(useApp.getState().skills.find((item) => item.id === review.id)?.enabled).toBe(true);
     expect(useApp.getState().skills.find((item) => item.id === local.id)?.enabled).toBe(false);
   });
 
-  it("rolls a failed project skill switch back", async () => {
+  it("derives the project's enabled skill ids from every scoped list row", async () => {
+    const globalSkill = skillRow({ enabled: true });
+    const projectSkill = skillRow({
+      id: "project:p1:local",
+      slug: "local",
+      scope: "project",
+      projectId: "p1",
+      enabled: true,
+    });
+    const repoSkill = skillRow({
+      id: "repo:p1",
+      scope: "repo",
+      projectId: "p1",
+      enabled: false,
+    });
+    useApp.setState({
+      projects: [projectRow({ enabledSkillIds: [] })],
+      skills: [],
+      activeProjectId: "p1",
+      activeSessionId: "a",
+    });
+    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
+    mocks.listSkills.mockResolvedValue([globalSkill, projectSkill, repoSkill]);
+
+    await useApp.getState().refreshProjectContext("p1");
+
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([
+      globalSkill.id,
+      projectSkill.id,
+    ]);
+  });
+
+  it("returns false and rolls a failed project skill switch back", async () => {
     const local = skillRow({ id: "project:p1:local", scope: "project", projectId: "p1" });
     useApp.setState({
       projects: [projectRow({ enabledSkillIds: [] })],
@@ -1016,8 +1050,9 @@ describe("hermetic skill, rules, and prompt state", () => {
     });
     mocks.toggleProjectSkill.mockRejectedValue(new Error("denied"));
 
-    await useApp.getState().toggleProjectSkill("p1", local.id, true);
+    const toggled = await useApp.getState().toggleProjectSkill("p1", local.id, true);
 
+    expect(toggled).toBe(false);
     expect(mocks.toggleProjectSkill).toHaveBeenCalledWith("p1", local.id, true);
     expect(useApp.getState().projects[0].enabledSkillIds).toEqual([]);
   });
@@ -1042,37 +1077,6 @@ describe("hermetic skill, rules, and prompt state", () => {
     expect(mocks.listSkills).toHaveBeenCalledWith("p1");
     expect(mocks.getContextPreview).toHaveBeenCalled();
     expect(useApp.getState().globalRules).toBe("Be concise");
-  });
-
-  it("refreshes slash commands after creating a project skill", async () => {
-    const created = skillRow({
-      id: "project:p1:new",
-      slug: "new",
-      name: "New",
-      scope: "project",
-      projectId: "p1",
-    });
-    useApp.setState({
-      projects: [projectRow()],
-      activeProjectId: "p1",
-      activeSessionId: "a",
-    });
-    mocks.createProjectSkill.mockResolvedValue(created);
-    mocks.toggleProjectSkill.mockResolvedValue(undefined);
-    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
-    mocks.listSkills.mockResolvedValue([created]);
-
-    await useApp.getState().createProjectSkill("p1", "New", "", "Do it");
-
-    expect(mocks.createProjectSkill).toHaveBeenCalledWith({
-      projectId: "p1",
-      name: "New",
-      description: "",
-      instructions: "Do it",
-    });
-    expect(mocks.toggleProjectSkill).toHaveBeenCalledWith("p1", created.id, true);
-    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
-    expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
   });
 
   it("keeps repo rows belonging to other projects when refreshing context", async () => {
@@ -1133,6 +1137,8 @@ describe("hermetic skill, rules, and prompt state", () => {
     await useApp.getState().saveProjectProfile("p1", input);
 
     expect(mocks.updateProject).toHaveBeenCalledWith("p1", input);
+    expect(mocks.getProjectCustomizations).toHaveBeenCalledWith("p1");
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
     expect(useApp.getState().projects).toEqual([updated]);
   });
 
@@ -1151,6 +1157,8 @@ describe("hermetic skill, rules, and prompt state", () => {
       activeProjectId: "p1",
     });
     mocks.forkSkillToProject.mockResolvedValue(forked);
+    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
+    mocks.listSkills.mockResolvedValue([{ ...globalSkill, enabled: false }, forked]);
 
     await useApp.getState().forkProjectSkill("p1", globalSkill.id);
 
@@ -1227,6 +1235,8 @@ describe("hermetic skill, rules, and prompt state", () => {
       activeProjectId: "p1",
     });
     mocks.deleteSkill.mockResolvedValue(undefined);
+    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
+    mocks.listSkills.mockResolvedValue([]);
 
     await useApp.getState().deleteProjectSkill("p1", local.id);
 

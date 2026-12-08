@@ -203,14 +203,8 @@ type AppStore = {
   deleteProject: (id: string) => Promise<void>;
   addProjectFolder: (id: string, path: string) => Promise<void>;
   removeProjectFolder: (id: string, path: string) => Promise<void>;
-  toggleProjectSkill: (projectId: string, skillId: string, enabled: boolean) => Promise<void>;
+  toggleProjectSkill: (projectId: string, skillId: string, enabled: boolean) => Promise<boolean>;
   toggleGlobalSkill: (skillId: string, enabled: boolean) => Promise<boolean>;
-  createProjectSkill: (
-    projectId: string,
-    name: string,
-    description: string,
-    instructions: string,
-  ) => Promise<void>;
   forkProjectSkill: (projectId: string, skillId: string) => Promise<void>;
   importProjectSkill: (
     projectId: string,
@@ -652,7 +646,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   toggleProjectSkill: async (projectId, skillId, enabled) => {
     const project = get().projects.find((item) => item.id === projectId);
-    if (!project) return;
+    if (!project) return false;
     const previous = project.enabledSkillIds;
     const next = enabled
       ? Array.from(new Set([...previous, skillId]))
@@ -666,6 +660,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.toggleProjectSkill(projectId, skillId, enabled);
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
+      return true;
     } catch (error) {
       set({
         projects: get().projects.map((item) =>
@@ -675,40 +670,13 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось переключить скилл", {
         description: error instanceof Error ? error.message : String(error),
       });
-    }
-  },
-
-  createProjectSkill: async (projectId, name, description, instructions) => {
-    try {
-      const skill = await api.createProjectSkill({ projectId, name, description, instructions });
-      // `create_skill` returns disabled; the pre-Task-10 project form expects
-      // the skill it just created to be active.
-      await api.toggleProjectSkill(projectId, skill.id, true);
-      await get().refreshProjectContext(projectId);
-      await get().refreshSlashCommands();
-    } catch (error) {
-      toast.error("Не удалось создать скилл", {
-        description: messageOf(error),
-      });
+      return false;
     }
   },
 
   forkProjectSkill: async (projectId, skillId) => {
-    const project = get().projects.find((item) => item.id === projectId);
-    if (!project) return;
     try {
-      const forked = await api.forkSkillToProject(skillId, projectId);
-      // The backend disables the global id for this project and enables the
-      // copy. Mirror that in the project row before the authoritative reload,
-      // which does not refetch the project itself.
-      const current = get().projects.find((item) => item.id === projectId) ?? project;
-      const enabledSkillIds = current.enabledSkillIds.filter((id) => id !== skillId);
-      if (!enabledSkillIds.includes(forked.id)) enabledSkillIds.push(forked.id);
-      set({
-        projects: get().projects.map((item) =>
-          item.id === projectId ? { ...item, enabledSkillIds } : item,
-        ),
-      });
+      await api.forkSkillToProject(skillId, projectId);
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
       toast.success("Скилл скопирован в проект");
@@ -756,19 +724,6 @@ export const useApp = create<AppStore>()((set, get) => ({
   deleteProjectSkill: async (projectId, skillId) => {
     try {
       await api.deleteSkill(skillId);
-      const project = get().projects.find((item) => item.id === projectId);
-      if (project && project.enabledSkillIds.includes(skillId)) {
-        set({
-          projects: get().projects.map((item) =>
-            item.id === projectId
-              ? {
-                  ...item,
-                  enabledSkillIds: item.enabledSkillIds.filter((id) => id !== skillId),
-                }
-              : item,
-          ),
-        });
-      }
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
       toast.success("Скилл удалён");
@@ -917,8 +872,16 @@ export const useApp = create<AppStore>()((set, get) => ({
             skill.projectId === projectId
           ),
       );
+      // This project's list is authoritative for enablement across every
+      // scope; the project row must not be patched locally by each mutation.
+      const enabledSkillIds = Array.from(
+        new Set(projectSkills.filter((skill) => skill.enabled).map((skill) => skill.id)),
+      );
       set({
         projectContexts: { ...get().projectContexts, [projectId]: breakdown },
+        projects: get().projects.map((project) =>
+          project.id === projectId ? { ...project, enabledSkillIds } : project,
+        ),
         skills: [
           ...global,
           ...otherScopes,

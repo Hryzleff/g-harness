@@ -329,12 +329,14 @@ export function ProjectSettingsView() {
     const targets = filteredSkills.filter(
       (skill) => enabledSkills.has(skill.id) !== enabled,
     );
-    try {
-      for (const skill of targets) {
-        await toggleProjectSkill(project.id, skill.id, enabled);
+    for (const skill of targets) {
+      const toggled = await toggleProjectSkill(project.id, skill.id, enabled);
+      if (!toggled) {
+        setSkillsError(
+          enabled ? "Не удалось включить все скиллы" : "Не удалось выключить все скиллы",
+        );
+        return;
       }
-    } catch (error) {
-      setSkillsError(messageOf(error));
     }
   };
 
@@ -1059,9 +1061,13 @@ export function ProjectSettingsView() {
                         </div>
                         <Switch
                           checked={enabled}
-                          onCheckedChange={(value) =>
-                            void toggleProjectSkill(project.id, skill.id, value)
-                          }
+                          onCheckedChange={(value) => {
+                            void toggleProjectSkill(project.id, skill.id, value).then(
+                              (toggled) => {
+                                if (!toggled) setSkillsError("Не удалось переключить скилл");
+                              },
+                            );
+                          }}
                           aria-label={`Скилл ${skill.name}`}
                         />
                       </div>
