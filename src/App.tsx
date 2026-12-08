@@ -1,5 +1,5 @@
 import { AlertTriangle, RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Toaster } from "sonner";
 import { LogoMark } from "@/components/brand/logo";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
@@ -22,16 +22,36 @@ export default function App() {
   const openPanel = useApp((state) => state.openPanel);
   const closePanel = useApp((state) => state.closePanel);
   const setUiScale = useApp((state) => state.setUiScale);
+  // Hotkey presses can arrive faster than the backend commits, so the target
+  // lives in a ref that is advanced synchronously before the async write.
+  const scaleTarget = useRef(uiScale);
+  const scaleWrites = useRef(0);
 
   useEffect(() => {
     void init();
   }, [init]);
 
   useEffect(() => {
+    // While a hotkey write is in flight its target is newer than committed
+    // state, so only adopt state values once every write has settled.
+    if (scaleWrites.current === 0) scaleTarget.current = uiScale;
     document.documentElement.style.setProperty("--ui-scale", String(uiScale));
   }, [uiScale]);
 
   useEffect(() => {
+    const settleScale = () => {
+      scaleWrites.current -= 1;
+      if (scaleWrites.current === 0) {
+        // A refused write keeps the previous scale; re-sync the ref either way.
+        scaleTarget.current = useApp.getState().uiScale;
+      }
+    };
+    const applyScale = (next: number) => {
+      scaleTarget.current = next;
+      scaleWrites.current += 1;
+      void setUiScale(next).then(settleScale, settleScale);
+    };
+
     const handler = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === "k") {
@@ -55,19 +75,21 @@ export default function App() {
       if (event.ctrlKey && !event.altKey && !event.metaKey) {
         if (event.key === "=" || event.key === "+") {
           event.preventDefault();
-          const next = stepUiScale(uiScale, UI_SCALE_STEP);
-          if (next !== uiScale) void setUiScale(next);
+          const current = scaleTarget.current;
+          const next = stepUiScale(current, UI_SCALE_STEP);
+          if (next !== current) applyScale(next);
           return;
         }
         if (event.key === "-") {
           event.preventDefault();
-          const next = stepUiScale(uiScale, -UI_SCALE_STEP);
-          if (next !== uiScale) void setUiScale(next);
+          const current = scaleTarget.current;
+          const next = stepUiScale(current, -UI_SCALE_STEP);
+          if (next !== current) applyScale(next);
           return;
         }
         if (event.key === "0") {
           event.preventDefault();
-          if (uiScale !== 1) void setUiScale(1);
+          if (scaleTarget.current !== 1) applyScale(1);
           return;
         }
       }
@@ -77,7 +99,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [newChat, openPanel, closePanel, setUiScale, uiScale]);
+  }, [newChat, openPanel, closePanel, setUiScale]);
 
   if (bootError) {
     return (

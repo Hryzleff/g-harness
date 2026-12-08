@@ -1412,22 +1412,25 @@ describe("MCP JSON import", () => {
 
 describe("ui scale", () => {
   it("persists a valid scale and stores the value the backend returns", async () => {
-    mocks.setUiScale.mockResolvedValue(1.1);
+    // The backend quantizes; its answer must win over the requested 1.1.
+    mocks.setUiScale.mockResolvedValue(1.15);
 
     const saved = await useApp.getState().setUiScale(1.1);
 
     expect(saved).toBe(true);
     expect(mocks.setUiScale).toHaveBeenCalledWith(1.1);
-    expect(useApp.getState().uiScale).toBe(1.1);
+    expect(useApp.getState().uiScale).toBe(1.15);
   });
 
   it("rejects out-of-range and between-step values without an API call", async () => {
+    useApp.setState({ uiScale: 1.1 });
+
     for (const scale of [0.84, 1.36, 1.333]) {
       expect(await useApp.getState().setUiScale(scale)).toBe(false);
     }
 
     expect(mocks.setUiScale).not.toHaveBeenCalled();
-    expect(useApp.getState().uiScale).toBe(1);
+    expect(useApp.getState().uiScale).toBe(1.1);
   });
 
   it("keeps the previous scale when the backend rejects the write", async () => {
