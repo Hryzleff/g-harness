@@ -47,13 +47,13 @@ function targetOf(item: ToolItem): string {
 function toolIcon(name: string) {
   switch (name.trim().toLowerCase()) {
     case "grep":
-      return <Search className="size-3 shrink-0 text-muted-foreground/70" />;
+      return <Search className="size-3.5 shrink-0 text-muted-foreground/70" />;
     case "find":
-      return <FolderSearch className="size-3 shrink-0 text-muted-foreground/70" />;
+      return <FolderSearch className="size-3.5 shrink-0 text-muted-foreground/70" />;
     case "ls":
-      return <FolderOpen className="size-3 shrink-0 text-muted-foreground/70" />;
+      return <FolderOpen className="size-3.5 shrink-0 text-muted-foreground/70" />;
     default:
-      return <FileText className="size-3 shrink-0 text-muted-foreground/70" />;
+      return <FileText className="size-3.5 shrink-0 text-muted-foreground/70" />;
   }
 }
 
@@ -62,14 +62,14 @@ function rowStatus(status: string) {
     case "running":
       return (
         <Loader2
-          className="size-2.5 shrink-0 animate-spin text-info"
+          className="size-3.5 shrink-0 animate-spin text-info"
           aria-label="Выполняется"
         />
       );
     case "error":
-      return <AlertTriangle className="size-2.5 shrink-0 text-destructive" aria-label="Ошибка" />;
+      return <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-label="Ошибка" />;
     default:
-      return <Check className="size-2.5 shrink-0 text-success" aria-label="Успешно" />;
+      return <Check className="size-3.5 shrink-0 text-success" aria-label="Успешно" />;
   }
 }
 
@@ -92,35 +92,35 @@ export function ReadGroupCard({ items }: { items: ToolItem[] }) {
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-accent/30"
+            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/30"
           >
-            <span className="flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
-              <FileText className="size-3" />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
+              <FileText className="size-4" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
-                <span className="truncate text-[11.5px] font-medium text-foreground/90">
+                <span className="truncate text-[0.8125rem] font-medium text-foreground/90">
                   Чтение
                 </span>
                 <span className="text-muted-foreground/40">/</span>
-                <span className="truncate font-mono text-[10.5px] text-muted-foreground">
+                <span className="truncate font-mono text-[0.8125rem] text-muted-foreground">
                   {items.length} {plural(items.length, ["вызов", "вызова", "вызовов"])}
                 </span>
               </span>
-              <span className="mt-0.5 block truncate text-[9.5px] text-muted-foreground/60">
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground/60">
                 read · grep · find · ls
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               <ToolStatusBadge status={groupStatus(items)} />
               {total > 0 ? (
-                <span className="hidden font-mono text-[9.5px] text-muted-foreground/60 sm:inline">
+                <span className="hidden font-mono text-xs text-muted-foreground/60 sm:inline">
                   {formatDuration(total)}
                 </span>
               ) : null}
               <ChevronDown
                 className={cn(
-                  "size-3.5 text-muted-foreground/60 transition-transform",
+                  "size-4 text-muted-foreground/60 transition-transform",
                   open && "rotate-180",
                 )}
               />
@@ -128,24 +128,24 @@ export function ReadGroupCard({ items }: { items: ToolItem[] }) {
           </button>
         </CollapsibleTrigger>
 
-        <div className="border-t border-border/60 px-2.5 py-1">
+        <div className="border-t border-border/60 px-2.5 py-1.5">
           {items.map((item) => (
             <div
               key={item.toolCall.id}
-              className="flex items-center gap-2 py-[3px] text-[10.5px]"
+              className="flex items-center gap-2 py-1.5 text-xs"
             >
               {toolIcon(item.toolCall.toolName)}
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground/80">
+              <span className="shrink-0 font-mono text-xs text-muted-foreground/80">
                 {item.toolCall.toolName}
               </span>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground/60"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/60"
                 title={targetOf(item)}
               >
                 {targetOf(item)}
               </span>
               {item.durationMs ? (
-                <span className="hidden shrink-0 font-mono text-[9px] text-muted-foreground/40 sm:inline">
+                <span className="hidden shrink-0 font-mono text-xs text-muted-foreground/40 sm:inline">
                   {formatDuration(item.durationMs)}
                 </span>
               ) : null}

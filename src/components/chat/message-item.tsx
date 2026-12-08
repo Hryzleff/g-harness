@@ -44,17 +44,17 @@ export function MessageItem({
               {message.attachments.map((file) => (
                 <div
                   key={file.path}
-                  className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1 text-[10.5px] text-muted-foreground"
+                  className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1 text-xs text-muted-foreground"
                   title={file.path}
                 >
                   {isImageAttachment(file.name) ? (
-                    <ImageIcon className="size-3 text-muted-foreground/70" />
+                    <ImageIcon className="size-3.5 text-muted-foreground/70" />
                   ) : (
-                    <FileText className="size-3 text-muted-foreground/70" />
+                    <FileText className="size-3.5 text-muted-foreground/70" />
                   )}
                   <span className="max-w-[180px] truncate">{file.name}</span>
                   {file.size ? (
-                    <span className="font-mono text-[9px] text-muted-foreground/50">
+                    <span className="font-mono text-xs text-muted-foreground/50">
                       {formatBytes(file.size)}
                     </span>
                   ) : null}
@@ -62,14 +62,14 @@ export function MessageItem({
               ))}
             </div>
           ) : null}
-          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-secondary/60 px-3.5 py-2.5 text-[13px] leading-relaxed text-foreground">
+          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-secondary/60 px-3.5 py-2.5 text-[0.9375rem] leading-[1.7] text-foreground">
             {message.content}
           </div>
-          <span className="pr-0.5 text-[9.5px] text-muted-foreground/50">
+          <span className="pr-0.5 text-xs text-muted-foreground/50">
             {formatTime(message.createdAt)}
           </span>
         </div>
-        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-[10px] font-semibold text-white ring-1 ring-white/10">
+        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-xs font-semibold text-white ring-1 ring-white/10">
           {userInitials || "Я"}
         </div>
       </div>
@@ -127,7 +127,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
     <div className="group flex animate-rise-in gap-3">
       <LogoMark className="mt-0.5 size-6 rounded-md" />
       <div className="min-w-0 flex-1 pt-0.5">
-        <div className="mb-2 flex h-5 items-center gap-1.5 text-[10.5px]">
+        <div className="mb-2 flex min-h-5 items-center gap-1.5 text-[0.8125rem]">
           <span className="font-medium text-foreground">G Harness</span>
           <span className="text-border">·</span>
           <span className="truncate text-muted-foreground/70">{modelName}</span>
@@ -136,8 +136,8 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
 
           {streaming ? (
             <span className="ml-1 flex shrink-0 items-center gap-1 text-primary">
-              <Loader2 className="size-2.5 animate-spin" />
-              <span className="text-[9.5px]">формирует ответ</span>
+              <Loader2 className="size-3.5 animate-spin" />
+              <span className="text-[0.8125rem]">формирует ответ</span>
             </span>
           ) : null}
           {message.status === "stopped" ? (
@@ -147,7 +147,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           ) : null}
           {message.status === "error" ? (
             <Badge variant="destructive" size="xs" className="ml-1 gap-1">
-              <AlertTriangle className="size-2.5" />
+              <AlertTriangle className="size-3.5" />
               Ошибка
             </Badge>
           ) : null}
@@ -156,9 +156,9 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             type="button"
             onClick={onCopy}
             disabled={!content}
-            className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:hidden"
+            className="ml-auto flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:hidden"
           >
-            {copied ? <Check className="size-2.5" /> : <Copy className="size-2.5" />}
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
             {copied ? "Скопировано" : "Копировать"}
           </button>
         </div>
@@ -166,16 +166,16 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
         {thinking ? (
           <Collapsible defaultOpen={false} className="mb-2">
             <div className="overflow-hidden rounded-md border border-dashed border-border/70 bg-muted/10">
-              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[10px] text-muted-foreground transition-colors hover:text-foreground">
-                <Brain className="size-3 text-muted-foreground/60" />
+              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-[0.8125rem] text-muted-foreground transition-colors hover:text-foreground">
+                <Brain className="size-4 text-muted-foreground/60" />
                 <span>Размышление</span>
                 {streaming ? (
                   <span className="size-1 animate-pulse-dot rounded-full bg-info" />
                 ) : null}
-                <ChevronDown className="ml-auto size-3 text-muted-foreground/50" />
+                <ChevronDown className="ml-auto size-4 text-muted-foreground/50" />
               </CollapsibleTrigger>
               <CollapsibleContent>
-                <div className="max-h-[240px] overflow-y-auto border-t border-dashed border-border/60 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground/85">
+                <div className="max-h-[240px] overflow-y-auto border-t border-dashed border-border/60 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-muted-foreground/85">
                   {thinking}
                 </div>
               </CollapsibleContent>
@@ -194,8 +194,8 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
         {showBody ? <Markdown content={content} sessionId={message.sessionId} /> : null}
 
         {message.status === "error" ? (
-          <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-destructive">
-            <Square className="mt-0.5 size-3 shrink-0" />
+          <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-destructive">
+            <Square className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{errorText}</span>
           </div>
         ) : !showBody && streaming ? (
@@ -206,10 +206,10 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           <div className="mt-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[11.5px] font-medium text-foreground">
+                <div className="text-[0.8125rem] font-medium text-foreground">
                   Предложение изменений learning_proposal.md
                 </div>
-                <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                   {proposalState === "applied"
                     ? "Подтверждение отправлено. Файлы обновятся после ответа агента."
                     : proposalState === "rejected"
@@ -226,15 +226,15 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                       void send(`${LEARN_APPROVAL}\n\n${content}`);
                     }}
                     disabled={busy}
-                    className="flex h-6 items-center gap-1 rounded-md bg-primary px-2 text-[10px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                    className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                   >
-                    <Check className="size-3" />
+                    <Check className="size-4" />
                     Применить изменения
                   </button>
                   <button
                     type="button"
                     onClick={() => setProposalState("rejected")}
-                    className="flex h-6 items-center rounded-md border border-border/70 px-2 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    className="flex h-8 items-center rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     Отклонить
                   </button>
@@ -245,7 +245,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
         ) : null}
 
         {!streaming && content && message.toolCalls.length > 0 ? (
-          <div className="mt-2.5 flex items-center gap-3 text-[9.5px] text-muted-foreground/45">
+          <div className="mt-2.5 flex items-center gap-3 text-xs text-muted-foreground/45">
             <span className="flex items-center gap-1">
               <span className="size-1 rounded-full bg-success/60" />
               Ответ проверен по MCP-источникам

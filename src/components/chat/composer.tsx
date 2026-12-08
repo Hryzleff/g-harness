@@ -223,15 +223,15 @@ export function Composer() {
 
   return (
     <div className="shrink-0 px-6 pb-4 pt-2">
-      <div className="mx-auto w-full max-w-[880px]">
+      <div className="mx-auto w-full max-w-[58rem]">
         <div className="relative rounded-xl border border-border bg-card shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] backdrop-blur transition-colors focus-within:border-ring/50 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
           {slashOpen ? (
             <div className="absolute inset-x-2 bottom-[calc(100%+6px)] z-30 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[0_20px_50px_-24px_rgba(0,0,0,0.55)]">
               <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5">
-                <span className="text-[9.5px] font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
+                <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
                   Слэш-команды
                 </span>
-                <span className="font-mono text-[9px] text-muted-foreground/50">
+                <span className="font-mono text-xs text-muted-foreground/50">
                   {slashMatches.length}
                 </span>
               </div>
@@ -249,21 +249,21 @@ export function Composer() {
                         index === slashIndex ? "bg-accent/70" : "hover:bg-accent/40",
                       )}
                     >
-                      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border border-border/70 bg-background/40 text-muted-foreground">
+                      <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded border border-border/70 bg-background/40 text-muted-foreground">
                         <SlashIcon command={command} />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
-                          <span className="truncate font-mono text-[11.5px] font-medium text-foreground">
+                          <span className="truncate font-mono text-[0.8125rem] font-medium text-foreground">
                             /{command.name}
                           </span>
                           {command.argumentHint ? (
-                            <span className="truncate font-mono text-[9.5px] text-muted-foreground/55">
+                            <span className="truncate font-mono text-xs text-muted-foreground/55">
                               {command.argumentHint}
                             </span>
                           ) : null}
                         </span>
-                        <span className="mt-0.5 block truncate text-[10.5px] text-muted-foreground">
+                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                           {command.description}
                         </span>
                       </span>
@@ -288,12 +288,12 @@ export function Composer() {
                   );
                 })}
               </div>
-              <div className="flex items-center gap-1 border-t border-border/70 px-2.5 py-1 text-[9px] text-muted-foreground/55">
-                <Kbd className="text-[8.5px]">↑ ↓</Kbd>
+              <div className="flex items-center gap-1 border-t border-border/70 px-2.5 py-1 text-xs text-muted-foreground/55">
+                <Kbd className="text-xs">↑ ↓</Kbd>
                 выбрать
-                <Kbd className="text-[8.5px]">Enter</Kbd>
+                <Kbd className="text-xs">Enter</Kbd>
                 вставить
-                <Kbd className="text-[8.5px]">Esc</Kbd>
+                <Kbd className="text-xs">Esc</Kbd>
                 закрыть
                 <span className="ml-auto font-mono">pi prompt templates</span>
               </div>
@@ -312,22 +312,22 @@ export function Composer() {
                 return (
                   <div
                     key={file.path}
-                    className="group flex items-center gap-1.5 rounded-md border border-border/70 bg-background/40 py-1 pl-1.5 pr-1 text-[10.5px] text-muted-foreground"
+                    className="group flex items-center gap-1.5 rounded-md border border-border/70 bg-background/40 py-0 pl-2 pr-0.5 text-xs text-muted-foreground"
                   >
-                    <Icon className="size-3 text-muted-foreground/70" />
+                    <Icon className="size-3.5 text-muted-foreground/70" />
                     <span className="max-w-[190px] truncate text-foreground/80">{file.name}</span>
                     {file.size ? (
-                      <span className="font-mono text-[9px] text-muted-foreground/50">
+                      <span className="font-mono text-xs text-muted-foreground/50">
                         {formatBytes(file.size)}
                       </span>
                     ) : null}
                     <button
                       type="button"
                       onClick={() => removeAttachment(file.path)}
-                      className="flex size-4 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
+                      className="flex size-8 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
                       aria-label="Убрать вложение"
                     >
-                      <X className="size-2.5" />
+                      <X className="size-4" />
                     </button>
                   </div>
                 );
@@ -380,7 +380,7 @@ export function Composer() {
                 ? "Продолжите диалог или приложите выгрузку…"
                 : "Спросите о данных, соберите SQL или приложите выгрузку…"
             }
-            className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[13.5px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/55"
+            className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/55"
           />
 
           <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
@@ -389,28 +389,28 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-6 max-w-[280px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-8 max-w-[17.5rem] shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <Cpu className="size-3 shrink-0 text-muted-foreground/60" />
+                    <Cpu className="size-4 shrink-0 text-muted-foreground/60" />
                     <span className="truncate">
                       {activeConnection?.name ?? "Модель"} / {activeModel || "—"}
                     </span>
-                    <Badge variant="outline" size="xs" className="shrink-0 font-mono text-[8.5px] uppercase">
+                    <Badge variant="outline" size="xs" className="shrink-0 font-mono text-xs uppercase">
                       {thinkingLevel}
                     </Badge>
-                    <ChevronDown className="size-2.5 shrink-0 opacity-60" />
+                    <ChevronDown className="size-4 shrink-0 opacity-60" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[360px]">
                   <div className="p-1.5">
                     <div className="relative">
-                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/50" />
+                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50" />
                       <input
                         autoFocus
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
                         placeholder="Поиск моделей"
-                        className="h-7 w-full rounded-md border border-border bg-background/40 pl-7 pr-2 text-[11px] text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
+                        className="h-8 w-full rounded-md border border-border bg-background/40 pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
                       />
                     </div>
                   </div>
@@ -435,10 +435,10 @@ export function Composer() {
                                 selected ? "text-primary" : "text-transparent",
                               )}
                             />
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs">
                               {pair.modelId}
                             </span>
-                            <span className="max-w-[110px] truncate text-[10px] text-muted-foreground">
+                            <span className="max-w-[110px] truncate text-xs text-muted-foreground">
                               {connection.name}
                             </span>
                           </DropdownMenuItem>
@@ -466,7 +466,7 @@ export function Composer() {
                           <DropdownMenuItem
                             key={`${connection.id}-${model}`}
                             onSelect={() => void setModel(connection.id, model)}
-                            className={cn("font-mono text-[11px]", selected && "bg-accent/60")}
+                            className={cn("font-mono text-xs", selected && "bg-accent/60")}
                           >
                             <Check
                               className={cn(
@@ -476,7 +476,7 @@ export function Composer() {
                             />
                             <span className="min-w-0 flex-1 truncate">{model}</span>
                             {connection.defaultModelId === model ? (
-                              <span className="text-[9px] text-warning/80">default</span>
+                              <span className="text-xs text-warning/80">default</span>
                             ) : null}
                           </DropdownMenuItem>
                         );
@@ -484,7 +484,7 @@ export function Composer() {
                     </div>
                   ))}
                   {visibleConnections.length === 0 ? (
-                    <div className="px-2 py-4 text-center text-[10.5px] text-muted-foreground">
+                    <div className="px-2 py-4 text-center text-xs text-muted-foreground">
                       Модели не найдены.
                     </div>
                   ) : null}
@@ -500,9 +500,9 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <Brain className="size-3 text-muted-foreground/60" />
+                    <Brain className="size-4 text-muted-foreground/60" />
                     Thinking: {thinkingLevel}
                   </button>
                 </DropdownMenuTrigger>
@@ -529,14 +529,14 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     {executionMode === "manual" ? (
-                      <Hand className="size-3 text-warning/70" />
+                      <Hand className="size-4 text-warning/70" />
                     ) : executionMode === "auto" ? (
-                      <Zap className="size-3 text-success/80" />
+                      <Zap className="size-4 text-success/80" />
                     ) : (
-                      <ShieldCheck className="size-3 text-info/80" />
+                      <ShieldCheck className="size-4 text-info/80" />
                     )}
                     {executionMode}
                   </button>
@@ -570,8 +570,8 @@ export function Composer() {
                     >
                       <span className="mt-0.5 shrink-0 text-muted-foreground">{mode.icon}</span>
                       <div className="min-w-0">
-                        <div className="text-[11.5px] font-medium text-foreground">{mode.label}</div>
-                        <div className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                        <div className="text-[0.8125rem] font-medium text-foreground">{mode.label}</div>
+                        <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                           {mode.description}
                         </div>
                       </div>
@@ -588,7 +588,7 @@ export function Composer() {
                     <button
                       type="button"
                       onClick={() => void toggleSessionMcp(server.id)}
-                      className="group flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-background/35 pl-2 pr-1.5 text-[9.5px] transition-colors hover:border-primary/30"
+                      className="group flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-background/35 pl-2.5 pr-2 text-xs transition-colors hover:border-primary/30"
                     >
                       <span
                         className={cn(
@@ -599,7 +599,7 @@ export function Composer() {
                       <span className="font-mono uppercase tracking-[0.05em] text-muted-foreground group-hover:text-foreground">
                         {server.shortName}
                       </span>
-                      <X className="size-2.5 text-muted-foreground/40 group-hover:text-muted-foreground" />
+                      <X className="size-3.5 text-muted-foreground/40 group-hover:text-muted-foreground" />
                     </button>
                   </Tooltip>
                 ))}
@@ -609,7 +609,7 @@ export function Composer() {
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
-                        className="flex h-6 shrink-0 items-center rounded-full border border-border/80 px-1.5 font-mono text-[9.5px] text-muted-foreground hover:text-foreground"
+                        className="flex h-8 shrink-0 items-center rounded-full border border-border/80 px-2.5 font-mono text-xs text-muted-foreground hover:text-foreground"
                       >
                         +{hiddenPills.length}
                       </button>
@@ -633,9 +633,9 @@ export function Composer() {
                   <button
                     type="button"
                     onClick={() => openPanel("mcp")}
-                    className="flex h-6 items-center gap-1 rounded-full border border-dashed border-border px-2 text-[9.5px] text-muted-foreground/70 transition-colors hover:border-primary/30 hover:text-foreground"
+                    className="flex h-8 items-center gap-1.5 rounded-full border border-dashed border-border px-3 text-xs text-muted-foreground/70 transition-colors hover:border-primary/30 hover:text-foreground"
                   >
-                    <Plus className="size-2.5" />
+                    <Plus className="size-3.5" />
                     MCP
                   </button>
                 ) : (
@@ -643,9 +643,9 @@ export function Composer() {
                     <button
                       type="button"
                       onClick={() => openPanel("mcp")}
-                      className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-accent hover:text-foreground"
+                      className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-accent hover:text-foreground"
                     >
-                      <Plus className="size-3" />
+                      <Plus className="size-4" />
                     </button>
                   </Tooltip>
                 )}
@@ -659,9 +659,9 @@ export function Composer() {
                     type="button"
                     title={activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}
                     aria-label={`Скиллы: ${enabledSkillCount} активных`}
-                    className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-background/35 px-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
+                    className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-background/35 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
                   >
-                    <Sparkles className="size-3.5 text-muted-foreground/60" />
+                    <Sparkles className="size-4 text-muted-foreground/60" />
                     <span className="font-mono">{enabledSkillCount}</span>
                   </button>
                 </DropdownMenuTrigger>
@@ -780,17 +780,17 @@ export function Composer() {
                   <Button
                     size="icon"
                     variant="secondary"
-                    className="size-7 rounded-md"
+                    className="size-9 rounded-md"
                     onClick={() => void cancel()}
                     aria-label="Остановить ответ"
                   >
-                    <Square className="size-3 fill-current" />
+                    <Square className="size-4 fill-current" />
                   </Button>
                 </Tooltip>
               ) : (
                 <Button
                   size="icon"
-                  className="size-7 rounded-md"
+                  className="size-9 rounded-md"
                   onClick={submit}
                   disabled={!draft.trim() || busy}
                   aria-label="Отправить"
@@ -802,16 +802,16 @@ export function Composer() {
           </div>
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between px-1 text-[9.5px] text-muted-foreground/50">
+        <div className="mt-1.5 flex items-center justify-between px-1 text-xs text-muted-foreground/50">
           <span className="flex items-center gap-1.5">
-            <Kbd className="text-[9px]">Enter</Kbd>
+            <Kbd className="text-xs">Enter</Kbd>
             отправить
             <span className="text-border">·</span>
-            <Kbd className="text-[9px]">Shift Enter</Kbd>
+            <Kbd className="text-xs">Shift Enter</Kbd>
             перенос строки
             <span className="hidden text-border sm:inline">·</span>
             <span className="hidden items-center gap-1 sm:inline">
-              <Kbd className="text-[9px]">/</Kbd>
+              <Kbd className="text-xs">/</Kbd>
               слэш-команды
             </span>
           </span>
@@ -822,8 +822,8 @@ export function Composer() {
 }
 
 function SlashIcon({ command }: { command: SlashCommand }) {
-  if (command.name === "goal") return <Target className="size-3" />;
-  if (command.name === "btw") return <MessageCircleQuestion className="size-3" />;
-  if (command.kind === "skill") return <Brain className="size-3" />;
-  return <Sparkles className="size-3" />;
+  if (command.name === "goal") return <Target className="size-3.5" />;
+  if (command.name === "btw") return <MessageCircleQuestion className="size-3.5" />;
+  if (command.kind === "skill") return <Brain className="size-3.5" />;
+  return <Sparkles className="size-3.5" />;
 }

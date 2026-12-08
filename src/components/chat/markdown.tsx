@@ -80,9 +80,9 @@ function CopyButton({ text }: { text: string }) {
     <button
       type="button"
       onClick={onCopy}
-      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
-      {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       {copied ? "Скопировано" : "Копировать"}
     </button>
   );
@@ -100,8 +100,8 @@ function ViewToggle({
   codeLabel?: string;
 }) {
   const options: Array<{ value: "preview" | "source"; label: string; icon: ReactNode }> = [
-    { value: "preview", label: previewLabel, icon: <Eye className="size-3" /> },
-    { value: "source", label: codeLabel, icon: <Code2 className="size-3" /> },
+    { value: "preview", label: previewLabel, icon: <Eye className="size-3.5" /> },
+    { value: "source", label: codeLabel, icon: <Code2 className="size-3.5" /> },
   ];
   return (
     <div className="flex items-center gap-0.5 rounded border border-border/70 bg-muted/20 p-0.5">
@@ -111,7 +111,7 @@ function ViewToggle({
           type="button"
           onClick={() => onChange(option.value)}
           className={cn(
-            "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors",
+            "flex h-8 items-center gap-1 rounded px-2 text-xs transition-colors",
             view === option.value
               ? "bg-background text-foreground shadow-sm"
               : "text-muted-foreground hover:text-foreground",
@@ -127,7 +127,7 @@ function ViewToggle({
 
 function CodeSource({ code }: { code: string }) {
   return (
-    <pre className="max-h-[420px] overflow-auto px-3 py-2.5 font-mono text-[11px] leading-relaxed text-foreground/85">
+    <pre className="max-h-[420px] overflow-auto px-3 py-2.5 font-mono text-[0.875rem] leading-relaxed text-foreground/85">
       <code>{code}</code>
     </pre>
   );
@@ -146,7 +146,7 @@ function StreamingFence({ label, code }: { label: string; code: string }) {
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
-        <span className="flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted-foreground">
+        <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           {label}
           <span className="normal-case tracking-normal text-muted-foreground/50">· поток</span>
         </span>
@@ -204,7 +204,7 @@ function MermaidBlock({ code }: { code: string }) {
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted-foreground">
+        <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           Mermaid
         </span>
         <div className="flex items-center gap-2">
@@ -215,11 +215,11 @@ function MermaidBlock({ code }: { code: string }) {
       {view === "source" ? (
         <CodeSource code={code} />
       ) : error ? (
-        <div className="flex items-start gap-2 px-3 py-3 text-[11px] leading-relaxed text-destructive">
+        <div className="flex items-start gap-2 px-3 py-3 text-[0.8125rem] leading-relaxed text-destructive">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
           <div>
             <div className="font-medium">Не удалось отрендерить Mermaid</div>
-            <pre className="mt-1 whitespace-pre-wrap font-mono text-[10px] text-destructive/80">
+            <pre className="mt-1 whitespace-pre-wrap font-mono text-[0.875rem] text-destructive/80">
               {error}
             </pre>
           </div>
@@ -243,7 +243,7 @@ function HtmlBlock({ code }: { code: string }) {
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted-foreground">
+        <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           HTML
         </span>
         <div className="flex items-center gap-2">
@@ -283,7 +283,7 @@ function PreBlock({ children }: { children?: ReactNode }) {
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted-foreground">
+        <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           {LANGUAGE_LABELS[language] ?? language}
         </span>
         <CopyButton text={code} />

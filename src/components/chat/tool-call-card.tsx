@@ -27,14 +27,14 @@ export function ToolStatusBadge({ status }: { status: string }) {
     case "running":
       return (
         <Badge variant="info" size="sm" className="gap-1">
-          <Loader2 className="size-2.5 animate-spin" />
+          <Loader2 className="size-3.5 animate-spin" />
           Выполняется
         </Badge>
       );
     case "success":
       return (
         <Badge variant="success" size="sm" className="gap-1">
-          <Check className="size-2.5" />
+          <Check className="size-3.5" />
           Успешно
         </Badge>
       );
@@ -86,35 +86,35 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors hover:bg-accent/30"
+            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/30"
           >
-            <span className="flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
-              <Database className="size-3" />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
+              <Database className="size-4" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
-                <span className="truncate text-[11.5px] font-medium text-foreground/90">
+                <span className="truncate text-[0.8125rem] font-medium text-foreground/90">
                   {call.serverName}
                 </span>
                 <span className="text-muted-foreground/40">/</span>
-                <span className="truncate font-mono text-[10.5px] text-muted-foreground">
+                <span className="truncate font-mono text-[0.8125rem] text-muted-foreground">
                   {call.toolName}
                 </span>
               </span>
-              <span className="mt-0.5 block truncate text-[9.5px] text-muted-foreground/60">
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground/60">
                 {summary || "MCP-вызов"}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               <ToolStatusBadge status={call.status} />
               {call.durationMs ? (
-                <span className="hidden font-mono text-[9.5px] text-muted-foreground/60 sm:inline">
+                <span className="hidden font-mono text-xs text-muted-foreground/60 sm:inline">
                   {formatDuration(call.durationMs)}
                 </span>
               ) : null}
               <ChevronDown
                 className={cn(
-                  "size-3.5 text-muted-foreground/60 transition-transform",
+                  "size-4 text-muted-foreground/60 transition-transform",
                   open && "rotate-180",
                 )}
               />
@@ -126,36 +126,36 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
           <div className="space-y-2.5 border-t border-border/60 px-2.5 py-2.5">
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[9.5px] font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
+                <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
                   Параметры вызова
                 </span>
                 {sql ? (
                   <button
                     type="button"
                     onClick={onCopySql}
-                    className="flex items-center gap-1 text-[9.5px] text-muted-foreground transition-colors hover:text-foreground"
+                    className="flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    {copied ? <Check className="size-2.5" /> : <Copy className="size-2.5" />}
+                    {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                     {copied ? "Скопировано" : "Копировать SQL"}
                   </button>
                 ) : null}
               </div>
 
               {sql ? (
-                <pre className="max-h-[260px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[11px] leading-relaxed dark:bg-[#0b0e14]">
+                <pre className="max-h-[260px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed dark:bg-[#0b0e14]">
                   <code
                     className="hljs language-sql"
                     dangerouslySetInnerHTML={{ __html: highlightedSql }}
                   />
                 </pre>
               ) : (
-                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground dark:bg-[#0b0e14]">
+                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground dark:bg-[#0b0e14]">
                   {JSON.stringify(rest, null, 2)}
                 </pre>
               )}
 
               {sql && Object.keys(rest).length > 0 ? (
-                <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed text-muted-foreground">
+                <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
                   {JSON.stringify(rest, null, 2)}
                 </pre>
               ) : null}
@@ -163,7 +163,7 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
 
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <span className="text-[9.5px] font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
+                <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
                   Результат
                 </span>
               </div>
@@ -192,11 +192,11 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
                   }
                 />
               ) : call.result ? (
-                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-muted-foreground">
+                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
                   {call.result.text ?? JSON.stringify(call.result, null, 2)}
                 </pre>
               ) : (
-                <div className="rounded-md border border-border/60 bg-muted/15 px-2.5 py-2 text-[11px] text-muted-foreground">
+                <div className="rounded-md border border-border/60 bg-muted/15 px-2.5 py-2 text-[0.8125rem] text-muted-foreground">
                   {call.status === "error"
                     ? "Инструмент вернул ошибку. Подробности — в логе вызовов."
                     : "Инструмент не вернул данных."}
@@ -204,9 +204,9 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
               )}
             </div>
 
-            <div className="flex items-center justify-between border-t border-border/50 pt-1.5 text-[9.5px] text-muted-foreground/60">
+            <div className="flex items-center justify-between border-t border-border/50 pt-1.5 text-xs text-muted-foreground/60">
               <span className="flex items-center gap-1.5">
-                <ShieldCheck className="size-2.5" />
+                <ShieldCheck className="size-3.5" />
                 Режим только чтения
               </span>
               {call.result?.rowCount !== undefined ? (

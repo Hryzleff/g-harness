@@ -38,14 +38,14 @@ export function EmptyState() {
 
   if (modelConnections.length === 0) {
     return (
-      <div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col items-center justify-center px-8 py-10 text-center">
+      <div className="mx-auto flex w-full max-w-[58rem] flex-1 flex-col items-center justify-center px-8 py-10 text-center">
         <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
           <Folder className="size-4" />
         </div>
-        <h1 className="mt-4 text-[24px] font-semibold tracking-[-0.03em] text-foreground">
+        <h1 className="mt-4 text-[1.5rem] font-semibold tracking-[-0.03em] text-foreground">
           Подключите модель
         </h1>
-        <p className="mt-2 max-w-[420px] text-[12.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2 max-w-[26rem] text-[0.9375rem] leading-[1.7] text-muted-foreground">
           Добавьте провайдера, Base URL и модель. Настройки хранятся локально в SQLite.
         </p>
         <Button className="mt-4" size="sm" onClick={() => openPanel("settings")}>
@@ -57,19 +57,19 @@ export function EmptyState() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col justify-center px-8 py-10">
+    <div className="mx-auto flex w-full max-w-[58rem] flex-1 flex-col justify-center px-8 py-10">
       <div className="animate-rise-in">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={project ? "info" : "muted"} radius="full" size="sm" className="gap-1.5">
-            <Folder className="size-2.5" />
+            <Folder className="size-3.5" />
             {project ? project.name : "Вне проектов"}
           </Badge>
         </div>
 
-        <h1 className="mt-5 text-[30px] font-semibold leading-[1.15] tracking-[-0.035em] text-foreground">
+        <h1 className="mt-5 text-[1.875rem] font-semibold leading-[1.15] tracking-[-0.035em] text-foreground">
           Новый диалог
         </h1>
-        <p className="mt-2.5 max-w-[600px] text-[13.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2.5 max-w-[37.5rem] text-[0.9375rem] leading-[1.7] text-muted-foreground">
           Опишите задачу, приложите файл или выберите шаблон. Агент работает через pi и
           подключённые инструменты проекта.
         </p>
@@ -99,12 +99,12 @@ export function EmptyState() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="text-[12.5px] font-medium leading-snug text-foreground">
+                    <span className="text-sm font-medium leading-snug text-foreground">
                       {template.title}
                     </span>
                     <ArrowUpRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/30 transition-colors group-hover:text-primary" />
                   </div>
-                  <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground">
+                  <p className="mt-1 line-clamp-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
                     {template.description}
                   </p>
                 </div>
@@ -113,7 +113,7 @@ export function EmptyState() {
                 {mcpNames.map((name) => (
                   <span
                     key={name}
-                    className="rounded border border-border/70 bg-background/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-muted-foreground/75"
+                    className="rounded border border-border/70 bg-background/40 px-1.5 py-0.5 font-mono text-xs uppercase tracking-[0.06em] text-muted-foreground/75"
                   >
                     {name}
                   </span>
@@ -124,9 +124,9 @@ export function EmptyState() {
         })}
       </div>
 
-      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[10.5px] text-muted-foreground/65">
+      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground/65">
         <span className="flex items-center gap-1.5">
-          <LockKeyhole className="size-3" />
+          <LockKeyhole className="size-3.5" />
           Ключи хранятся локально
         </span>
         <span className="hidden h-3 w-px bg-border sm:block" />
@@ -147,8 +147,8 @@ export function EmptyState() {
         </button>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground/55">
-        <span className="flex size-4 items-center justify-center rounded border border-border/70 bg-card/40 font-mono text-[9px]">
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground/55">
+        <span className="flex size-5 items-center justify-center rounded border border-border/70 bg-card/40 font-mono text-xs">
           /
         </span>
         <span>слэш-команды:</span>
@@ -165,7 +165,7 @@ export function EmptyState() {
               setDraft(`/${name} `);
               window.setTimeout(() => document.getElementById("composer-input")?.focus(), 40);
             }}
-            className="rounded border border-border/60 bg-background/30 px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground/75 transition-colors hover:border-primary/30 hover:text-foreground"
+            className="rounded border border-border/60 bg-background/30 px-2 py-0.5 font-mono text-xs text-muted-foreground/75 transition-colors hover:border-primary/30 hover:text-foreground"
           >
             /{name}
           </button>

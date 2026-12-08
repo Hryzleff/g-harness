@@ -34,6 +34,7 @@ export function ChatWorkspace() {
   const pendingApproval = useApp((state) =>
     state.currentApproval(state.activeSessionId ?? ""),
   );
+  const uiScale = useApp((state) => state.uiScale);
   const approveTool = useApp((state) => state.approveTool);
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -77,6 +78,13 @@ export function ChatWorkspace() {
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [activeSessionId]);
+
+  // The scale effect lives in App, which runs after child effects. Wait one
+  // frame so the root font-size is applied before rows measure themselves.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => virtualizer.measure());
+    return () => cancelAnimationFrame(frame);
+  }, [uiScale, virtualizer]);
 
   useEffect(() => {
     if (!stick.current) return;
@@ -128,7 +136,7 @@ export function ChatWorkspace() {
               }}
               className="relative flex-1 overflow-y-auto"
             >
-              <div className="mx-auto w-full max-w-[880px] px-8 pb-6 pt-6">
+              <div className="mx-auto w-full max-w-[58rem] px-8 pb-6 pt-6">
                 {loadingMessages && messages.length === 0 ? (
                   <MessageSkeleton />
                 ) : messages.length === 0 ? (
@@ -136,8 +144,8 @@ export function ChatWorkspace() {
                     <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
                       <MessageSquare className="size-4" />
                     </div>
-                    <div className="mt-3 text-[13px] font-medium text-foreground">Диалог пуст</div>
-                    <p className="mt-1 max-w-[340px] text-[11.5px] leading-relaxed text-muted-foreground">
+                    <div className="mt-3 text-[0.9375rem] font-medium text-foreground">Диалог пуст</div>
+                    <p className="mt-1 max-w-[22rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
                       Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
                       вызов инструмента.
                     </p>
@@ -210,19 +218,19 @@ export function ChatWorkspace() {
           )}
 
           {pendingApproval ? (
-            <div className="mx-auto w-full max-w-[880px] px-6 pt-2">
+            <div className="mx-auto w-full max-w-[58rem] px-6 pt-2">
               <div className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5">
                 <div className="flex items-start gap-2">
                   <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11.5px] font-medium text-foreground">
+                    <div className="text-[0.8125rem] font-medium text-foreground">
                       {approvalToolName(pendingApproval.title)} ждёт подтверждения
                     </div>
-                    <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                    <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                       Режим manual/smart требует явного разрешения перед вызовом инструмента.
                     </p>
                     {pendingApproval.message ? (
-                      <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[9.5px] leading-relaxed text-muted-foreground">
+                      <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
                         {pendingApproval.message}
                       </pre>
                     ) : null}
@@ -231,17 +239,17 @@ export function ChatWorkspace() {
                     <button
                       type="button"
                       onClick={() => decideApproval(true)}
-                      className="flex h-6 items-center gap-1 rounded-md bg-success/90 px-2 text-[10px] font-medium text-white hover:bg-success"
+                      className="flex h-8 items-center gap-1.5 rounded-md bg-success/90 px-2.5 text-xs font-medium text-white hover:bg-success"
                     >
-                      <Check className="size-3" />
+                      <Check className="size-4" />
                       Разрешить
                     </button>
                     <button
                       type="button"
                       onClick={() => decideApproval(false)}
-                      className="flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                      className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
-                      <X className="size-3" />
+                      <X className="size-4" />
                       Отклонить
                     </button>
                   </div>
