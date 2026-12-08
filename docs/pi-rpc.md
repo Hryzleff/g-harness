@@ -21,9 +21,10 @@ looked up in a fixed order, and the result is cached for the lifetime of the pro
    and the prompt/rc hooks). That `PATH` is merged with the inherited `PATH`: inherited
    entries stay first, probe-only entries are appended, duplicates are dropped. Windows has
    no portable login-shell probe: the inherited `PATH` is widened with the directories that
-   exist on the host (`~/.cargo/bin`, `~/.bun/bin`, `~/.volta/bin`, `~/.pi/bin`,
-   `%APPDATA%\npm`, `%LOCALAPPDATA%\Programs\nodejs`, `%ProgramFiles%\nodejs`, …). `pi` is
-   looked up on this merged `PATH`.
+   exist on the host (`~/.cargo/bin`, `~/.bun/bin`, `~/.volta/bin`, `~/.local/bin`,
+   `%APPDATA%\npm`, `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%LOCALAPPDATA%\pnpm`,
+   `%LOCALAPPDATA%\Programs\nodejs`, `%ProgramFiles%\nodejs`, …). `pi` is looked up on this
+   merged `PATH`.
 3. **Inherited `PATH`** — the raw environment the app itself was started with, used as the
    final lookup.
 
@@ -43,6 +44,11 @@ inherits the rest of the app's environment, and `PATH` appears exactly once.
   read). A value is taken from the login-shell environment when the shell has it — a shortcut
   launch sees none of the terminal's variables — and from the app's own environment
   otherwise. An empty value counts as absent, so it never blanks an inherited proxy.
+- **`PI_CODING_AGENT_DIR`.** Every child — pooled turns, warm spares, `/btw`, and the version
+  probe — is pinned to a G Harness agent directory inside `<runtime>/pi/`: the chat's own
+  `<agent-dir>` for turns, `<runtime>/pi/probe/agent` for the probe. It is set after the
+  environment overlay, so a value inherited from the user cannot win. The same path is passed
+  as `--agent-dir`, and the child reads or writes only that directory.
 - **`NO_PROXY`.** Always emitted, in both spellings, and always contains `localhost`,
   `127.0.0.1`, and `::1` in addition to whatever was inherited. The loopback model gateway is
   therefore never routed through the proxy — a proxied `127.0.0.1` fails in ways that look
@@ -91,13 +97,15 @@ pi --mode rpc
                                                             # fresh chat: create
    --no-builtin-tools
    --thinking <off|minimal|low|medium|high|xhigh>
+   --tools read,grep,find,ls
    --no-extensions
+   -e <agent-dir>/harness-permissions.ts                    # pooled turns only
    --no-skills
    --no-prompt-templates
-   --prompt-template <runtime>/pi/<session>/agent/prompts
+   [--prompt-template <agent-dir>/prompts]                  # when prompts were copied
    --no-context-files
    --no-approve
-   --agent-dir <runtime>/pi/<session>/agent
+   --agent-dir <agent-dir>
    --provider <provider>
    --model <model-id>
    --system-prompt "<goal + base prompt + project context>"
@@ -111,13 +119,22 @@ Notes:
   app stores, so a later cold start can reattach to it.
 - `--no-session` is valid only for the one-shot `/btw` side question. A chat process is never
   started with it.
-- `--no-builtin-tools` and `--no-extensions` leave the agent with MCP tools only: no `bash`,
-  `edit`, or `write`, and no third-party extensions.
-- `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own.
-- `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`, and
-  `system-<session>.md`.
-- `--prompt-template <agent-dir>/prompts` enables only the copied global and project templates
-  (`/learn` and others); `--no-prompt-templates` disables everything else.
+- `--no-builtin-tools` and `--no-extensions` leave the agent with only `read`, `grep`, `find`,
+  `ls`, and MCP tools: no `bash`, `edit`, or `write`, and no third-party extensions. The single
+  loaded extension is `harness-permissions.ts`, which asks the UI to confirm non-read-only MCP
+  calls in `manual` and `smart` execution modes; `auto` skips the prompt. `/btw` runs without it
+  because it never gets those tools.
+- `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own. The
+  harness never reads them either; the composed `--system-prompt` is the only context source.
+- `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`,
+  `harness-permissions.ts`, and `system-<session>.md`. The same path is forced through
+  `PI_CODING_AGENT_DIR`, so an inherited user value cannot redirect the process.
+- `--no-skills` means `pi` never scans for skills. Enabled skills are listed in the composed
+  system prompt as metadata with the absolute path of their `SKILL.md`; the agent reads the file
+  on demand with its `read` tool.
+- `--prompt-template <agent-dir>/prompts` enables only the prompt files copied from G Harness
+  storage (`/learn` and others); `--no-prompt-templates` disables everything else. The flag is
+  omitted when no prompt was copied.
 - `--thinking` receives the native `pi` level selected in the composer.
 - `--tools read,grep,find,ls` is always passed: the contour is read-only, and `read` must stay
   available even for a chat without a project folder, because active skills are listed in the prompt
@@ -153,8 +170,9 @@ environment.
   never warms a spare, because no other chat could adopt a process keyed to it. A new chat that
   asks for the same `(working_dir, ConfigRevision)` key adopts the spare (`switch_session` when
   the chat already has a session file, otherwise the spare's empty session) instead of paying a
-  cold start. The key covers every spawn-time input: model, thinking level, execution mode, MCP
-  config, rules, goal, skills, and project folders.
+  cold start. The key covers every spawn-time input: model connection, model, thinking level,
+  execution mode, MCP config, rules, goal, skills, prompts, built-in tool policy, and project
+  folders.
   There is at most one spare for the whole app in this slice (per-`working_dir` keying is
   deferred): a spare that does not match a chat is killed, never silently reused, and the
   chat starts normally.
@@ -168,6 +186,30 @@ environment.
   exit all end the process. On app exit `lib.rs` calls `PiPool::drop_all()` from the
   `RunEvent::Exit` hook, so every tracked child is killed before the process exits; `Drop for
   PiRuntime` plus `kill_on_drop(true)` cover the remaining teardown paths.
+
+## ConfigRevision and context restarts
+
+`ConfigRevision` is a deterministic digest of every spawn-time input that changes what the model
+sees or how the process is configured:
+
+- model connection, provider, base URL, protocol, key fingerprint, and model id;
+- thinking level, execution mode, and chat goal;
+- project folders, in order;
+- the effective built-in tool ids after the global policy and project overrides;
+- the generated `mcp.json`;
+- the composed rules/context text, including project rules, inherited global rules, the explicit
+  inheritance marker, and the enabled `.g-harness/rules` file states;
+- enabled skills as `name|absolute path|mtime` per `SKILL.md`;
+- copied prompts as `file name|absolute source path|mtime`.
+
+`ui_scale` is deliberately excluded: it is not model-visible and never restarts `pi`.
+
+Every command that changes a model-visible input — skill toggle or CRUD, prompt edit, global or
+project rules, rule-file inheritance, built-in tool override, MCP change, thinking or execution
+change — closes any in-flight turn, drops the affected live process, and emits
+`context_restarted { reason }` immediately. The next prompt spawns cold against the new revision;
+the UI never sees a silent restart. A revision mismatch detected at spawn time emits the same
+event before the replacement process starts.
 
 ## models.json
 
@@ -209,11 +251,19 @@ images surfaces its own explicit error — the harness never silently strips the
 
 ## mcp.json
 
-The MCP catalog is read from real on-disk configs: `~/.pi/agent/mcp.json` (or
-`$PI_CODING_AGENT_DIR/mcp.json`) and `.pi/mcp.json` / `mcp.json` in project folders. Only
-enabled servers are written to `<agent-dir>/mcp.json`. The built-in `harness-memory` server is
-the same binary running with `--mcp-memory` and provides the `search_sessions` tool. `${...}`
-placeholders in the MCP config are expanded from the `pi` process environment.
+The MCP catalog is owned SQLite state: `mcp_configs` rows whose `category` is `managed`. G Harness
+does not read MCP configs from disk and does not import anything on startup. Servers enter the
+catalog through the UI or through Settings > MCP, which pastes JSON into `import_mcp_json`
+(accepting an `mcpServers` or `servers` object). Import appends rows only: every server gets a
+fresh `mcp-<uuid>` id, starts enabled and managed, and is not assigned to a project or chat
+automatically; existing rows are never replaced. Malformed JSON or a missing server map fails
+with an explicit error; an entry with neither `url` nor `command` fails naming the offending
+server key.
+
+For each chat, only the enabled servers selected for that session are written to
+`<agent-dir>/mcp.json`. The built-in `harness-memory` server is the same binary running with
+`--mcp-memory` and provides the `search_sessions` tool. `${...}` placeholders in the MCP config
+are expanded from the `pi` process environment.
 
 ```json
 {
@@ -239,6 +289,31 @@ placeholders in the MCP config are expanded from the `pi` process environment.
   exposed as separate tool calls.
 - `${ENV}` placeholders in `headers` and `env` are expanded from the `pi` process environment;
   the values themselves are never written to `mcp.json`.
+
+## Skills and prompt templates
+
+Skill discovery reads only G Harness storage. A directory counts only when it contains
+`SKILL.md`:
+
+- `<config_dir>/skills/<slug>/SKILL.md` — global;
+- `<config_dir>/projects/<project_id>/skills/<slug>/SKILL.md` — project;
+- `<project_folder>/.g-harness/skills/<slug>/SKILL.md` — repo, read-only.
+
+IDs are stable: `global:<slug>`, `project:<project_id>:<slug>`, and `repo:<canonical_path>`
+(forward slashes). `pi` is started with `--no-skills`, so it never scans a skills directory
+itself. The composed system prompt lists every active skill as one metadata line — name,
+description, and the absolute path of its `SKILL.md` — so the agent reads the full text with its
+`read` tool only when the description matches. Repo skills are read-only in the UI; global and
+project skills support create, edit, delete, duplicate, `SKILL.md` import, and fork-to-project.
+`/skill:<slug>` resolution for a project tries enabled project-store skills first, then repo
+skills, then global skills; a chat without a project resolves only global skills.
+
+Prompt templates follow the same ownership rule. The harness rebuilds `<agent-dir>/prompts/`
+from the global store, the project store, and each attached folder's `.g-harness/prompts`, then
+passes that directory with `--prompt-template`; `--no-prompt-templates` disables pi's own
+templates. Global prompts win over project prompts when file names collide. Repo prompts are
+read-only. The `prompts_fingerprint` records each copied file's name, absolute source path, and
+modification time, so editing a prompt changes `ConfigRevision` and restarts the affected chats.
 
 ## stdin: commands
 
@@ -386,17 +461,26 @@ the session file and the leaf chain.
 Before starting `pi`, the harness assembles a layered system prompt:
 
 1. the base G Harness prompt from `system.md`;
-2. project rules from SQLite;
-3. discovered `AGENTS.md`, `CLAUDE.md`, and `.pi/rules/*.md` (full text or a path pointer);
-4. active global and project skills — one line each: name, description, and the absolute path of the
-   skill's `SKILL.md`, so the agent can read the full text with its `read` tool;
-5. the catalog of active project MCP servers;
+2. project rules from SQLite and, when the project inherits them, global rules from
+   `app_settings.global_rules_markdown`; the inheritance state is explicit in the prompt;
+3. rule files under the attached folders' `.g-harness/rules/*.md` only; disabled files are
+   omitted;
+4. active global, project, and repo skills — one line each: name, description, and the absolute
+   path of the skill's `SKILL.md`, so the agent can read the full text with its `read` tool;
+5. the catalog of active MCP servers for that chat;
 6. sandbox limits.
+
+A chat without a project uses the global profile: global rules plus globally enabled skills.
+
+The harness reads no other harness's context. `AGENTS.md`, `CLAUDE.md`, and `.pi/rules` are
+never read; `--no-context-files` additionally prevents `pi` from reading `AGENTS.md` or
+`CLAUDE.md` on its own.
 
 For a project with an existing folder, `pi` receives that folder as `current_dir`. Every chat — with
 or without a project folder — gets only the read-only tools `read`, `grep`, `find`, and `ls`:
-`--no-builtin-tools` disables `write`, `edit`, and `bash`; `--no-extensions`, `--no-skills`, and
-`--no-context-files` exclude user extensions and `pi` project files.
+`--no-builtin-tools` disables `write`, `edit`, and `bash`; `--no-extensions` disables third-party
+extensions (the harness loads only its own `harness-permissions.ts`), `--no-skills` disables skill
+discovery, and `--no-context-files` keeps `pi` from reading context files.
 
 The built-in `local_tools` adapter parses CSV/TSV/JSON/SQL/MD from attachments and project
 folders and returns a tabular `ToolResult` without external MCP. Prompts and tool results pass
@@ -405,7 +489,7 @@ identifiers are replaced before they reach the model and the audit log.
 
 Budgets: `Rules` and `Other Customizations` default to 20,000 tokens per project. When the
 budget is exceeded, large rule files are replaced with path pointers and the UI shows a warning.
-Skills enter the context as metadata only (name and description).
+Skills enter the context as metadata only (name, description, and absolute `SKILL.md` path).
 
 ## Limitations
 

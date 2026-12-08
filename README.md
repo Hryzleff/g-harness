@@ -13,17 +13,22 @@ back to mock data.
 
 - **Native shell** — Tauri 2 desktop app for Windows and macOS with a Rust backend and a
   React 19 / TypeScript frontend.
-- **Projects** — attach folders, project rules, skills, MCP servers, and context budgets.
+- **Projects** — attach folders, project rules, skills, MCP servers, context budgets, and a
+  profile with default connection, model, thinking level, execution mode, and built-in tool
+  overrides.
 - **Model connections** — provider, API protocol, base URL, API key, and a list of model IDs
   stored in SQLite. Supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages,
   and Google Gemini.
 - **Native thinking levels** — `off`, `minimal`, `low`, `medium`, `high`, and `xhigh`, passed
   to `pi` as `--thinking <level>`.
-- **Skills** — read from `~/.pi/agent/skills` and `.pi/skills` in project folders; new project
-  skills are written as real `SKILL.md` files. Active skills reach the system prompt with the
-  absolute path of their `SKILL.md`, so the agent reads the full text on demand.
-- **MCP servers** — real stdio and HTTP servers read from on-disk configs, with health checks,
-  enable/disable, and per-session selection.
+- **Skills** — managed in G Harness storage with stable IDs. Global and project skills support
+  create, edit, delete, duplicate, `SKILL.md` import, and fork-to-project; repo skills under
+  `.g-harness` are discovered read-only. Active skills reach the system prompt with the absolute
+  path of their `SKILL.md`, so the agent reads the full text on demand.
+- **MCP servers** — an owned SQLite catalog with manual JSON import, real stdio and HTTP
+  servers, health checks, enable/disable, and per-session selection. No on-disk discovery.
+- **Interface scale** — 85–135% in 5% steps, persisted in SQLite and bound to
+  `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - **Session memory** — a built-in `search_sessions` tool searches the current and past chats.
 - **Local audit** — sessions, messages, tool calls, and audit events live in SQLite.
 - **Parallel chats** — every chat has its own stream, transcript and tool approvals; switching
@@ -36,6 +41,49 @@ back to mock data.
   image attachments (`png`, `jpg`, `webp`, `gif`). Long chats render through a virtual list.
 
 A fresh database starts empty: on first launch the workspace asks you to add a model connection.
+
+## Hermetic by construction
+
+G Harness owns all customization state. For that state it reads only its configuration directory
+(the platform app-data directory listed below) and the `.g-harness` folder of each attached
+project, plus a `SKILL.md` the user explicitly selects for import:
+
+- `<config_dir>/skills/<slug>/SKILL.md` — global skills
+- `<config_dir>/prompts/*.md` — global slash prompts
+- `<config_dir>/projects/<project_id>/skills/<slug>/SKILL.md` — project skills
+- `<config_dir>/projects/<project_id>/prompts/*.md` — project slash prompts
+- `<project_folder>/.g-harness/skills/<slug>/SKILL.md` — repo skills, read-only
+- `<project_folder>/.g-harness/prompts/*.md` — repo prompts, read-only
+- `<project_folder>/.g-harness/rules/*.md` — repo rule files
+
+It never reads `~/.pi`, project `.pi/` directories, `AGENTS.md` / `CLAUDE.md`, or another
+harness's configuration. There is no import-on-start and no fallback path: the owned store is the
+only source. Every `pi` child is pinned to a private runtime agent directory through
+`PI_CODING_AGENT_DIR` and `--agent-dir`.
+
+Skills have stable IDs: `global:<slug>`, `project:<project_id>:<slug>`, and
+`repo:<canonical_path>`. Settings > Skills manages global skills (create, edit, delete, duplicate,
+import a `SKILL.md`, default-enabled switch). Project settings manage project skills, fork a
+global skill into a project, import a `SKILL.md`, and enable or disable global, project, and repo
+skills for that project. Repo skills are read-only, new projects start from the globally enabled
+set, and active skills reach the system prompt as metadata with the absolute path of their
+`SKILL.md`.
+
+Global rules are edited in Settings > Rules. Project settings edit project rules, choose whether
+to inherit the global rules, and enable or disable individual `.g-harness/rules` files.
+
+Each project profile can set a default connection, model, thinking level, and execution mode.
+An empty field means "same as global"; a new chat uses an explicit choice first, then the project
+default, then the global default. Built-in tool overrides apply after the global policy; unknown
+stored keys are preserved but ignored.
+
+The MCP catalog is owned SQLite state. Settings > MCP imports pasted JSON: servers are appended
+with fresh `mcp-<uuid>` IDs, are enabled, and are not assigned to projects or chats
+automatically; existing rows are never replaced. There is no on-disk MCP discovery.
+
+The interface scale is 85–135% in 5% steps and is persisted in SQLite. Settings > Appearance
+offers presets and −/+ controls; `Ctrl+=` / `Ctrl++` zoom in, `Ctrl+-` zooms out, and `Ctrl+0`
+resets to 100%. Scale is not model-visible, so it never restarts `pi`.
 
 ## Requirements
 
@@ -75,9 +123,10 @@ cargo test --lib
 
 G Harness keeps one `pi` process per chat in RPC mode and reuses it across turns. The first prompt
 starts the process; later prompts reuse it while the model, thinking level, execution mode, MCP
-servers, rules, goal, skills, and project folders stay unchanged. Idle processes are evicted after
-`PI_POOL_IDLE_SECS` (900 seconds by default), and a configuration change or chat deletion replaces
-the process on the next turn without losing history.
+servers, rules, goal, skills, prompt templates, built-in tool policy, and project folders stay
+unchanged. Idle processes are evicted after `PI_POOL_IDLE_SECS` (900 seconds by default), and a
+configuration change or chat deletion replaces the process on the next turn without losing
+history.
 
 The app also works when launched from a desktop shortcut, where it inherits none of the
 terminal's environment: the login-shell `PATH` is probed once and cached, the proxy settings are
@@ -87,7 +136,9 @@ and `uvx` resolve and loopback traffic always bypasses the proxy. `PI_BIN` can p
 reasons applies.
 
 Each chat has an isolated agent directory holding the generated `models.json`, the MCP config,
-prompt templates, and the session system prompt. `models.json` stores the `$PI_LLM_API_KEY`
+copied prompt templates, the permission extension, and the session system prompt. The directory is
+forced on the child through both `PI_CODING_AGENT_DIR` and `--agent-dir`, so an inherited value
+cannot leak another harness's configuration. `models.json` stores the `$PI_LLM_API_KEY`
 environment reference (pi interpolates `$NAME`); the key itself is passed only in the child
 environment plus the protocol variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 `GEMINI_API_KEY`).
@@ -97,12 +148,14 @@ arbitrary shell access disabled. An optional warm spare (`pi_warm_spare=1`, off 
 one extra configured process ready for the newest working directory. The full RPC contract is
 documented in [`docs/pi-rpc.md`](docs/pi-rpc.md).
 
-Local data lives in the platform app-data directory:
+Local data lives in the platform app-data directory (`<config_dir>`):
 
 - Windows: `%APPDATA%\io.github.hryzleff.gharness\`
 - macOS: `~/Library/Application Support/io.github.hryzleff.gharness/`
 
-The database file is `g-harness.db`.
+The database file is `g-harness.db`. Global skills and prompts live in `skills/` and `prompts/`;
+per-project stores live in `projects/<project_id>/`; `runtime/pi/<chat_id>/` holds the per-chat
+agent directory and `pi` session files.
 
 ## License
 
