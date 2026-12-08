@@ -33,8 +33,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isImageAttachment } from "@/lib/api";
+import { activeSkillCount, skillsForChat } from "@/lib/chat-skills";
 import { protocolMeta, protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
@@ -65,6 +67,13 @@ export function Composer() {
   const toggleSessionMcp = useApp((state) => state.toggleSessionMcp);
   const openPanel = useApp((state) => state.openPanel);
   const slashCommands = useApp((state) => state.slashCommands);
+  const skills = useApp((state) => state.skills);
+  const projects = useApp((state) => state.projects);
+  const refreshSkills = useApp((state) => state.refreshSkills);
+  const refreshGlobalSkills = useApp((state) => state.refreshGlobalSkills);
+  const toggleProjectSkill = useApp((state) => state.toggleProjectSkill);
+  const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
+  const openProjectSettings = useApp((state) => state.openProjectSettings);
   const loadingMessages = useApp((state) => state.loadingMessages);
   const contextStats = useApp((state) =>
     state.activeSessionId ? (state.contextStats[state.activeSessionId] ?? null) : null,
@@ -78,6 +87,8 @@ export function Composer() {
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
+  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const skillsRefreshKey = useRef<string | null>(null);
 
   const session = sessions.find((item) => item.id === activeSessionId);
   const activeConnection =
@@ -148,6 +159,36 @@ export function Composer() {
   );
   const visiblePills = mcpPills.slice(0, 3);
   const hiddenPills = mcpPills.slice(3);
+
+  const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
+  const chatSkills = useMemo(
+    () => skillsForChat(skills, activeProjectId),
+    [skills, activeProjectId],
+  );
+  const projectSkillIds = useMemo(
+    () => new Set(activeProject?.enabledSkillIds ?? []),
+    [activeProject?.enabledSkillIds],
+  );
+  // Project enablement lives in `enabledSkillIds`; a global row's own flag is
+  // the global profile's truth, not the active project's.
+  const enabledSkillCount = activeProjectId
+    ? activeSkillCount(chatSkills, projectSkillIds)
+    : activeSkillCount(chatSkills);
+
+  useEffect(() => {
+    setSkillsError(null);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    // A cold mount can race the store refresh: ask once per profile when the
+    // authoritative list has nothing to show. A later empty result must not
+    // loop forever on a failing backend.
+    const key = activeProjectId ? `project:${activeProjectId}` : "global";
+    if (chatSkills.length > 0 || skillsRefreshKey.current === key) return;
+    skillsRefreshKey.current = key;
+    if (activeProjectId) void refreshSkills();
+    else void refreshGlobalSkills();
+  }, [activeProjectId, chatSkills.length, refreshSkills, refreshGlobalSkills]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -609,6 +650,112 @@ export function Composer() {
                   </Tooltip>
                 )}
               </div>
+
+              <span className="h-3 w-px shrink-0 bg-border" />
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    title={activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}
+                    aria-label={`Скиллы: ${enabledSkillCount} активных`}
+                    className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-background/35 px-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
+                  >
+                    <Sparkles className="size-3.5 text-muted-foreground/60" />
+                    <span className="font-mono">{enabledSkillCount}</span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[22rem]">
+                  <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                    <span>{activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}</span>
+                    <span className="font-mono normal-case tracking-normal text-muted-foreground/60">
+                      {enabledSkillCount} из {chatSkills.length}
+                    </span>
+                  </DropdownMenuLabel>
+                  {skillsError ? (
+                    <div className="mx-1 mb-1 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs leading-relaxed text-destructive">
+                      {skillsError}
+                    </div>
+                  ) : null}
+                  {chatSkills.length === 0 ? (
+                    <div className="px-2 pb-2 pt-1">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {activeProjectId
+                          ? "В этом проекте нет доступных скиллов."
+                          : "Глобальные скиллы не настроены."}
+                      </p>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          if (activeProjectId) void openProjectSettings(activeProjectId);
+                          else openPanel("settings");
+                        }}
+                        className="mt-1.5 justify-center text-xs font-medium text-primary focus:text-primary"
+                      >
+                        {activeProjectId ? "Открыть настройки проекта" : "Открыть настройки"}
+                      </DropdownMenuItem>
+                    </div>
+                  ) : (
+                    <div className="max-h-[20rem] overflow-y-auto py-0.5">
+                      {chatSkills.map((skill) => {
+                        const enabled = activeProjectId
+                          ? projectSkillIds.has(skill.id)
+                          : skill.enabled;
+                        const scopeBadge =
+                          skill.scope === "global"
+                            ? { variant: "outline" as const, label: "Global" }
+                            : skill.scope === "repo"
+                              ? { variant: "muted" as const, label: "Repo" }
+                              : { variant: "info" as const, label: "Project" };
+                        return (
+                          <div
+                            key={skill.id}
+                            className="flex items-start gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/40"
+                          >
+                            <Sparkles className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/50" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {skill.name}
+                                </span>
+                                <Badge variant={scopeBadge.variant} size="xs">
+                                  {scopeBadge.label}
+                                </Badge>
+                              </div>
+                              <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                                {skill.description || "Без описания"}
+                              </p>
+                            </div>
+                            <Switch
+                              checked={enabled}
+                              onCheckedChange={(value) => {
+                                setSkillsError(null);
+                                const pending = activeProjectId
+                                  ? toggleProjectSkill(activeProjectId, skill.id, value)
+                                  : toggleGlobalSkill(skill.id, value);
+                                void pending
+                                  .then((toggled) => {
+                                    if (!toggled) {
+                                      setSkillsError(
+                                        `Не удалось переключить скилл «${skill.name}»`,
+                                      );
+                                    }
+                                  })
+                                  .catch((error: unknown) => {
+                                    setSkillsError(
+                                      error instanceof Error ? error.message : String(error),
+                                    );
+                                  });
+                              }}
+                              aria-label={`Скилл ${skill.name}`}
+                              className="mt-0.5"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             <div className="flex shrink-0 items-center gap-0.5">
