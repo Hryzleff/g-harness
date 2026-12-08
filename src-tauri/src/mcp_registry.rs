@@ -11,8 +11,6 @@ use crate::models::McpServer;
 
 /// Parses a caller-supplied MCP JSON document. Import is explicit: nothing is
 /// read from disk, and every parsed server is owned by G Harness.
-// Task 5's `import_mcp_json` command is the production caller.
-#[allow(dead_code)]
 pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
     let value = serde_json::from_str::<Value>(text)
         .map_err(|error| AppError::Other(format!("Invalid MCP JSON: {error}")))?;

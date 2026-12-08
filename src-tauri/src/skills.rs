@@ -135,10 +135,7 @@ fn read_skill(
                 .any(|candidate| candidate == &id)
         })
         .unwrap_or(false);
-    let modified_at = std::fs::metadata(&path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .map(|time| DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true));
+    let modified_at = file_modified_at(&path);
     Some(Skill {
         id,
         slug,
@@ -231,13 +228,21 @@ fn dir_slug(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// RFC 3339 UTC file mtime used by both skill and prompt records.
+pub(crate) fn file_modified_at(path: &Path) -> Option<String> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .map(|time| DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true))
+}
+
 /// A slug is the only path component a caller may choose. Validate it before
 /// any `Path::join`, so `..`, `/`, `\`, drive colons, and Unicode separators
-/// never reach the filesystem.
-pub fn validate_slug(slug: &str) -> Result<(), AppError> {
+/// never reach the filesystem. Shared by the skill and prompt stores.
+pub(crate) fn validate_slug(slug: &str) -> Result<(), AppError> {
     let invalid = |reason: &str| {
         AppError::Other(format!(
-            "Invalid skill slug {slug:?}: {reason} (use 1-64 lowercase ASCII letters, digits, or '-')"
+            "Invalid slug {slug:?}: {reason} (use 1-64 lowercase ASCII letters, digits, or '-')"
         ))
     };
     if slug.is_empty() {
@@ -259,7 +264,7 @@ pub fn validate_slug(slug: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_project_segment(project_id: &str) -> Result<&str, AppError> {
+pub(crate) fn validate_project_segment(project_id: &str) -> Result<&str, AppError> {
     if project_id.is_empty()
         || project_id == "."
         || project_id == ".."
@@ -330,16 +335,17 @@ pub fn resolve_skill(
 }
 
 /// Writes `<file>.tmp-<uuid>`, removes the target if present, then renames.
-/// The only bytes ever written are a full serialized file.
-fn atomic_write(path: &Path, body: &str) -> Result<(), AppError> {
+/// The only bytes ever written are a full serialized file. Shared by the skill
+/// and prompt stores.
+pub(crate) fn atomic_write(path: &Path, body: &str) -> Result<(), AppError> {
     let parent = path
         .parent()
-        .ok_or_else(|| AppError::Other("Skill path has no parent directory".into()))?;
+        .ok_or_else(|| AppError::Other("Path has no parent directory".into()))?;
     std::fs::create_dir_all(parent)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| AppError::Other("Skill path has no valid file name".into()))?;
+        .ok_or_else(|| AppError::Other("Path has no valid file name".into()))?;
     let temp = parent.join(format!("{name}.tmp-{}", uuid::Uuid::new_v4()));
     if let Err(error) = std::fs::write(&temp, body) {
         let _ = std::fs::remove_file(&temp);
@@ -358,13 +364,22 @@ fn atomic_write(path: &Path, body: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+pub(crate) fn serialize_frontmatter(fields: &[(&str, &str)], body: &str) -> String {
+    let mut text = String::from("---\n");
+    for (key, value) in fields {
+        text.push_str(key);
+        text.push_str(": ");
+        text.push_str(&yaml_scalar(value));
+        text.push('\n');
+    }
+    text.push_str("---\n\n");
+    text.push_str(body.trim());
+    text.push('\n');
+    text
+}
+
 fn serialize_skill(name: &str, description: &str, body: &str) -> String {
-    format!(
-        "---\nname: {}\ndescription: {}\n---\n\n{}\n",
-        yaml_scalar(name),
-        yaml_scalar(description),
-        body.trim()
-    )
+    serialize_frontmatter(&[("name", name), ("description", description)], body)
 }
 
 fn yaml_scalar(value: &str) -> String {
@@ -417,7 +432,10 @@ fn owned_skill_id(scope: &str, project_id: Option<&str>, slug: &str) -> String {
 /// Only a project-scoped write may carry a project id. Every other scope drops
 /// the caller's id before a path or ID is built, so a stray `projectId` cannot
 /// touch a project store, enablement row, or audit entry.
-fn normalized_project_id<'a>(scope: &str, project_id: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn normalized_project_id<'a>(
+    scope: &str,
+    project_id: Option<&'a str>,
+) -> Option<&'a str> {
     if scope == "project" {
         project_id
     } else {
@@ -668,7 +686,7 @@ fn split_frontmatter(content: &str) -> (Vec<(String, String)>, String) {
     (meta, body.trim().to_string())
 }
 
-fn unquote(value: &str) -> String {
+pub(crate) fn unquote(value: &str) -> String {
     let value = value.trim();
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
         return serde_json::from_str::<String>(value)

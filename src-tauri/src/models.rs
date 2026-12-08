@@ -639,6 +639,51 @@ pub struct SlashCommand {
     pub path: Option<String>,
 }
 
+/// A slash prompt managed on disk. `name` is the slug (the `.md` file stem).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    pub body: String,
+    pub scope: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub path: std::path::PathBuf,
+    #[serde(default)]
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePromptInput {
+    pub scope: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub slug: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePromptInput {
+    pub prompt_id: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub body: String,
+}
+
 /// `/btw` answers stay outside the main dialogue history,
 /// so they never leak into the next step context.
 #[derive(Debug, Clone, Serialize, Deserialize)]

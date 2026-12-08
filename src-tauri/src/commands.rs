@@ -772,6 +772,87 @@ pub fn toggle_project_skill(
 }
 
 #[tauri::command]
+pub fn list_prompts(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<PromptRecord>, AppError> {
+    let project = match project_id.as_deref() {
+        Some(project_id) => Some(state.db.project(project_id)?),
+        None => None,
+    };
+    Ok(crate::slash::list_prompts(
+        state.db.config_dir(),
+        project.as_ref(),
+    ))
+}
+
+#[tauri::command]
+pub fn create_prompt(
+    state: State<'_, AppState>,
+    input: CreatePromptInput,
+) -> Result<PromptRecord, AppError> {
+    let scope = input.scope.trim();
+    if scope == "project" {
+        let project_id = input
+            .project_id
+            .as_deref()
+            .ok_or_else(|| AppError::Other("A project id is required".into()))?;
+        state.db.project(project_id)?;
+    }
+    let prompt = crate::slash::create_prompt(
+        state.db.config_dir(),
+        scope,
+        input.project_id.as_deref(),
+        &input.slug,
+        &input.description,
+        input.argument_hint.as_deref(),
+        &input.body,
+    )?;
+    state.db.log_audit(
+        None,
+        prompt.project_id.as_deref(),
+        "prompt_created",
+        &prompt.name,
+    )?;
+    Ok(prompt)
+}
+
+#[tauri::command]
+pub fn update_prompt(
+    state: State<'_, AppState>,
+    input: UpdatePromptInput,
+) -> Result<PromptRecord, AppError> {
+    let projects = state.db.projects()?;
+    let prompt = crate::slash::update_prompt(
+        state.db.config_dir(),
+        &projects,
+        &input.prompt_id,
+        &input.description,
+        input.argument_hint.as_deref(),
+        &input.body,
+    )?;
+    state.db.log_audit(
+        None,
+        prompt.project_id.as_deref(),
+        "prompt_updated",
+        &prompt.name,
+    )?;
+    Ok(prompt)
+}
+
+#[tauri::command]
+pub fn delete_prompt(state: State<'_, AppState>, prompt_id: String) -> Result<(), AppError> {
+    let projects = state.db.projects()?;
+    let prompt = crate::slash::delete_prompt(state.db.config_dir(), &projects, &prompt_id)?;
+    state.db.log_audit(
+        None,
+        prompt.project_id.as_deref(),
+        "prompt_deleted",
+        &prompt.name,
+    )
+}
+
+#[tauri::command]
 pub fn list_audit_events(
     state: State<'_, AppState>,
     limit: Option<usize>,
@@ -811,6 +892,31 @@ pub fn upsert_mcp_server(
 pub fn delete_mcp_server(state: State<'_, AppState>, server_id: String) -> Result<(), AppError> {
     state.db.delete_mcp_server(&server_id)?;
     state.db.log_audit(None, None, "mcp_deleted", &server_id)
+}
+
+fn import_mcp_json_for(db: &Db, json: &str) -> Result<Vec<McpServer>, AppError> {
+    let parsed = mcp_registry::parse_mcp_json(json)?;
+    let saved = db.upsert_mcp_servers(&parsed)?;
+    if !saved.is_empty() {
+        db.log_audit(
+            None,
+            None,
+            "mcp_imported",
+            &format!("{} server(s)", saved.len()),
+        )?;
+    }
+    Ok(saved)
+}
+
+/// Appends pasted MCP servers to the owned catalog. Every import gets fresh
+/// `mcp-<uuid>` ids, stays enabled and managed, and touches no project or
+/// session; existing rows are never replaced or deleted.
+#[tauri::command]
+pub fn import_mcp_json(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<Vec<McpServer>, AppError> {
+    import_mcp_json_for(&state.db, &json)
 }
 
 #[tauri::command]
@@ -2941,5 +3047,72 @@ mod tests {
         assert!(stats.used_tokens > 0);
         assert_eq!(stats.context_window, None);
         assert!(!stats.segments.iter().any(|segment| segment.key == "free"));
+    }
+
+    #[test]
+    fn import_mcp_json_appends_managed_enabled_servers() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Import".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let session = local_session(&db);
+        let json = r#"{"mcpServers":{"alpha":{"command":"node","args":["a.js"]},"beta":{"url":"https://example.test/mcp"}}}"#;
+
+        let first = import_mcp_json_for(&db, json).expect("first import");
+        assert_eq!(first.len(), 2, "{first:#?}");
+        assert!(first.iter().all(|server| server.id.starts_with("mcp-")));
+        assert!(first.iter().all(|server| server.enabled));
+        assert!(first
+            .iter()
+            .all(|server| server.category.as_deref() == Some("managed")));
+        let first_ids: Vec<String> = first.iter().map(|server| server.id.clone()).collect();
+
+        let second = import_mcp_json_for(&db, json).expect("second import");
+        assert_eq!(second.len(), 2);
+        for server in &second {
+            assert!(!first_ids.contains(&server.id), "reused id {}", server.id);
+            assert!(server.enabled);
+            assert_eq!(server.category.as_deref(), Some("managed"));
+        }
+
+        let all = db.mcp_servers().expect("servers");
+        assert_eq!(all.len(), 4);
+        assert!(all
+            .iter()
+            .all(|server| server.enabled && server.category.as_deref() == Some("managed")));
+        assert!(
+            first_ids
+                .iter()
+                .all(|id| all.iter().any(|server| &server.id == id)),
+            "the first import must not be replaced"
+        );
+
+        assert!(db.project(&project.id).expect("project").mcp_ids.is_empty());
+        assert!(db
+            .get_session(&session.id)
+            .expect("session")
+            .mcp_ids
+            .is_empty());
+    }
+
+    #[test]
+    fn import_mcp_json_rejects_malformed_and_accepts_an_empty_map() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(import_mcp_json_for(&db, "{").is_err());
+        assert!(db.mcp_servers().expect("servers").is_empty());
+
+        let imported = import_mcp_json_for(&db, r#"{"mcpServers":{}}"#).expect("empty import");
+        assert!(imported.is_empty());
+        assert!(db.mcp_servers().expect("servers").is_empty());
+
+        let error = import_mcp_json_for(&db, r#"{"mcpServers":{"broken":{"description":"x"}}}"#)
+            .expect_err("no transport");
+        assert!(error.to_string().contains("broken"), "{error}");
+        assert!(db.mcp_servers().expect("servers").is_empty());
     }
 }

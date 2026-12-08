@@ -1011,7 +1011,7 @@ impl Db {
             "SELECT id, name, short_name, description, transport, endpoint, tools, command, args,
                     headers, env, enabled, requires_key, status, status_detail,
                     latency_ms, last_checked_at, badge, category
-             FROM mcp_configs ORDER BY rowid ASC",
+             FROM mcp_configs WHERE category = 'managed' ORDER BY rowid ASC",
         )?;
         let rows = stmt.query_map([], row_to_mcp)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1565,6 +1565,51 @@ impl Db {
         self.mcp_server(&id)
     }
 
+    /// Persists a batch of explicitly imported servers. Import is append-only:
+    /// every row keeps the caller's `mcp-<uuid>` id and is forced into the
+    /// `managed` category. No project or session assignment happens here.
+    pub fn upsert_mcp_servers(&self, servers: &[McpServer]) -> Result<Vec<McpServer>, AppError> {
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            for server in servers {
+                tx.execute(
+                    "INSERT OR REPLACE INTO mcp_configs
+                     (id, name, short_name, description, transport, endpoint, tools, command, args,
+                      headers, env, enabled, requires_key, status, status_detail, latency_ms,
+                      last_checked_at, badge, category)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                             ?15, ?16, ?17, ?18, 'managed')",
+                    params![
+                        server.id,
+                        server.name,
+                        server.short_name,
+                        server.description,
+                        server.transport,
+                        server.endpoint,
+                        serde_json::to_string(&server.tools)?,
+                        server.command,
+                        serde_json::to_string(&server.args)?,
+                        serde_json::to_string(&normalize_json(&server.headers))?,
+                        serde_json::to_string(&normalize_json(&server.env))?,
+                        server.enabled as i32,
+                        server.requires_key as i32,
+                        server.status,
+                        server.status_detail,
+                        server.latency_ms,
+                        server.last_checked_at,
+                        server.badge
+                    ],
+                )?;
+            }
+            tx.commit()?;
+        }
+        servers
+            .iter()
+            .map(|server| self.mcp_server(&server.id))
+            .collect()
+    }
+
     pub fn delete_mcp_server(&self, id: &str) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM mcp_configs WHERE id = ?1", params![id])?;
@@ -2028,6 +2073,17 @@ mod tests {
         .expect("insert mcp");
     }
 
+    fn mcp_row_category(db: &Db, id: &str) -> Option<String> {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT category FROM mcp_configs WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("mcp row")
+    }
+
     fn insert_project_row(db: &Db, id: &str, mcp_ids: &[&str], skill_ids: &[&str]) {
         let conn = db.conn.lock().unwrap();
         conn.execute(
@@ -2137,6 +2193,11 @@ mod tests {
 
         db.run_hermetic_isolation_v1().expect("migrate");
 
+        assert_eq!(mcp_row_category(&db, "legacy-1"), None);
+        assert_eq!(
+            mcp_row_category(&db, "mcp-keep").as_deref(),
+            Some("managed")
+        );
         assert!(db.mcp_server("legacy-1").is_err());
         assert_eq!(
             db.mcp_server("mcp-keep").unwrap().category.as_deref(),
@@ -2191,6 +2252,7 @@ mod tests {
         }
 
         let db = Db::open(&path).expect("reopen");
+        assert_eq!(mcp_row_category(&db, "legacy-disk"), None);
         assert!(db.mcp_server("legacy-disk").is_err());
         assert_eq!(
             db.get_setting(HERMETIC_MIGRATION_KEY).unwrap().as_deref(),
@@ -2280,6 +2342,93 @@ mod tests {
         assert!(db.mcp_servers().expect("servers").is_empty());
         assert!(db.projects().expect("projects").is_empty());
         assert!(db.templates().expect("templates").is_empty());
+        assert!(db.list_sessions(None, None).expect("sessions").is_empty());
+    }
+
+    #[test]
+    fn managed_mcp_reads_hide_external_rows_and_upsert_claims_them() {
+        let db = Db::open_in_memory().expect("db");
+        insert_mcp_row(&db, "legacy-claim", "external");
+
+        assert!(db.mcp_servers().expect("servers").is_empty());
+        assert!(db.mcp_server("legacy-claim").is_err());
+
+        let claimed = db
+            .upsert_mcp_server(&McpServerInput {
+                id: Some("legacy-claim".into()),
+                name: "Claimed".into(),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+            })
+            .expect("claim");
+        assert_eq!(claimed.category.as_deref(), Some("managed"));
+        assert_eq!(db.mcp_servers().expect("servers").len(), 1);
+        assert_eq!(
+            db.mcp_server("legacy-claim")
+                .expect("claimed")
+                .category
+                .as_deref(),
+            Some("managed")
+        );
+    }
+
+    #[test]
+    fn upsert_mcp_servers_persists_imported_fields() {
+        let db = Db::open_in_memory().expect("db");
+        let server = McpServer {
+            id: "mcp-imported".into(),
+            name: "Imported".into(),
+            short_name: "imported".into(),
+            description: "Imported server".into(),
+            transport: "http".into(),
+            endpoint: "https://example.test/mcp".into(),
+            tools: vec!["lookup".into()],
+            command: None,
+            args: Vec::new(),
+            headers: serde_json::json!({"Authorization": "Bearer token"}),
+            env: serde_json::json!({}),
+            enabled: true,
+            requires_key: true,
+            status: "unknown".into(),
+            status_detail: None,
+            latency_ms: None,
+            last_checked_at: None,
+            badge: Some("imported".into()),
+            category: Some("managed".into()),
+        };
+
+        let saved = db
+            .upsert_mcp_servers(std::slice::from_ref(&server))
+            .expect("saved");
+        assert_eq!(saved.len(), 1);
+        let stored = db.mcp_server("mcp-imported").expect("stored");
+        assert_eq!(stored.name, "Imported");
+        assert_eq!(stored.short_name, "imported");
+        assert_eq!(stored.description, "Imported server");
+        assert_eq!(stored.transport, "http");
+        assert_eq!(stored.endpoint, "https://example.test/mcp");
+        assert_eq!(stored.tools, vec!["lookup".to_string()]);
+        assert_eq!(stored.headers["Authorization"], "Bearer token");
+        assert!(stored.requires_key);
+        assert!(stored.enabled);
+        assert_eq!(stored.category.as_deref(), Some("managed"));
+
+        // The same id replaces rather than duplicates, and stays managed even
+        // when the caller passes a foreign category.
+        let mut replacement = server.clone();
+        replacement.name = "Replaced".into();
+        replacement.category = Some("external".into());
+        db.upsert_mcp_servers(&[replacement]).expect("replace");
+        assert_eq!(db.mcp_servers().expect("servers").len(), 1);
+        let stored = db.mcp_server("mcp-imported").expect("replaced");
+        assert_eq!(stored.name, "Replaced");
+        assert_eq!(stored.category.as_deref(), Some("managed"));
+        assert!(db.projects().expect("projects").is_empty());
         assert!(db.list_sessions(None, None).expect("sessions").is_empty());
     }
 
