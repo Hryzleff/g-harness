@@ -407,10 +407,29 @@ fn apply_spawn_env_std(command: &mut std::process::Command) {
     command.envs(vars).env("PATH", path);
 }
 
+/// The agent dir every pi child owns: inside the runtime tree, never a user path.
+pub(crate) fn probe_agent_dir(config_dir: &Path) -> PathBuf {
+    config_dir
+        .join("runtime")
+        .join("pi")
+        .join("probe")
+        .join("agent")
+}
+
+/// Pins the owned agent directory on a blocking pi child. Call it after
+/// [`apply_spawn_env_std`] so an inherited user value cannot win.
+pub fn apply_hermetic_env(command: &mut std::process::Command, agent_dir: &Path) {
+    command.env("PI_CODING_AGENT_DIR", agent_dir);
+}
+
 /// Why pi cannot be used, phrased so the three cases are told apart: a wrong
 /// `PI_BIN`, no binary on either PATH, or a binary that exists but does not
 /// start (its stderr is the actionable part).
-pub fn missing_pi_detail(pi_bin: Option<&str>, resolved: Option<&Path>) -> String {
+pub fn missing_pi_detail(
+    pi_bin: Option<&str>,
+    resolved: Option<&Path>,
+    agent_dir: &Path,
+) -> String {
     if let Some(raw) = pi_bin.map(str::trim).filter(|raw| !raw.is_empty()) {
         if !Path::new(raw).is_file() {
             return format!("PI_BIN указывает на несуществующий файл: {raw}");
@@ -419,14 +438,17 @@ pub fn missing_pi_detail(pi_bin: Option<&str>, resolved: Option<&Path>) -> Strin
     match resolved {
         // The caller only gets here after the probe failed; running it once more
         // is what turns an opaque "not starting" into pi's own message.
-        Some(path) => format!("pi найден, но не запускается: {}", pi_failure(path)),
+        Some(path) => format!(
+            "pi найден, но не запускается: {}",
+            pi_failure(path, agent_dir)
+        ),
         None => "pi не найден ни в PATH login-shell, ни в системном PATH".to_string(),
     }
 }
 
 /// The "not starting" reason: pi's stderr tail, or the spawn error itself.
-fn pi_failure(binary: &Path) -> String {
-    match pi_probe(binary) {
+fn pi_failure(binary: &Path, agent_dir: &Path) -> String {
+    match pi_probe(binary, agent_dir) {
         Ok(_) => "the version probe failed".to_string(),
         Err(stderr) => stderr,
     }
@@ -468,14 +490,20 @@ fn pi_command(binary: &Path) -> Command {
     command
 }
 
-fn pi_version(binary: &Path) -> Option<String> {
-    pi_probe(binary).ok()
+fn pi_version(binary: &Path, agent_dir: &Path) -> Option<String> {
+    pi_probe(binary, agent_dir).ok()
 }
 
 /// Runs `pi --version` with the same environment its RPC children get, so the
 /// probe fails for the same reasons a turn would. `Ok` carries the version;
 /// `Err` carries the stderr tail (or the spawn error) that explains the failure.
-fn pi_probe(binary: &Path) -> Result<String, String> {
+fn pi_probe(binary: &Path, agent_dir: &Path) -> Result<String, String> {
+    if let Err(error) = std::fs::create_dir_all(agent_dir) {
+        return Err(format!(
+            "Could not create agent dir {}: {error}",
+            agent_dir.display()
+        ));
+    }
     let mut command = std::process::Command::new(binary);
     #[cfg(windows)]
     {
@@ -488,6 +516,7 @@ fn pi_probe(binary: &Path) -> Result<String, String> {
         command.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
     }
     apply_spawn_env_std(&mut command);
+    apply_hermetic_env(&mut command, agent_dir);
 
     let output = command
         .arg("--version")
@@ -553,7 +582,12 @@ fn validate_connection(connection: &ModelConnection, model_id: &str) -> Result<(
 
 /// Fail-fast readiness check before any pi process is spawned.
 /// Any configuration problem becomes a readable error instead of a degraded mode.
-pub fn validate_ready(db: &Db, connection_id: &str, model_id: &str) -> Result<(), AppError> {
+pub fn validate_ready(
+    db: &Db,
+    connection_id: &str,
+    model_id: &str,
+    agent_dir: &Path,
+) -> Result<(), AppError> {
     let connection = db
         .model_connection_with_key(connection_id)
         .map_err(|_| AppError::Other("Model connection not found".into()))?;
@@ -561,23 +595,24 @@ pub fn validate_ready(db: &Db, connection_id: &str, model_id: &str) -> Result<()
         return Err(AppError::Other(missing_pi_detail(
             pi_bin().as_deref(),
             None,
+            agent_dir,
         )));
     }
     validate_connection(&connection, model_id)
 }
 
 /// `rpc` only when the connection can really run; otherwise `blocked` with the reason.
-pub fn detect_status_for(db: &Db, connection_id: &str) -> PiStatus {
+pub fn detect_status_for(db: &Db, connection_id: &str, agent_dir: &Path) -> PiStatus {
     let Some(path) = binary_path() else {
         return PiStatus {
             installed: false,
             binary_path: None,
             version: None,
             mode: "blocked".into(),
-            detail: missing_pi_detail(pi_bin().as_deref(), None),
+            detail: missing_pi_detail(pi_bin().as_deref(), None, agent_dir),
         };
     };
-    let Some(version) = pi_version(&path) else {
+    let Some(version) = pi_version(&path, agent_dir) else {
         // Binary found but unusable: a blocked mode with the probe's own stderr
         // beats an optimistic "installed" that fails on the first turn.
         return PiStatus {
@@ -585,7 +620,7 @@ pub fn detect_status_for(db: &Db, connection_id: &str) -> PiStatus {
             binary_path: Some(path.display().to_string()),
             version: None,
             mode: "blocked".into(),
-            detail: missing_pi_detail(None, Some(&path)),
+            detail: missing_pi_detail(None, Some(&path), agent_dir),
         };
     };
     let model_id = db
@@ -598,7 +633,7 @@ pub fn detect_status_for(db: &Db, connection_id: &str) -> PiStatus {
                 .or_else(|| connection.models.first().cloned())
         })
         .unwrap_or_default();
-    match validate_ready(db, connection_id, &model_id) {
+    match validate_ready(db, connection_id, &model_id, agent_dir) {
         Ok(()) => PiStatus {
             installed: true,
             binary_path: Some(path.display().to_string()),
@@ -853,7 +888,12 @@ fn prepare_turn_for(
     plan: &TurnPlan,
     agent_key: &str,
 ) -> Result<PreparedTurn, AppError> {
-    validate_ready(db, &plan.connection_id, &plan.model_id)?;
+    validate_ready(
+        db,
+        &plan.connection_id,
+        &plan.model_id,
+        &probe_agent_dir(db.config_dir()),
+    )?;
     let model = db
         .model_connection_with_key(&plan.connection_id)
         .map_err(|_| AppError::Other("Model connection not found".into()))?;
@@ -890,7 +930,6 @@ fn prepare_turn_for(
     let db_path = state.config_dir.join("g-harness.db");
     let reserve_tokens = compaction_reserve_tokens(
         &prepared.agent_dir,
-        &prepared.work_dir,
         &prepared.provider,
         &prepared.pi_model_id,
     );
@@ -1162,41 +1201,26 @@ fn usage_from_stats(value: &Value) -> Option<UsageDelta> {
     })
 }
 
-/// pi resolves compaction settings from the project then the agent directory.
-fn compaction_reserve_tokens(
-    agent_dir: &Path,
-    work_dir: &Path,
-    provider: &str,
-    model_id: &str,
-) -> u64 {
+/// pi resolves compaction settings from the owned agent directory only.
+fn compaction_reserve_tokens(agent_dir: &Path, provider: &str, model_id: &str) -> u64 {
     const DEFAULT_RESERVE: u64 = 16384;
     let model_key = format!("{provider}/{model_id}");
-    let mut reserve = DEFAULT_RESERVE;
-    for path in [
-        work_dir.join(".pi").join("settings.json"),
-        agent_dir.join("settings.json"),
-    ] {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        let Ok(settings) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let Some(compaction) = settings.get("compaction") else {
-            continue;
-        };
-        let model_override = compaction
-            .get("modelOverrides")
-            .and_then(|overrides| overrides.get(&model_key))
-            .and_then(|entry| entry.get("reserveTokens"))
-            .and_then(Value::as_u64);
-        if let Some(value) = model_override {
-            reserve = value;
-        } else if let Some(value) = compaction.get("reserveTokens").and_then(Value::as_u64) {
-            reserve = value;
-        }
-    }
-    reserve
+    let Ok(text) = std::fs::read_to_string(agent_dir.join("settings.json")) else {
+        return DEFAULT_RESERVE;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        return DEFAULT_RESERVE;
+    };
+    let Some(compaction) = settings.get("compaction") else {
+        return DEFAULT_RESERVE;
+    };
+    compaction
+        .get("modelOverrides")
+        .and_then(|overrides| overrides.get(&model_key))
+        .and_then(|entry| entry.get("reserveTokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| compaction.get("reserveTokens").and_then(Value::as_u64))
+        .unwrap_or(DEFAULT_RESERVE)
 }
 
 fn normalize_base_url(api: &str, base_url: &str) -> String {
@@ -1501,13 +1525,21 @@ async fn spawn_pi(
     let bridge = state.bridge.clone();
     pi_pool::ensure_reaper(&pool, &bridge);
 
-    let binary = binary_path()
-        .ok_or_else(|| AppError::Other(missing_pi_detail(pi_bin().as_deref(), None)))?;
+    let binary = binary_path().ok_or_else(|| {
+        AppError::Other(missing_pi_detail(
+            pi_bin().as_deref(),
+            None,
+            &probe_agent_dir(state.db.config_dir()),
+        ))
+    })?;
     let mut command = pi_command(&binary);
     // Same environment as `/btw` and the version probe: login-shell PATH (so
     // `node`/`npx`/`uvx` resolve for pi and the stdio MCP servers it starts)
     // plus the proxy overlay with the loopback bypass.
     apply_spawn_env(&mut command);
+    // Hermetic: the child may only see its own agent dir, even if the app
+    // inherited a user PI_CODING_AGENT_DIR.
+    command.env("PI_CODING_AGENT_DIR", &plan.prepared.agent_dir);
     let permission_extension = plan.prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
 
     // The pooled contract owns the session flags (`--session-id`/`--session-dir`
@@ -1531,7 +1563,8 @@ async fn spawn_pi(
         }
     }
     // Only RPC + MCP: --no-builtin-tools and --no-extensions remove bash/edit/write
-    // and third-party extensions. --no-context-files keeps AGENTS.md/CLAUDE.md out.
+    // and third-party extensions. --no-context-files keeps every external context
+    // file out; the owned --system-prompt below is the only context source.
     command
         .arg("--no-builtin-tools")
         .arg("--thinking")
@@ -2862,7 +2895,12 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
 pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppError> {
     let db = ctx.app.state::<AppState>().db.clone();
     let db_path = ctx.app.state::<AppState>().config_dir.join("g-harness.db");
-    validate_ready(&db, &ctx.connection_id, &ctx.model_id)?;
+    validate_ready(
+        &db,
+        &ctx.connection_id,
+        &ctx.model_id,
+        &probe_agent_dir(db.config_dir()),
+    )?;
     let model = db
         .model_connection_with_key(&ctx.connection_id)
         .map_err(|_| AppError::Other("Model connection not found".into()))?;
@@ -2911,11 +2949,18 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         serde_json::to_string_pretty(&mcp)?,
     )?;
 
-    let binary = binary_path()
-        .ok_or_else(|| AppError::Other(missing_pi_detail(pi_bin().as_deref(), None)))?;
+    let binary = binary_path().ok_or_else(|| {
+        AppError::Other(missing_pi_detail(
+            pi_bin().as_deref(),
+            None,
+            &probe_agent_dir(db.config_dir()),
+        ))
+    })?;
     let mut command = pi_command(&binary);
-    // `/btw` is a real turn from pi's point of view: same PATH, same proxy.
+    // `/btw` is a real turn from pi's point of view: same PATH, same proxy,
+    // same owned agent dir.
     apply_spawn_env(&mut command);
+    command.env("PI_CODING_AGENT_DIR", &prepared.agent_dir);
     command
         .arg("--mode")
         .arg("rpc")
@@ -4406,10 +4451,41 @@ mod tests {
     }
 
     #[test]
+    fn every_pi_child_gets_the_agent_dir_in_its_environment() {
+        let dir = std::env::temp_dir().join(format!("gh-env-{}", uuid::Uuid::new_v4()));
+        let mut command = std::process::Command::new("pi");
+        apply_hermetic_env(&mut command, &dir);
+        let value = command
+            .get_envs()
+            .find(|(key, _)| *key == "PI_CODING_AGENT_DIR")
+            .and_then(|(_, value)| value);
+        assert_eq!(value, Some(dir.as_os_str()));
+    }
+
+    #[test]
+    fn probe_agent_dir_is_owned_by_the_runtime() {
+        assert_eq!(
+            probe_agent_dir(Path::new("/config")),
+            Path::new("/config/runtime/pi/probe/agent")
+        );
+    }
+
+    #[test]
+    fn the_probe_creates_its_agent_dir_before_starting_pi() {
+        let dir = std::env::temp_dir()
+            .join(format!("gh-probe-{}", uuid::Uuid::new_v4()))
+            .join("agent");
+        assert!(pi_probe(Path::new("C:/nope/pi.exe"), &dir).is_err());
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
     fn status_names_the_reason_when_pi_is_missing() {
-        let detail = crate::pi_bridge::missing_pi_detail(Some("C:/nope/pi.exe"), None);
+        let agent_dir = std::env::temp_dir().join(format!("gh-miss-{}", uuid::Uuid::new_v4()));
+        let detail = crate::pi_bridge::missing_pi_detail(Some("C:/nope/pi.exe"), None, &agent_dir);
         assert!(detail.contains("PI_BIN"));
-        let detail = crate::pi_bridge::missing_pi_detail(None, None);
+        let detail = crate::pi_bridge::missing_pi_detail(None, None, &agent_dir);
         assert!(detail.contains("PATH"));
     }
 
@@ -4417,8 +4493,14 @@ mod tests {
     fn status_says_when_a_found_binary_does_not_start() {
         // Nothing exists at this path, so the probe fails at spawn: the detail
         // must still be the "found but does not start" wording, not "not found".
-        let detail = crate::pi_bridge::missing_pi_detail(None, Some(Path::new("C:/nope/pi.exe")));
+        let agent_dir = std::env::temp_dir().join(format!("gh-miss-{}", uuid::Uuid::new_v4()));
+        let detail = crate::pi_bridge::missing_pi_detail(
+            None,
+            Some(Path::new("C:/nope/pi.exe")),
+            &agent_dir,
+        );
         assert!(detail.contains("не запускается"), "got: {detail}");
+        let _ = std::fs::remove_dir_all(agent_dir);
     }
 
     #[test]

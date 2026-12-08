@@ -114,8 +114,7 @@ fn dedupe_key(entry: &str) -> String {
     }
 }
 
-/// Same resolution order as `skills::global_skills_dir`: Windows sets
-/// `USERPROFILE`, POSIX shells set `HOME`.
+/// Windows sets `USERPROFILE`, POSIX shells set `HOME`.
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -131,7 +130,6 @@ fn fallback_candidates() -> Vec<PathBuf> {
         dirs.push(home.join(".bun").join("bin"));
         dirs.push(home.join(".volta").join("bin"));
         dirs.push(home.join(".local").join("bin"));
-        dirs.push(home.join(".pi").join("bin"));
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         // npm's global prefix on Windows.
@@ -162,7 +160,6 @@ fn fallback_candidates() -> Vec<PathBuf> {
         dirs.push(home.join(".npm-global/bin"));
         dirs.push(home.join(".bun/bin"));
         dirs.push(home.join(".volta/bin"));
-        dirs.push(home.join(".pi/bin"));
     }
     dirs.push(PathBuf::from("/opt/homebrew/bin"));
     dirs.push(PathBuf::from("/usr/local/bin"));
@@ -323,6 +320,18 @@ mod tests {
             merge_path(&inherited, Some(&probed)),
             format!("/opt/My Tools{sep}/home/пользователь/bin{sep}/usr/local/bin")
         );
+    }
+
+    #[test]
+    fn fallback_candidates_never_add_pi_directories() {
+        let pi_dirs: Vec<_> = fallback_candidates()
+            .into_iter()
+            .filter(|dir| {
+                dir.components()
+                    .any(|part| part.as_os_str() == std::ffi::OsStr::new(".pi"))
+            })
+            .collect();
+        assert!(pi_dirs.is_empty(), "unexpected pi dirs: {pi_dirs:?}");
     }
 
     #[test]

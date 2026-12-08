@@ -18,12 +18,6 @@ use crate::AppState;
 #[tauri::command]
 pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> {
     let projects = state.db.projects()?;
-    let folders: Vec<String> = projects
-        .iter()
-        .flat_map(|project| project.folders.iter().cloned())
-        .collect();
-    // Sync the MCP catalog from real on-disk configs before reading the list.
-    mcp_registry::sync_external(&state.db, &folders)?;
     let servers = state.db.mcp_servers()?;
     let sessions = state.db.list_sessions(None, None)?;
     let templates = state.db.templates()?;
@@ -87,7 +81,11 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         mcp_servers: servers,
         builtin_tools: builtin::list(&state.db)?,
         model_connections,
-        pi: pi_bridge::detect_status_for(&state.db, &active_connection_id),
+        pi: pi_bridge::detect_status_for(
+            &state.db,
+            &active_connection_id,
+            &pi_bridge::probe_agent_dir(state.db.config_dir()),
+        ),
         active_connection_id,
         active_model_id,
         btw_model_id,
@@ -638,7 +636,11 @@ pub async fn get_pi_status(state: State<'_, AppState>) -> Result<PiStatus, AppEr
     let db = state.db.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
         let connection_id = db.active_connection_id()?.unwrap_or_default();
-        Ok::<_, AppError>(pi_bridge::detect_status_for(&db, &connection_id))
+        Ok::<_, AppError>(pi_bridge::detect_status_for(
+            &db,
+            &connection_id,
+            &pi_bridge::probe_agent_dir(db.config_dir()),
+        ))
     })
     .await
     .map_err(|err| AppError::Other(format!("pi status task failed: {err}")))?;
@@ -848,7 +850,12 @@ pub async fn run_side_question(
         .clone()
         .or_else(|| btw_connection.models.first().cloned())
         .ok_or_else(|| AppError::Other("Side-question connection has no models".into()))?;
-    pi_bridge::validate_ready(&db, &btw_connection_id, &btw_model_id)?;
+    pi_bridge::validate_ready(
+        &db,
+        &btw_connection_id,
+        &btw_model_id,
+        &pi_bridge::probe_agent_dir(db.config_dir()),
+    )?;
     let builtin_policy = builtin::policy(&db)?;
     let (system_addendum, project_folders) = match &project {
         Some(project) => {
@@ -934,7 +941,12 @@ pub async fn send_prompt(
         ));
     }
     // Fail before saving messages or spawning pi when the runtime is not ready.
-    pi_bridge::validate_ready(&db, &session.connection_id, &session.model_id)?;
+    pi_bridge::validate_ready(
+        &db,
+        &session.connection_id,
+        &session.model_id,
+        &pi_bridge::probe_agent_dir(db.config_dir()),
+    )?;
     // A legacy chat whose pi session file is gone cannot be resumed; refuse
     // before anything is written.
     bootstrap_for_session(&state, &session.id)?;
@@ -1864,6 +1876,23 @@ mod tests {
         let project = root.join("project");
         std::fs::create_dir_all(&project).expect("project dir");
         (root, project)
+    }
+
+    #[test]
+    fn bootstrap_no_longer_imports_external_mcp_configs() {
+        // The bootstrap path must only read the owned catalog. Split literals
+        // keep this test from matching its own source text.
+        let source = include_str!("commands.rs");
+        let sync = ["sync", "_external"].concat();
+        assert!(
+            !source.contains(sync.as_str()),
+            "get_bootstrap still calls {sync}"
+        );
+        let replace = ["replace", "_external_mcp"].concat();
+        assert!(
+            !source.contains(replace.as_str()),
+            "the bootstrap source still names {replace}"
+        );
     }
 
     #[test]

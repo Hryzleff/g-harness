@@ -1378,50 +1378,6 @@ impl Db {
         Ok(crate::pi_pool::warm_spare_enabled(value.as_deref()))
     }
 
-    /// Syncs imported external MCP from on-disk configs. UI-managed rows are kept.
-    pub fn replace_external_mcp(&self, servers: &[McpServer]) -> Result<(), AppError> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        for server in servers {
-            tx.execute(
-                "INSERT INTO mcp_configs
-                 (id, name, short_name, description, transport, endpoint, tools, command, args,
-                  headers, env, enabled, requires_key, status, status_detail, badge, category)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12,
-                         'unknown', NULL, NULL, 'external')
-                 ON CONFLICT(id) DO UPDATE SET
-                   name = excluded.name,
-                   short_name = excluded.short_name,
-                   description = excluded.description,
-                   transport = excluded.transport,
-                   endpoint = excluded.endpoint,
-                   tools = excluded.tools,
-                   command = excluded.command,
-                   args = excluded.args,
-                   headers = excluded.headers,
-                   env = excluded.env,
-                   requires_key = excluded.requires_key,
-                   category = 'external'",
-                params![
-                    server.id,
-                    server.name,
-                    server.short_name,
-                    server.description,
-                    server.transport,
-                    server.endpoint,
-                    serde_json::to_string(&server.tools)?,
-                    server.command,
-                    serde_json::to_string(&server.args)?,
-                    serde_json::to_string(&server.headers)?,
-                    serde_json::to_string(&server.env)?,
-                    server.requires_key as i32
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     pub fn upsert_mcp_server(&self, input: &McpServerInput) -> Result<McpServer, AppError> {
         let transport = input.transport.trim().to_lowercase();
         if transport != "stdio" && transport != "http" {
@@ -1487,7 +1443,7 @@ impl Db {
                  (id, name, short_name, description, transport, endpoint, tools, command, args,
                   headers, env, enabled, requires_key, status, status_detail, badge, category)
                  VALUES (?1, ?2, ?2, ?2, ?3, ?4, '[]', ?5, ?6, ?7, ?8, ?9, ?10,
-                         'unknown', NULL, NULL, 'external')
+                         'unknown', NULL, NULL, 'managed')
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    short_name = excluded.short_name,
@@ -1500,6 +1456,7 @@ impl Db {
                    env = excluded.env,
                    enabled = excluded.enabled,
                    requires_key = excluded.requires_key,
+                   category = 'managed',
                    status = 'unknown',
                    status_detail = NULL,
                    latency_ms = NULL,
@@ -1907,7 +1864,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn external_mcp_catalog_starts_empty_and_accepts_ui_servers() {
+    fn managed_mcp_catalog_starts_empty_and_accepts_ui_servers() {
         let db = Db::open_in_memory().expect("db");
         assert!(db.mcp_servers().expect("servers").is_empty());
         let server = db
@@ -1924,6 +1881,7 @@ mod tests {
             })
             .expect("server");
         assert_eq!(server.name, "Local tool");
+        assert_eq!(server.category.as_deref(), Some("managed"));
         assert_eq!(server.command.as_deref(), Some("node"));
         assert_eq!(server.args, vec!["server.js".to_string()]);
         assert_eq!(db.mcp_servers().expect("servers").len(), 1);

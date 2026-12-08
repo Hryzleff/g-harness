@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -10,76 +9,30 @@ use crate::db::Db;
 use crate::error::AppError;
 use crate::models::McpServer;
 
-pub fn global_mcp_config() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR") {
-        return Some(PathBuf::from(dir).join("mcp.json"));
-    }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(
-        PathBuf::from(home)
-            .join(".pi")
-            .join("agent")
-            .join("mcp.json"),
-    )
-}
-
-fn project_mcp_configs(folders: &[String]) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    for folder in folders {
-        let root = Path::new(folder);
-        paths.push(root.join(".pi").join("mcp.json"));
-        paths.push(root.join("mcp.json"));
-    }
-    paths
-}
-
-/// Builds the MCP catalog only from real on-disk configs.
-/// Built-in adapters (project-files, harness-memory) live in SQLite and are not duplicated.
-pub fn sync_external(db: &Db, folders: &[String]) -> Result<(), AppError> {
-    let mut sources = Vec::new();
-    if let Some(path) = global_mcp_config() {
-        sources.push(path);
-    }
-    sources.extend(project_mcp_configs(folders));
-
-    let mut merged: BTreeMap<String, McpServer> = BTreeMap::new();
-    for path in sources {
-        for server in read_mcp_config(&path) {
-            merged.insert(server.id.clone(), server);
-        }
-    }
-    db.replace_external_mcp(&merged.into_values().collect::<Vec<_>>())
-}
-
-fn read_mcp_config(path: &Path) -> Vec<McpServer> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
+/// Parses a caller-supplied MCP JSON document. Import is explicit: nothing is
+/// read from disk, and every parsed server is owned by G Harness.
+// Task 5's `import_mcp_json` command is the production caller.
+#[allow(dead_code)]
+pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
+    let value = serde_json::from_str::<Value>(text)
+        .map_err(|error| AppError::Other(format!("Invalid MCP JSON: {error}")))?;
     let map = value
         .get("mcpServers")
         .or_else(|| value.get("servers"))
-        .and_then(Value::as_object);
-    let Some(map) = map else {
-        return Vec::new();
-    };
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            AppError::Other("MCP JSON must contain an \"mcpServers\" or \"servers\" object".into())
+        })?;
 
     let mut result = Vec::new();
-    for (id, entry) in map {
-        if id == "project-files" || id == "harness-memory" {
-            continue;
-        }
-        let Some(object) = entry.as_object() else {
-            continue;
-        };
+    for (key, entry) in map {
+        let object = entry.as_object();
         let url = object
-            .get("url")
+            .and_then(|object| object.get("url"))
             .and_then(Value::as_str)
             .unwrap_or_default();
         let command = object
-            .get("command")
+            .and_then(|object| object.get("command"))
             .and_then(Value::as_str)
             .unwrap_or_default();
         let transport = if !url.is_empty() {
@@ -87,10 +40,12 @@ fn read_mcp_config(path: &Path) -> Vec<McpServer> {
         } else if !command.is_empty() {
             "stdio"
         } else {
-            continue;
+            return Err(AppError::Other(format!(
+                "MCP server {key} has neither url nor command"
+            )));
         };
         let args: Vec<String> = object
-            .get("args")
+            .and_then(|object| object.get("args"))
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -109,7 +64,7 @@ fn read_mcp_config(path: &Path) -> Vec<McpServer> {
                 .join(" ")
         };
         let tools = object
-            .get("tools")
+            .and_then(|object| object.get("tools"))
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -120,12 +75,22 @@ fn read_mcp_config(path: &Path) -> Vec<McpServer> {
             })
             .unwrap_or_default();
         let description = object
-            .get("description")
+            .and_then(|object| object.get("description"))
             .and_then(Value::as_str)
-            .or_else(|| object.get("name").and_then(Value::as_str))
-            .unwrap_or(id);
-        let headers = object.get("headers").cloned().unwrap_or_else(|| json!({}));
-        let env = object.get("env").cloned().unwrap_or_else(|| json!({}));
+            .or_else(|| {
+                object
+                    .and_then(|object| object.get("name"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or(key);
+        let headers = object
+            .and_then(|object| object.get("headers"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let env = object
+            .and_then(|object| object.get("env"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         let requires_key = headers
             .as_object()
             .is_some_and(|headers| !headers.is_empty())
@@ -135,9 +100,9 @@ fn read_mcp_config(path: &Path) -> Vec<McpServer> {
                     .any(|value| value.contains("${"))
             });
         result.push(McpServer {
-            id: id.clone(),
+            id: format!("mcp-{}", uuid::Uuid::new_v4()),
             name: description.to_string(),
-            short_name: id.clone(),
+            short_name: key.clone(),
             description: description.to_string(),
             transport: transport.to_string(),
             endpoint,
@@ -153,10 +118,10 @@ fn read_mcp_config(path: &Path) -> Vec<McpServer> {
             latency_ms: None,
             last_checked_at: None,
             badge: None,
-            category: Some("external".into()),
+            category: Some("managed".into()),
         });
     }
-    result
+    Ok(result)
 }
 
 pub struct HealthReport {
@@ -375,17 +340,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_real_mcp_json_with_env_and_headers() {
-        let dir = std::env::temp_dir().join(format!("nv-mcp-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("mcp.json");
-        std::fs::write(
-            &path,
+    fn parse_mcp_json_returns_managed_stdio_servers() {
+        let servers = parse_mcp_json(r#"{"mcpServers":{"x":{"command":"node","args":["s.js"]}}}"#)
+            .expect("parsed");
+        assert_eq!(servers.len(), 1);
+        let server = &servers[0];
+        assert!(server.id.starts_with("mcp-"), "{}", server.id);
+        assert_eq!(server.short_name, "x");
+        assert_eq!(server.transport, "stdio");
+        assert_eq!(server.command.as_deref(), Some("node"));
+        assert_eq!(server.args, vec!["s.js".to_string()]);
+        assert!(server.enabled);
+        assert_eq!(server.category.as_deref(), Some("managed"));
+    }
+
+    #[test]
+    fn parse_mcp_json_preserves_env_headers_and_tools() {
+        let servers = parse_mcp_json(
             r#"{
-              "mcpServers": {
+              "servers": {
                 "local-tool": {
                   "command": "node",
                   "args": ["server.js"],
+                  "tools": ["lookup_page"],
                   "env": { "TOKEN": "${LOCAL_TOOL_TOKEN}" },
                   "description": "Local tool"
                 },
@@ -396,17 +373,48 @@ mod tests {
               }
             }"#,
         )
-        .unwrap();
-        let servers = read_mcp_config(&path);
+        .expect("parsed");
         assert_eq!(servers.len(), 2);
-        let local = servers.iter().find(|s| s.id == "local-tool").unwrap();
+        let local = servers
+            .iter()
+            .find(|s| s.short_name == "local-tool")
+            .unwrap();
+        assert!(local.id.starts_with("mcp-"));
         assert_eq!(local.transport, "stdio");
+        assert_eq!(local.tools, vec!["lookup_page".to_string()]);
         assert_eq!(local.env["TOKEN"], "${LOCAL_TOOL_TOKEN}");
+        assert_eq!(local.description, "Local tool");
         assert!(local.requires_key);
-        let remote = servers.iter().find(|s| s.id == "remote-tool").unwrap();
+        let remote = servers
+            .iter()
+            .find(|s| s.short_name == "remote-tool")
+            .unwrap();
         assert_eq!(remote.transport, "http");
+        assert_eq!(remote.endpoint, "https://example.test/mcp");
         assert_eq!(remote.headers["Authorization"], "Bearer ${REMOTE_TOKEN}");
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_mcp_json_rejects_a_document_without_a_server_map() {
+        let error = parse_mcp_json(r#"{"other":{}}"#).expect_err("must reject");
+        assert!(error.to_string().contains("mcpServers"), "{error}");
+    }
+
+    #[test]
+    fn parse_mcp_json_rejects_a_server_without_transport() {
+        let error = parse_mcp_json(r#"{"mcpServers":{"broken":{"description":"none"}}}"#)
+            .expect_err("must reject");
+        assert!(
+            error
+                .to_string()
+                .contains("MCP server broken has neither url nor command"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn parse_mcp_json_rejects_invalid_json() {
+        assert!(parse_mcp_json("{").is_err());
     }
 
     #[test]
