@@ -214,7 +214,7 @@ type AppStore = {
   refreshSlashCommands: () => Promise<void>;
   /** Authoritative global enablement from `list_skills(None)`. */
   refreshGlobalSkills: () => Promise<void>;
-  /** Compatibility alias; the Settings skills view calls this on open. */
+  /** Reloads global skills plus the active project's scoped skills. */
   refreshSkills: () => Promise<void>;
   setGlobalRules: (markdown: string) => Promise<void>;
   /** `projectId = null` lists global prompts only. */
@@ -644,6 +644,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       await api.toggleProjectSkill(projectId, skillId, enabled);
       await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
     } catch (error) {
       set({
         projects: get().projects.map((item) =>
@@ -663,6 +664,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       // the skill it just created to be active.
       await api.toggleProjectSkill(projectId, skill.id, true);
       await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
     } catch (error) {
       toast.error("Не удалось создать скилл", {
         description: error instanceof Error ? error.message : String(error),
@@ -676,6 +678,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       // write succeeds; the returned list is the source of truth.
       await api.toggleGlobalSkill(skillId, enabled);
       await get().refreshGlobalSkills();
+      await get().refreshSlashCommands();
     } catch (error) {
       toast.error("Не удалось переключить глобальный скилл", {
         description: error instanceof Error ? error.message : String(error),
@@ -726,11 +729,15 @@ export const useApp = create<AppStore>()((set, get) => ({
       // flags. Global rows must keep their global `enabled` value, so only the
       // project/repo rows from this response are merged in.
       const global = get().skills.filter((skill) => skill.scope === "global");
+      // Only this project's project/repo rows are replaced. Another project's
+      // repo rows stay cached until that project itself is refreshed.
       const otherScopes = get().skills.filter(
         (skill) =>
           skill.scope !== "global" &&
-          skill.scope !== "repo" &&
-          !(skill.scope === "project" && skill.projectId === projectId),
+          !(
+            (skill.scope === "project" || skill.scope === "repo") &&
+            skill.projectId === projectId
+          ),
       );
       set({
         projectContexts: { ...get().projectContexts, [projectId]: breakdown },
@@ -812,12 +819,19 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   refreshSkills: async () => {
     await get().refreshGlobalSkills();
+    const projectId = get().activeProjectId;
+    if (projectId) await get().refreshProjectContext(projectId);
   },
 
   setGlobalRules: async (markdown) => {
     try {
       await api.setGlobalRules(markdown);
       set({ globalRules: markdown });
+      // Cached project breakdown and draft preview were built with the old
+      // global rules: reload both, like the project rules save path.
+      const projectId = get().activeProjectId;
+      if (projectId) await get().refreshProjectContext(projectId);
+      await get().refreshContextPreview();
       toast.success("Глобальные правила сохранены");
     } catch (error) {
       toast.error("Не удалось сохранить глобальные правила", {

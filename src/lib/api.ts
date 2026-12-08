@@ -212,10 +212,6 @@ export async function listSkills(projectId?: string | null): Promise<Skill[]> {
   return call<Skill[]>("list_skills", { projectId: projectId ?? null });
 }
 
-export async function listAllSkills(): Promise<Skill[]> {
-  return call<Skill[]>("list_all_skills");
-}
-
 export async function createSkill(input: CreateSkillInput): Promise<Skill> {
   return call<Skill>("create_skill", { input });
 }
