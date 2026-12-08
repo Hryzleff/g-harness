@@ -21,10 +21,11 @@ back to mock data.
   and Google Gemini.
 - **Native thinking levels** — `off`, `minimal`, `low`, `medium`, `high`, and `xhigh`, passed
   to `pi` as `--thinking <level>`.
-- **Skills** — managed in G Harness storage with stable IDs. Global and project skills support
-  create, edit, delete, duplicate, `SKILL.md` import, and fork-to-project; repo skills under
-  `.g-harness` are discovered read-only. Active skills reach the system prompt with the absolute
-  path of their `SKILL.md`, so the agent reads the full text on demand.
+- **Skills** — managed in G Harness storage with stable IDs. Global skills support create, edit,
+  delete, duplicate, `SKILL.md` import, and fork-to-project; project skills can be edited,
+  deleted, imported, and enabled, but not forked. Repo skills under `.g-harness` are discovered
+  read-only. Active skills reach the system prompt with the absolute path of their `SKILL.md`, so
+  the agent reads the full text on demand.
 - **MCP servers** — an owned SQLite catalog with manual JSON import, real stdio and HTTP
   servers, health checks, enable/disable, and per-session selection. No on-disk discovery.
 - **Interface scale** — 85–135% in 5% steps, persisted in SQLite and bound to
@@ -58,8 +59,9 @@ project, plus a `SKILL.md` the user explicitly selects for import:
 
 It never reads `~/.pi`, project `.pi/` directories, `AGENTS.md` / `CLAUDE.md`, or another
 harness's configuration. There is no import-on-start and no fallback path: the owned store is the
-only source. Every `pi` child is pinned to a private runtime agent directory through
-`PI_CODING_AGENT_DIR` and `--agent-dir`.
+only source. Pooled, warm-spare, and `/btw` children are pinned to a private runtime agent
+directory through both `PI_CODING_AGENT_DIR` and `--agent-dir`; the `--version` probe gets
+`PI_CODING_AGENT_DIR` but no `--agent-dir`. `pi` session files live under `--session-dir`.
 
 Skills have stable IDs: `global:<slug>`, `project:<project_id>:<slug>`, and
 `repo:<canonical_path>`. Settings > Skills manages global skills (create, edit, delete, duplicate,
