@@ -22,8 +22,9 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
-import { isValidSlug, SkillEditor } from "@/components/panels/skill-editor";
+import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
+import { duplicateSlug as nextDuplicateSlug, isValidSlug } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { AuditEvent, MaskingPolicy, PromptRecord, Skill } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -666,7 +667,12 @@ function SkillsSection({
   const startDuplicate = (skill: Skill) => {
     setError(null);
     setDuplicateOf(skill.id);
-    setDuplicateSlug(`${skill.slug}-copy`.slice(0, 64));
+    setDuplicateSlug(
+      nextDuplicateSlug(
+        skill.slug,
+        globalSkills.map((item) => item.slug),
+      ),
+    );
   };
 
   const duplicate = async (skill: Skill) => {
@@ -879,8 +885,9 @@ const EMPTY_PROMPT_FORM: PromptFormState = {
 
 function PromptsSection() {
   const prompts = useApp((state) => state.prompts);
-  const refreshPrompts = useApp((state) => state.refreshPrompts);
-  const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
+  const createPrompt = useApp((state) => state.createPrompt);
+  const updatePrompt = useApp((state) => state.updatePrompt);
+  const deletePrompt = useApp((state) => state.deletePrompt);
   const [form, setForm] = useState<PromptFormState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -908,7 +915,7 @@ function PromptsSection() {
     try {
       const argumentHint = form.argumentHint.trim();
       if (form.id) {
-        await api.updatePrompt({
+        await updatePrompt({
           promptId: form.id,
           description: form.description.trim(),
           argumentHint: argumentHint || null,
@@ -922,7 +929,7 @@ function PromptsSection() {
           );
           return;
         }
-        await api.createPrompt({
+        await createPrompt({
           scope: "global",
           slug,
           description: form.description.trim(),
@@ -930,8 +937,6 @@ function PromptsSection() {
           body: form.body,
         });
       }
-      await refreshPrompts();
-      void refreshSlashCommands();
       setForm(null);
     } catch (submitError) {
       setError(messageOf(submitError));
@@ -943,10 +948,8 @@ function PromptsSection() {
   const remove = async (prompt: PromptRecord) => {
     setError(null);
     try {
-      await api.deletePrompt(prompt.id);
+      await deletePrompt(prompt.id);
       if (form?.id === prompt.id) setForm(null);
-      await refreshPrompts();
-      void refreshSlashCommands();
     } catch (deleteError) {
       setError(messageOf(deleteError));
     }

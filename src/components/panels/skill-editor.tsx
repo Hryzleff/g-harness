@@ -4,24 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
+import { isValidSlug, slugify } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { Skill } from "@/lib/types";
-
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
-/** Lowercase ASCII/digit kebab slug accepted by the owned skill stores. */
-export function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-}
-
-export function isValidSlug(value: string): boolean {
-  return SLUG_PATTERN.test(value);
-}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -118,8 +103,17 @@ export function SkillEditor({
         );
         if (scope === "global" && defaultEnabled) {
           // Created skills start disabled; the checkbox is the only path that
-          // opts the new global skill into no-project chats.
-          await toggleGlobalSkill(created.id, true);
+          // opts the new global skill into no-project chats. A failed toggle
+          // must keep the editor open and surface the created row instead of
+          // closing silently.
+          const toggled = await toggleGlobalSkill(created.id, true);
+          if (!toggled) {
+            await onSaved(created);
+            setError(
+              "Скилл создан, но включить его по умолчанию не удалось. Включите его в списке.",
+            );
+            return;
+          }
         }
         await onSaved(created);
       }

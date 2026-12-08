@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   listSessions: vi.fn(),
   listSkills: vi.fn(),
   listPrompts: vi.fn(),
+  createPrompt: vi.fn(),
+  updatePrompt: vi.fn(),
+  deletePrompt: vi.fn(),
   importMcpJson: vi.fn(),
   getProjectCustomizations: vi.fn(),
   toggleGlobalSkill: vi.fn(),
@@ -910,12 +913,25 @@ describe("hermetic skill, rules, and prompt state", () => {
     mocks.toggleGlobalSkill.mockResolvedValue(undefined);
     mocks.listSkills.mockResolvedValue([{ ...review, enabled: true }, notes]);
 
-    await useApp.getState().toggleGlobalSkill("global:review", true);
+    const toggled = await useApp.getState().toggleGlobalSkill("global:review", true);
 
+    expect(toggled).toBe(true);
     expect(mocks.toggleGlobalSkill).toHaveBeenCalledWith("global:review", true);
     expect(mocks.listSkills).toHaveBeenCalledWith(undefined);
     expect(mocks.listSlashCommands).toHaveBeenCalledWith(null);
     expect(useApp.getState().skills).toEqual([{ ...review, enabled: true }, notes]);
+  });
+
+  it("returns false when a global toggle fails and leaves the list intact", async () => {
+    const review = skillRow();
+    useApp.setState({ skills: [review] });
+    mocks.toggleGlobalSkill.mockRejectedValue(new Error("denied"));
+
+    const toggled = await useApp.getState().toggleGlobalSkill("global:review", true);
+
+    expect(toggled).toBe(false);
+    expect(mocks.listSkills).not.toHaveBeenCalled();
+    expect(useApp.getState().skills).toEqual([review]);
   });
 
   it("refreshes both the global and active-project skill lists", async () => {
@@ -1131,6 +1147,60 @@ describe("hermetic skill, rules, and prompt state", () => {
     await useApp.getState().refreshPrompts("p1");
     expect(mocks.listPrompts).toHaveBeenLastCalledWith("p1");
     expect(useApp.getState().prompts).toEqual([globalPrompt, projectPrompt]);
+  });
+
+  it("refreshes prompts after a create and rethrows create failures", async () => {
+    const created = promptRow({ id: "prompt:global:new", name: "new" });
+    mocks.createPrompt.mockResolvedValue(created);
+    mocks.listPrompts.mockResolvedValue([created]);
+
+    await useApp.getState().createPrompt({
+      scope: "global",
+      slug: "new",
+      description: "",
+      argumentHint: null,
+      body: "New",
+    });
+
+    expect(mocks.createPrompt).toHaveBeenCalledWith({
+      scope: "global",
+      slug: "new",
+      description: "",
+      argumentHint: null,
+      body: "New",
+    });
+    expect(mocks.listPrompts).toHaveBeenCalledWith(null);
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith(null);
+    expect(useApp.getState().prompts).toEqual([created]);
+
+    mocks.createPrompt.mockRejectedValue(new Error("Prompt new already exists"));
+    await expect(
+      useApp.getState().createPrompt({
+        scope: "global",
+        slug: "new",
+        description: "",
+        argumentHint: null,
+        body: "New",
+      }),
+    ).rejects.toThrow("Prompt new already exists");
+    expect(useApp.getState().prompts).toEqual([created]);
+  });
+
+  it("rethrows prompt update and delete failures for inline display", async () => {
+    const existing = promptRow();
+    useApp.setState({ prompts: [existing] });
+    mocks.updatePrompt.mockRejectedValue(new Error("Update rejected"));
+    await expect(
+      useApp.getState().updatePrompt({ promptId: existing.id, body: "changed" }),
+    ).rejects.toThrow("Update rejected");
+
+    mocks.deletePrompt.mockRejectedValue(new Error("Delete rejected"));
+    await expect(useApp.getState().deletePrompt(existing.id)).rejects.toThrow(
+      "Delete rejected",
+    );
+
+    expect(mocks.listPrompts).not.toHaveBeenCalled();
+    expect(useApp.getState().prompts).toEqual([existing]);
   });
 });
 

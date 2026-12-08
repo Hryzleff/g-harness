@@ -199,7 +199,7 @@ type AppStore = {
   addProjectFolder: (id: string, path: string) => Promise<void>;
   removeProjectFolder: (id: string, path: string) => Promise<void>;
   toggleProjectSkill: (projectId: string, skillId: string, enabled: boolean) => Promise<void>;
-  toggleGlobalSkill: (skillId: string, enabled: boolean) => Promise<void>;
+  toggleGlobalSkill: (skillId: string, enabled: boolean) => Promise<boolean>;
   createProjectSkill: (
     projectId: string,
     name: string,
@@ -681,10 +681,12 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.toggleGlobalSkill(skillId, enabled);
       await get().refreshGlobalSkills();
       await get().refreshSlashCommands();
+      return true;
     } catch (error) {
       toast.error("Не удалось переключить глобальный скилл", {
         description: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   },
 
@@ -857,9 +859,12 @@ export const useApp = create<AppStore>()((set, get) => ({
       void get().refreshSlashCommands();
       toast.success("Промпт создан");
     } catch (error) {
+      // The prompt form needs the exact backend message inline, so the error
+      // is rethrown after the toast for other callers.
       toast.error("Не удалось создать промпт", {
         description: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   },
 
@@ -873,6 +878,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось сохранить промпт", {
         description: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   },
 
@@ -887,6 +893,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось удалить промпт", {
         description: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   },
 
