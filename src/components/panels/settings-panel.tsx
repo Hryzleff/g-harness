@@ -1113,9 +1113,9 @@ function PromptsSection() {
               />
             </div>
             <div>
-              <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>Текст промпта (Markdown)</span>
-                <span className="font-mono">{Math.ceil(form.body.length / 4)} токенов</span>
+              <div className="mb-1 flex items-center justify-between gap-2 text-muted-foreground">
+                <span className="text-sm">Текст промпта (Markdown)</span>
+                <span className="font-mono text-xs">{Math.ceil(form.body.length / 4)} токенов</span>
               </div>
               <Textarea
                 value={form.body}
