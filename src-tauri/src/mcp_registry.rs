@@ -214,6 +214,18 @@ pub fn active_servers(db: &Db, session_mcp_ids: &[String]) -> Result<Vec<McpServ
         .collect())
 }
 
+/// The spawn-time selection: an explicit session list wins, an empty one falls
+/// back to the project profile, and a chat with neither exposes no servers.
+/// Context building and process spawning share this so the prompt names exactly
+/// the servers the process gets.
+pub fn effective_mcp_ids(session_mcp_ids: &[String], project_mcp_ids: &[String]) -> Vec<String> {
+    if session_mcp_ids.is_empty() {
+        project_mcp_ids.to_vec()
+    } else {
+        session_mcp_ids.to_vec()
+    }
+}
+
 /// MCP config for pi: only the servers active in the session.
 pub fn build_pi_mcp_config(
     servers: &[McpServer],

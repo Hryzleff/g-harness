@@ -298,8 +298,9 @@ pub struct GenerationContext {
     pub attachments: Vec<Attachment>,
     pub servers: Vec<McpServer>,
     pub cancel: Arc<AtomicBool>,
-    /// Layered project context: Global Rules -> Project Rules -> Skills -> MCP.
-    pub system_addendum: String,
+    /// Effective MCP ids (session selection, else project). The spawn rebuilds
+    /// the layered prompt from these so it names exactly the spawned servers.
+    pub mcp_ids: Vec<String>,
     pub working_dir: Option<std::path::PathBuf>,
     pub project_folders: Vec<String>,
     /// The project whose skills feed the config revision, if any.
@@ -741,7 +742,7 @@ pub struct TurnPlan {
     pub execution_mode: String,
     pub project_id: Option<String>,
     pub servers: Vec<McpServer>,
-    pub system_addendum: String,
+    pub mcp_ids: Vec<String>,
     pub working_dir: Option<PathBuf>,
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
@@ -757,7 +758,7 @@ impl TurnPlan {
             execution_mode: ctx.execution_mode.clone(),
             project_id: ctx.project_id.clone(),
             servers: ctx.servers.clone(),
-            system_addendum: ctx.system_addendum.clone(),
+            mcp_ids: ctx.mcp_ids.clone(),
             working_dir: ctx.working_dir.clone(),
             project_folders: ctx.project_folders.clone(),
             goal: ctx.goal.clone(),
@@ -773,13 +774,14 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let snapshot = customizations::build_session(db, project.as_ref())?;
-    let mut mcp_ids = session.mcp_ids.clone();
-    if mcp_ids.is_empty() {
-        if let Some(project) = &project {
-            mcp_ids = project.mcp_ids.clone();
-        }
-    }
+    let mcp_ids = mcp_registry::effective_mcp_ids(
+        &session.mcp_ids,
+        project
+            .as_ref()
+            .map(|project| project.mcp_ids.as_slice())
+            .unwrap_or_default(),
+    );
+    let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
     Ok(TurnPlan {
         session_id: session.id.clone(),
         connection_id: session.connection_id.clone(),
@@ -788,7 +790,7 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         execution_mode: session.execution_mode.clone(),
         project_id: session.project_id.clone(),
         servers: mcp_registry::active_servers(db, &mcp_ids)?,
-        system_addendum: snapshot.system_prompt,
+        mcp_ids,
         working_dir: snapshot.working_dir,
         project_folders: project.map(|project| project.folders).unwrap_or_default(),
         goal: session.goal.clone(),
@@ -938,9 +940,10 @@ fn prepare_turn_for(
             .map(|project| &project.builtin_overrides)
             .unwrap_or(&empty_overrides),
     )?;
+    let context = crate::customizations::build_session(db, project.as_ref(), &plan.mcp_ids)?;
     let system_text = build_system_text(
         &plan.servers,
-        &plan.system_addendum,
+        &context.system_prompt,
         plan.goal.as_deref(),
         &builtin_policy,
         &plan.execution_mode,
@@ -963,7 +966,7 @@ fn prepare_turn_for(
         &prepared.pi_model_id,
     );
     let (system_tokens, skills_tokens, tools_tokens) =
-        estimate_prompt_components(&system_text, &plan.system_addendum);
+        estimate_prompt_components(&system_text, &context.system_prompt);
     db.update_usage_context(
         &plan.session_id,
         model.context_window,
@@ -1003,7 +1006,7 @@ fn prepare_turn_for(
         builtin_ids: &builtin_ids,
         project_folders: &plan.project_folders,
         mcp_json: &mcp_json,
-        rules_text: &plan.system_addendum,
+        rules_text: &context.system_prompt,
         skills_fingerprint: &skills,
         prompts_fingerprint: &prompts,
     });

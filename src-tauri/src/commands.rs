@@ -245,9 +245,10 @@ pub(crate) fn invalidate_project_context(
 }
 
 /// Prompt block of one `/skill:` turn: the activated skill sits above the user's
-/// arguments in the turn prompt. It must never go into `system_addendum`, which
-/// is hashed into `ConfigRevision` (`rules_text`): a skill injected there would
-/// replace the process once when the skill arrives and again on the next turn.
+/// arguments in the turn prompt. It must never go into the spawn-time context:
+/// that text is hashed into `ConfigRevision` (`rules_text`), so a skill there
+/// would replace the process once when the skill arrives and again on the next
+/// turn.
 pub fn skill_prompt_block(skill_name: &str, instructions: &str, user_args: &str) -> String {
     format!("## Activated skill: {skill_name}\n{instructions}\n\n{user_args}\n")
 }
@@ -1481,7 +1482,14 @@ pub async fn run_side_question(
             .map(|project| &project.builtin_overrides)
             .unwrap_or(&empty_overrides),
     )?;
-    let snapshot = customizations::build_session(&db, project.as_ref())?;
+    let mcp_ids = mcp_registry::effective_mcp_ids(
+        &session.mcp_ids,
+        project
+            .as_ref()
+            .map(|project| project.mcp_ids.as_slice())
+            .unwrap_or_default(),
+    );
+    let snapshot = customizations::build_session(&db, project.as_ref(), &mcp_ids)?;
     let system_addendum = snapshot.system_prompt;
     let project_folders = project
         .as_ref()
@@ -1490,12 +1498,6 @@ pub async fn run_side_question(
     let project_name = project.as_ref().map(|project| project.name.clone());
     let project_id = project.as_ref().map(|project| project.id.clone());
 
-    let mut mcp_ids = session.mcp_ids.clone();
-    if mcp_ids.is_empty() {
-        if let Some(project) = &project {
-            mcp_ids = project.mcp_ids.clone();
-        }
-    }
     let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
     let history = recent_history(&db, &session_id)?;
 
@@ -1586,11 +1588,17 @@ pub async fn send_prompt(
             .unwrap_or(&empty_overrides),
     )?;
 
-    let snapshot = customizations::build_session(&db, project.as_ref())?;
-    let system_addendum = snapshot.system_prompt;
+    let mcp_ids = mcp_registry::effective_mcp_ids(
+        &session.mcp_ids,
+        project
+            .as_ref()
+            .map(|project| project.mcp_ids.as_slice())
+            .unwrap_or_default(),
+    );
+    let snapshot = customizations::build_session(&db, project.as_ref(), &mcp_ids)?;
     let working_dir = snapshot.working_dir;
     // `/skill:` puts the active skill into *this turn's* prompt. It must not
-    // touch `system_addendum`: that text is hashed into `ConfigRevision`
+    // touch the spawn-time context: that text is hashed into `ConfigRevision`
     // (`rules_text`), so a skill there would replace the process on the skill
     // turn and replace it again on the next one.
     let mut prompt_text = text.clone();
@@ -1604,12 +1612,6 @@ pub async fn send_prompt(
         .map(|project| project.folders.clone())
         .unwrap_or_default();
 
-    let mut mcp_ids = session.mcp_ids.clone();
-    if mcp_ids.is_empty() {
-        if let Some(project) = &project {
-            mcp_ids = project.mcp_ids.clone();
-        }
-    }
     let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
 
     // Abort the previous run before anything is written. A process that does not
@@ -1735,7 +1737,7 @@ pub async fn send_prompt(
                 attachments: input.attachments,
                 servers,
                 cancel,
-                system_addendum,
+                mcp_ids,
                 working_dir,
                 project_folders,
                 project_id: project_id.clone(),
@@ -2111,16 +2113,15 @@ fn fallback_prompt_components(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let snapshot = customizations::build_session(db, project.as_ref())?;
+    let mcp_ids = mcp_registry::effective_mcp_ids(
+        &session.mcp_ids,
+        project
+            .as_ref()
+            .map(|project| project.mcp_ids.as_slice())
+            .unwrap_or_default(),
+    );
+    let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
     let addendum = snapshot.system_prompt;
-    let execution_servers = project
-        .as_ref()
-        .map(|project| project.mcp_ids.clone())
-        .unwrap_or_default();
-    let mut mcp_ids = session.mcp_ids.clone();
-    if mcp_ids.is_empty() {
-        mcp_ids = execution_servers;
-    }
     let servers = mcp_registry::active_servers(db, &mcp_ids)?;
     let empty_overrides = std::collections::BTreeMap::new();
     let builtin_policy = builtin::policy_for(
@@ -2309,16 +2310,15 @@ fn build_context_preview(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let snapshot = customizations::build_session(db, project.as_ref())?;
+    let mcp_ids = mcp_registry::effective_mcp_ids(
+        &input.mcp_ids,
+        project
+            .as_ref()
+            .map(|project| project.mcp_ids.as_slice())
+            .unwrap_or_default(),
+    );
+    let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
     let addendum = snapshot.system_prompt;
-    let project_mcp_ids = project
-        .as_ref()
-        .map(|project| project.mcp_ids.clone())
-        .unwrap_or_default();
-    let mut mcp_ids = input.mcp_ids.clone();
-    if mcp_ids.is_empty() {
-        mcp_ids = project_mcp_ids;
-    }
     let servers = mcp_registry::active_servers(db, &mcp_ids)?;
     let empty_overrides = std::collections::BTreeMap::new();
     let builtin_policy = builtin::policy_for(
@@ -3571,6 +3571,153 @@ mod tests {
         assert!(!state.pool.is_alive(&cold.id));
 
         state.pool.drop_session(&live.id);
+    }
+
+    /// Source text of one top-level command function, from its signature to its
+    /// closing brace. Line-based because rustfmt keeps top-level items at column
+    /// zero; this keeps the guard from inspecting a neighbouring command.
+    fn command_body(source: &str, name: &str) -> String {
+        let signature = format!("fn {name}(");
+        let mut body = String::new();
+        let mut inside = false;
+        for line in source.lines() {
+            if !inside {
+                let trimmed = line.trim_start();
+                let is_definition = (trimmed.starts_with("pub ") || trimmed.starts_with("fn "))
+                    && trimmed.contains(&signature);
+                if is_definition {
+                    inside = true;
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                continue;
+            }
+            if line.trim_end() == "}" {
+                body.push_str(line);
+                return body;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        panic!("commands.rs no longer defines {name}");
+    }
+
+    /// A removed invalidation call is invisible at runtime until a live chat
+    /// keeps a stale process; this guard fails the build instead. Each command
+    /// is parsed on its own, so the expected call has to sit in that body and a
+    /// matching call elsewhere in the file cannot satisfy the test.
+    #[test]
+    fn every_context_mutation_command_invalidates_its_scope() {
+        let source = include_str!("commands.rs");
+        let wiring: &[(&str, &str)] = &[
+            (
+                "create_skill",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+            ),
+            (
+                "update_skill",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+            ),
+            (
+                "delete_skill",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+            ),
+            (
+                "duplicate_skill",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+            ),
+            (
+                "import_skill_file",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+            ),
+            (
+                "fork_skill_to_project",
+                "invalidate_project_context(&app, &state, Some(&project_id));",
+            ),
+            (
+                "toggle_global_skill",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "toggle_project_skill",
+                "invalidate_project_context(&app, &state, Some(&project_id));",
+            ),
+            (
+                "create_prompt",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+            ),
+            (
+                "update_prompt",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+            ),
+            (
+                "delete_prompt",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+            ),
+            (
+                "import_mcp_json",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "upsert_mcp_server",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "delete_mcp_server",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "set_mcp_enabled",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "set_global_rules",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "update_project",
+                "invalidate_project_context(&app, &state, Some(&project.id));",
+            ),
+            (
+                "toggle_project_rule_file",
+                "invalidate_project_context(&app, &state, Some(&project_id));",
+            ),
+            (
+                "set_project_inherit_global_rules",
+                "invalidate_project_context(&app, &state, Some(&project_id));",
+            ),
+            (
+                "set_builtin_tool_enabled",
+                "invalidate_project_context(&app, &state, None);",
+            ),
+            (
+                "set_session_thinking",
+                "invalidate_session_context(&app, &state, &session_id);",
+            ),
+            (
+                "set_session_execution_mode",
+                "invalidate_session_context(&app, &state, &session_id);",
+            ),
+            (
+                "set_session_mcp",
+                "invalidate_session_context(&app, &state, &session_id);",
+            ),
+        ];
+        for (command, expected) in wiring {
+            let body = command_body(source, command);
+            assert!(
+                body.starts_with(&format!("pub fn {command}(")),
+                "{command}: body extraction did not start at its signature"
+            );
+            assert!(
+                !body.contains("#[tauri::command]"),
+                "{command}: body extraction crossed into the next command"
+            );
+            assert!(
+                body.contains(expected),
+                "{command} must call `{expected}` when it changes the model-visible context"
+            );
+        }
     }
 
     #[tokio::test]

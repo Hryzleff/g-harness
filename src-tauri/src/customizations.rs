@@ -20,35 +20,52 @@ struct DiscoveredFile {
 
 pub fn build(db: &Db, project_id: &str) -> Result<ProjectContextSnapshot, AppError> {
     let project = db.project(project_id)?;
-    build_session(db, Some(&project))
+    build_session(db, Some(&project), &project.mcp_ids)
 }
 
 /// The single context path: a project chat gets that profile, a chat without a
 /// project gets the global profile (global rules plus globally enabled skills).
+/// `mcp_ids` are the effective IDs the spawned process will expose, so the
+/// prompt and the breakdown name exactly those servers and nothing else.
 pub fn build_session(
     db: &Db,
     project: Option<&Project>,
+    mcp_ids: &[String],
 ) -> Result<ProjectContextSnapshot, AppError> {
     match project {
-        Some(project) => build_project(db, project),
-        None => build_global(db),
+        Some(project) => build_project(db, project, mcp_ids),
+        None => build_global(db, mcp_ids),
     }
 }
 
-pub fn build_global(db: &Db) -> Result<ProjectContextSnapshot, AppError> {
+pub fn build_global(db: &Db, mcp_ids: &[String]) -> Result<ProjectContextSnapshot, AppError> {
     let global_rules = db.global_rules_markdown()?;
     let enabled = db.global_enabled_skill_ids()?;
     let mut skills = crate::skills::discover(db.config_dir(), None);
     for skill in &mut skills {
         skill.enabled = enabled.iter().any(|id| id == &skill.id);
     }
-    build_from(None, global_rules, skills, db.mcp_servers()?)
+    build_from(
+        None,
+        global_rules,
+        skills,
+        crate::mcp_registry::active_servers(db, mcp_ids)?,
+    )
 }
 
-fn build_project(db: &Db, project: &Project) -> Result<ProjectContextSnapshot, AppError> {
+fn build_project(
+    db: &Db,
+    project: &Project,
+    mcp_ids: &[String],
+) -> Result<ProjectContextSnapshot, AppError> {
     let global_rules = db.global_rules_markdown()?;
     let skills = crate::skills::discover(db.config_dir(), Some(project));
-    build_from(Some(project), global_rules, skills, db.mcp_servers()?)
+    build_from(
+        Some(project),
+        global_rules,
+        skills,
+        crate::mcp_registry::active_servers(db, mcp_ids)?,
+    )
 }
 
 fn build_from(
@@ -166,14 +183,11 @@ fn build_from(
         .collect();
     let skills_used: u32 = skill_items.iter().map(|item| item.tokens).sum();
 
-    let project_servers: Vec<&McpServer> = all_servers
-        .iter()
-        .filter(|server| server.enabled)
-        .filter(|server| match project {
-            Some(project) => project.mcp_ids.contains(&server.id),
-            None => true,
-        })
-        .collect();
+    // The caller already resolved the effective selection through
+    // `mcp_registry::active_servers`: enabled servers whose ids the session (or
+    // its project) selected. Listing the raw catalog here would name servers
+    // the spawned process does not expose.
+    let project_servers: Vec<&McpServer> = all_servers.iter().collect();
     let mcp_items: Vec<BreakdownItem> = project_servers
         .iter()
         .map(|server| BreakdownItem {
@@ -656,7 +670,7 @@ mod tests {
         db.set_project_inherit_global_rules(&project.id, false)
             .expect("detach");
         let project = db.project(&project.id).expect("project");
-        let without = build_session(&db, Some(&project)).expect("context");
+        let without = build_session(&db, Some(&project), &project.mcp_ids).expect("context");
         assert!(without.system_prompt.contains("PROJECT-RULE-TEXT"));
         assert!(!without.system_prompt.contains("GLOBAL-RULE-TEXT"));
         assert!(without.system_prompt.contains("not inherited"));
@@ -664,7 +678,7 @@ mod tests {
         db.set_project_inherit_global_rules(&project.id, true)
             .expect("inherit");
         let project = db.project(&project.id).expect("project");
-        let with = build_session(&db, Some(&project)).expect("context");
+        let with = build_session(&db, Some(&project), &project.mcp_ids).expect("context");
         assert!(with.system_prompt.contains("PROJECT-RULE-TEXT"));
         assert!(with.system_prompt.contains("GLOBAL-RULE-TEXT"));
         assert!(with.system_prompt.contains("inherited"));
@@ -684,11 +698,12 @@ mod tests {
         )
         .expect("clear project");
         let project = db.project(&project.id).expect("project");
-        let empty_inherit = build_session(&db, Some(&project)).expect("context");
+        let empty_inherit = build_session(&db, Some(&project), &project.mcp_ids).expect("context");
         db.set_project_inherit_global_rules(&project.id, false)
             .expect("detach");
         let empty_detached =
-            build_session(&db, Some(&db.project(&project.id).expect("project"))).expect("context");
+            build_session(&db, Some(&db.project(&project.id).expect("project")), &[])
+                .expect("context");
         assert_ne!(empty_inherit.system_prompt, empty_detached.system_prompt);
     }
 
@@ -716,7 +731,7 @@ mod tests {
         db.set_project_rule_file_disabled(&project.id, &drop.display().to_string(), true)
             .expect("disable");
         let project = db.project(&project.id).expect("project");
-        let context = build_session(&db, Some(&project)).expect("context");
+        let context = build_session(&db, Some(&project), &project.mcp_ids).expect("context");
         assert!(context.system_prompt.contains("KEPT-RULE"));
         assert!(!context.system_prompt.contains("DROPPED-RULE"));
         assert_eq!(
@@ -747,17 +762,78 @@ mod tests {
         db.set_global_skill_enabled("global:on-skill", true)
             .expect("enable");
 
-        let global = build_global(&db).expect("global context");
+        let global = build_global(&db, &[]).expect("global context");
         assert_eq!(global.breakdown.project_id, "global");
         assert!(global.system_prompt.contains("GLOBAL-RULES-BODY"));
         assert!(global.system_prompt.contains("Enabled global skill"));
         assert!(!global.system_prompt.contains("Off global skill"));
         assert_eq!(
             global.system_prompt,
-            build_session(&db, None).expect("session").system_prompt
+            build_session(&db, None, &[])
+                .expect("session")
+                .system_prompt
         );
 
         let _ = std::fs::remove_dir_all(db.config_dir());
+    }
+
+    #[test]
+    fn prompt_and_breakdown_list_only_the_selected_mcp_servers() {
+        let db = Db::open_in_memory().expect("db");
+        for (id, name) in [
+            ("mcp-selected", "Selected server"),
+            ("mcp-unselected", "Unselected server"),
+        ] {
+            db.upsert_mcp_server(&crate::models::McpServerInput {
+                id: Some(id.into()),
+                name: name.into(),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+            })
+            .expect("managed server");
+        }
+        let selected = vec!["mcp-selected".to_string()];
+
+        // A chat without a project but with a session-level selection names the
+        // selected server and nothing else, even though both are enabled.
+        let global = build_session(&db, None, &selected).expect("global context");
+        assert!(global.system_prompt.contains("Selected server"));
+        assert!(!global.system_prompt.contains("Unselected server"));
+        let labels: Vec<&str> = global
+            .breakdown
+            .mcp_tools
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["Selected server"]);
+
+        // The project wrapper resolves the project's own selection.
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Mcp".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: selected.clone(),
+            })
+            .expect("project");
+        let project_context = build(&db, &project.id).expect("project context");
+        assert!(project_context.system_prompt.contains("Selected server"));
+        assert!(!project_context.system_prompt.contains("Unselected server"));
+
+        // No selection: no MCP section entries at all, not the enabled catalog.
+        let none = build_session(&db, None, &[]).expect("empty selection");
+        assert!(!none.system_prompt.contains("Selected server"));
+        assert!(!none.system_prompt.contains("Unselected server"));
+        assert!(none.breakdown.mcp_tools.items.is_empty());
+        assert!(none
+            .system_prompt
+            .contains("No external MCP is configured."));
     }
 
     #[test]
