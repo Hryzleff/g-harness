@@ -29,6 +29,12 @@ const mocks = vi.hoisted(() => ({
   toggleGlobalSkill: vi.fn(),
   toggleProjectSkill: vi.fn(),
   createProjectSkill: vi.fn(),
+  forkSkillToProject: vi.fn(),
+  importSkillFile: vi.fn(),
+  updateSkill: vi.fn(),
+  deleteSkill: vi.fn(),
+  toggleProjectRuleFile: vi.fn(),
+  setProjectInheritGlobalRules: vi.fn(),
   updateProject: vi.fn(),
   setGlobalRules: vi.fn(),
   getContextPreview: vi.fn(),
@@ -1128,6 +1134,165 @@ describe("hermetic skill, rules, and prompt state", () => {
 
     expect(mocks.updateProject).toHaveBeenCalledWith("p1", input);
     expect(useApp.getState().projects).toEqual([updated]);
+  });
+
+  it("forks a global skill into the project and reloads the scoped lists", async () => {
+    const globalSkill = skillRow({ enabled: true });
+    const forked = skillRow({
+      id: "project:p1:review",
+      slug: "review",
+      scope: "project",
+      projectId: "p1",
+      enabled: true,
+    });
+    useApp.setState({
+      projects: [projectRow({ enabledSkillIds: [globalSkill.id] })],
+      skills: [globalSkill],
+      activeProjectId: "p1",
+    });
+    mocks.forkSkillToProject.mockResolvedValue(forked);
+
+    await useApp.getState().forkProjectSkill("p1", globalSkill.id);
+
+    expect(mocks.forkSkillToProject).toHaveBeenCalledWith(globalSkill.id, "p1");
+    expect(mocks.getProjectCustomizations).toHaveBeenCalledWith("p1");
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([forked.id]);
+  });
+
+  it("imports a SKILL.md into the project scope and reloads after the write", async () => {
+    const imported = skillRow({
+      id: "project:p1:imported",
+      slug: "imported",
+      scope: "project",
+      projectId: "p1",
+    });
+    useApp.setState({ activeProjectId: "p1" });
+    mocks.importSkillFile.mockResolvedValue(imported);
+
+    await useApp.getState().importProjectSkill("p1", "C:/skills/SKILL.md", "imported");
+
+    expect(mocks.importSkillFile).toHaveBeenCalledWith(
+      { scope: "project", projectId: "p1" },
+      "C:/skills/SKILL.md",
+      "imported",
+    );
+    expect(mocks.getProjectCustomizations).toHaveBeenCalledWith("p1");
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
+  });
+
+  it("updates a project skill through the store and rethrows failures", async () => {
+    const updated = skillRow({
+      id: "project:p1:local",
+      slug: "local",
+      scope: "project",
+      projectId: "p1",
+      name: "Updated",
+    });
+    const input = {
+      skillId: updated.id,
+      name: "Updated",
+      description: "New description",
+      instructions: "New body",
+    };
+    useApp.setState({ activeProjectId: "p1" });
+    mocks.updateSkill.mockResolvedValue(updated);
+
+    const saved = await useApp.getState().updateProjectSkill("p1", input);
+
+    expect(mocks.updateSkill).toHaveBeenCalledWith(input);
+    expect(saved).toEqual(updated);
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
+
+    mocks.updateSkill.mockRejectedValue(new Error("Update rejected"));
+    await expect(useApp.getState().updateProjectSkill("p1", input)).rejects.toThrow(
+      "Update rejected",
+    );
+  });
+
+  it("deletes a project skill and drops it from the enabled ids", async () => {
+    const local = skillRow({
+      id: "project:p1:local",
+      slug: "local",
+      scope: "project",
+      projectId: "p1",
+      enabled: true,
+    });
+    useApp.setState({
+      projects: [projectRow({ enabledSkillIds: [local.id] })],
+      skills: [local],
+      activeProjectId: "p1",
+    });
+    mocks.deleteSkill.mockResolvedValue(undefined);
+
+    await useApp.getState().deleteProjectSkill("p1", local.id);
+
+    expect(mocks.deleteSkill).toHaveBeenCalledWith(local.id);
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([]);
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith("p1");
+  });
+
+  it("toggles a project rule file with rollback on failure", async () => {
+    const path = "C:/repo/.g-harness/rules/style.md";
+    useApp.setState({
+      projects: [projectRow()],
+      activeProjectId: "p1",
+    });
+    mocks.toggleProjectRuleFile.mockResolvedValue(undefined);
+
+    await useApp.getState().setProjectRuleFileEnabled("p1", path, false);
+
+    expect(mocks.toggleProjectRuleFile).toHaveBeenCalledWith("p1", path, false);
+    expect(useApp.getState().projects[0].disabledRuleFiles).toEqual([path]);
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+
+    await useApp.getState().setProjectRuleFileEnabled("p1", path, true);
+
+    expect(mocks.toggleProjectRuleFile).toHaveBeenLastCalledWith("p1", path, true);
+    expect(useApp.getState().projects[0].disabledRuleFiles).toEqual([]);
+
+    mocks.toggleProjectRuleFile.mockRejectedValue(new Error("Rule rejected"));
+    await expect(
+      useApp.getState().setProjectRuleFileEnabled("p1", path, false),
+    ).rejects.toThrow("Rule rejected");
+    expect(useApp.getState().projects[0].disabledRuleFiles).toEqual([]);
+  });
+
+  it("toggles global rule inheritance with rollback on failure", async () => {
+    useApp.setState({
+      projects: [projectRow({ inheritGlobalRules: true })],
+      activeProjectId: "p1",
+    });
+    mocks.setProjectInheritGlobalRules.mockResolvedValue(undefined);
+
+    await useApp.getState().setProjectInheritGlobalRules("p1", false);
+
+    expect(mocks.setProjectInheritGlobalRules).toHaveBeenCalledWith("p1", false);
+    expect(useApp.getState().projects[0].inheritGlobalRules).toBe(false);
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+
+    mocks.setProjectInheritGlobalRules.mockRejectedValue(new Error("Inherit rejected"));
+    await expect(useApp.getState().setProjectInheritGlobalRules("p1", true)).rejects.toThrow(
+      "Inherit rejected",
+    );
+    expect(useApp.getState().projects[0].inheritGlobalRules).toBe(false);
+  });
+
+  it("rethrows profile save failures and leaves the project unchanged", async () => {
+    const existing = projectRow({ defaultThinkingLevel: "low" });
+    useApp.setState({ projects: [existing], activeProjectId: "p1" });
+    mocks.updateProject.mockRejectedValue(new Error("Profile rejected"));
+
+    await expect(
+      useApp.getState().saveProjectProfile("p1", { defaultThinkingLevel: "high" }),
+    ).rejects.toThrow("Profile rejected");
+
+    expect(useApp.getState().projects).toEqual([existing]);
+    expect(mocks.getProjectCustomizations).not.toHaveBeenCalled();
   });
 
   it("refreshes global and project prompt lists with the exact scope", async () => {

@@ -27,6 +27,7 @@ import type {
   ToolCall,
   UpdateProjectInput,
   UpdatePromptInput,
+  UpdateSkillInput,
 } from "./types";
 import {
   applyPiEvent,
@@ -43,6 +44,10 @@ type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
 
 const THEME_KEY = "g-harness-theme";
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function initialTheme(): Theme {
   if (typeof window === "undefined") return "dark";
@@ -206,6 +211,20 @@ type AppStore = {
     description: string,
     instructions: string,
   ) => Promise<void>;
+  forkProjectSkill: (projectId: string, skillId: string) => Promise<void>;
+  importProjectSkill: (
+    projectId: string,
+    sourcePath: string,
+    slug?: string | null,
+  ) => Promise<void>;
+  updateProjectSkill: (projectId: string, input: UpdateSkillInput) => Promise<Skill>;
+  deleteProjectSkill: (projectId: string, skillId: string) => Promise<void>;
+  setProjectRuleFileEnabled: (
+    projectId: string,
+    path: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  setProjectInheritGlobalRules: (projectId: string, inherit: boolean) => Promise<void>;
   saveProjectProfile: (projectId: string, input: UpdateProjectInput) => Promise<void>;
   moveSession: (sessionId: string, projectId: string | null) => Promise<void>;
   refreshProjectContext: (projectId: string) => Promise<void>;
@@ -669,8 +688,150 @@ export const useApp = create<AppStore>()((set, get) => ({
       await get().refreshSlashCommands();
     } catch (error) {
       toast.error("Не удалось создать скилл", {
-        description: error instanceof Error ? error.message : String(error),
+        description: messageOf(error),
       });
+    }
+  },
+
+  forkProjectSkill: async (projectId, skillId) => {
+    const project = get().projects.find((item) => item.id === projectId);
+    if (!project) return;
+    try {
+      const forked = await api.forkSkillToProject(skillId, projectId);
+      // The backend disables the global id for this project and enables the
+      // copy. Mirror that in the project row before the authoritative reload,
+      // which does not refetch the project itself.
+      const current = get().projects.find((item) => item.id === projectId) ?? project;
+      const enabledSkillIds = current.enabledSkillIds.filter((id) => id !== skillId);
+      if (!enabledSkillIds.includes(forked.id)) enabledSkillIds.push(forked.id);
+      set({
+        projects: get().projects.map((item) =>
+          item.id === projectId ? { ...item, enabledSkillIds } : item,
+        ),
+      });
+      await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
+      toast.success("Скилл скопирован в проект");
+    } catch (error) {
+      toast.error("Не удалось скопировать скилл в проект", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
+  },
+
+  importProjectSkill: async (projectId, sourcePath, slug) => {
+    try {
+      const skill = await api.importSkillFile(
+        { scope: "project", projectId },
+        sourcePath,
+        slug ?? null,
+      );
+      await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
+      toast.success(`Скилл «${skill.name}» импортирован`);
+    } catch (error) {
+      toast.error("Не удалось импортировать скилл", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
+  },
+
+  updateProjectSkill: async (projectId, input) => {
+    try {
+      const skill = await api.updateSkill(input);
+      await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
+      toast.success("Скилл обновлён");
+      return skill;
+    } catch (error) {
+      toast.error("Не удалось сохранить скилл", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
+  },
+
+  deleteProjectSkill: async (projectId, skillId) => {
+    try {
+      await api.deleteSkill(skillId);
+      const project = get().projects.find((item) => item.id === projectId);
+      if (project && project.enabledSkillIds.includes(skillId)) {
+        set({
+          projects: get().projects.map((item) =>
+            item.id === projectId
+              ? {
+                  ...item,
+                  enabledSkillIds: item.enabledSkillIds.filter((id) => id !== skillId),
+                }
+              : item,
+          ),
+        });
+      }
+      await get().refreshProjectContext(projectId);
+      await get().refreshSlashCommands();
+      toast.success("Скилл удалён");
+    } catch (error) {
+      toast.error("Не удалось удалить скилл", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
+  },
+
+  setProjectRuleFileEnabled: async (projectId, path, enabled) => {
+    const project = get().projects.find((item) => item.id === projectId);
+    if (!project) return;
+    const previous = project.disabledRuleFiles;
+    const disabledRuleFiles = enabled
+      ? previous.filter((item) => item !== path)
+      : previous.includes(path)
+        ? previous
+        : [...previous, path];
+    set({
+      projects: get().projects.map((item) =>
+        item.id === projectId ? { ...item, disabledRuleFiles } : item,
+      ),
+    });
+    try {
+      await api.toggleProjectRuleFile(projectId, path, enabled);
+      await get().refreshProjectContext(projectId);
+    } catch (error) {
+      set({
+        projects: get().projects.map((item) =>
+          item.id === projectId ? { ...item, disabledRuleFiles: previous } : item,
+        ),
+      });
+      toast.error("Не удалось переключить файл правил", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
+  },
+
+  setProjectInheritGlobalRules: async (projectId, inherit) => {
+    const project = get().projects.find((item) => item.id === projectId);
+    if (!project) return;
+    const previous = project.inheritGlobalRules;
+    set({
+      projects: get().projects.map((item) =>
+        item.id === projectId ? { ...item, inheritGlobalRules: inherit } : item,
+      ),
+    });
+    try {
+      await api.setProjectInheritGlobalRules(projectId, inherit);
+      await get().refreshProjectContext(projectId);
+    } catch (error) {
+      set({
+        projects: get().projects.map((item) =>
+          item.id === projectId ? { ...item, inheritGlobalRules: previous } : item,
+        ),
+      });
+      toast.error("Не удалось переключить наследование правил", {
+        description: messageOf(error),
+      });
+      throw error;
     }
   },
 
@@ -692,8 +853,21 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   saveProjectProfile: async (projectId, input) => {
     // Profile fields use the extended `update_project` input, not a separate
-    // command per field.
-    await get().updateProject(projectId, input);
+    // command per field. Unlike the generic update path, failures are rethrown
+    // so the profile form can keep the draft visible with the exact error.
+    try {
+      const updated = await api.updateProject(projectId, input);
+      set({
+        projects: get().projects.map((project) => (project.id === projectId ? updated : project)),
+      });
+      await get().refreshProjectContext(projectId);
+      toast.success("Профиль проекта сохранён");
+    } catch (error) {
+      toast.error("Не удалось сохранить профиль проекта", {
+        description: messageOf(error),
+      });
+      throw error;
+    }
   },
 
   moveSession: async (sessionId, projectId) => {

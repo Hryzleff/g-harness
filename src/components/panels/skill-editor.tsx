@@ -28,6 +28,7 @@ export function SkillEditor({
   onSaved: (skill: Skill) => void | Promise<void>;
 }) {
   const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
+  const updateProjectSkill = useApp((state) => state.updateProjectSkill);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
@@ -75,12 +76,16 @@ export function SkillEditor({
     setError(null);
     try {
       if (editing) {
-        const saved = await api.updateSkill({
+        const input = {
           skillId: initial.id,
           name: trimmedName,
           description: description.trim(),
           instructions,
-        });
+        };
+        const saved =
+          scope === "project" && projectId
+            ? await updateProjectSkill(projectId, input)
+            : await api.updateSkill(input);
         await onSaved(saved);
       } else {
         const created = await api.createSkill(
