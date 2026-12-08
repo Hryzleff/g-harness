@@ -283,6 +283,14 @@ export async function getGlobalRules(): Promise<string> {
   return call<string>("get_global_rules");
 }
 
+export async function getUiScale(): Promise<number> {
+  return call<number>("get_ui_scale");
+}
+
+export async function setUiScale(scale: number): Promise<number> {
+  return call<number>("set_ui_scale", { scale });
+}
+
 export async function setGlobalRules(markdown: string): Promise<void> {
   await call<void>("set_global_rules", { markdown });
 }

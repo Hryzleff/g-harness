@@ -86,6 +86,8 @@ pub fn run() {
             commands::get_project_customizations,
             commands::get_global_rules,
             commands::set_global_rules,
+            commands::get_ui_scale,
+            commands::set_ui_scale,
             commands::toggle_project_rule_file,
             commands::set_project_inherit_global_rules,
             commands::list_skills,

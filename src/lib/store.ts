@@ -39,6 +39,7 @@ import {
   type Runs,
   type SessionStatus,
 } from "./session-runs";
+import { isUiScale } from "./types";
 
 type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
@@ -173,6 +174,8 @@ type AppStore = {
   truncateHeadLines: number;
   truncateTailLines: number;
   warmSpare: boolean;
+  /** Global UI scale (`1` = 100 %). */
+  uiScale: number;
   dbPath: string;
   sessionMcp: string[];
 
@@ -249,6 +252,8 @@ type AppStore = {
   setDefaultModel: (connectionId: string, modelId: string) => Promise<void>;
   setTruncation: (head: number, tail: number) => Promise<void>;
   setWarmSpare: (enabled: boolean) => Promise<void>;
+  /** Validates locally, persists, and returns false when the backend refuses. */
+  setUiScale: (scale: number) => Promise<boolean>;
 
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -380,6 +385,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   truncateHeadLines: 80,
   truncateTailLines: 120,
   warmSpare: false,
+  uiScale: 1,
   dbPath: "",
   sessionMcp: [],
 
@@ -424,6 +430,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         truncateHeadLines: data.truncateHeadLines,
         truncateTailLines: data.truncateTailLines,
         warmSpare: data.warmSpare,
+        uiScale: data.uiScale,
         projects: data.projects,
         skills: data.skills,
         globalRules: data.globalRulesMarkdown,
@@ -1195,6 +1202,23 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось сохранить настройку прогрева pi", {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  setUiScale: async (scale) => {
+    // Local validation keeps malformed hotkey math away from the backend and
+    // makes the refusal visible through the return value. The stored value is
+    // only replaced with what the backend persisted (it quantizes).
+    if (!isUiScale(scale)) return false;
+    try {
+      const saved = await api.setUiScale(scale);
+      set({ uiScale: saved });
+      return true;
+    } catch (error) {
+      toast.error("Не удалось сохранить масштаб интерфейса", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   },
 

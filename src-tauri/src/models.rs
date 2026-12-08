@@ -270,6 +270,8 @@ pub struct Bootstrap {
     pub truncate_tail_lines: u32,
     /// Whether the warm spare process is opted in (`pi_warm_spare`).
     pub warm_spare: bool,
+    /// Global UI scale (`1.0` = 100 %); not part of the model-visible revision.
+    pub ui_scale: f64,
     pub user_name: String,
     pub user_role: String,
     pub projects: Vec<Project>,

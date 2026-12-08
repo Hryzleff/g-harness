@@ -75,6 +75,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         .get_setting("user_role")?
         .unwrap_or_else(|| "Local profile".into());
     let global_rules_markdown = state.db.global_rules_markdown()?;
+    let ui_scale = state.db.ui_scale()?;
 
     Ok(Bootstrap {
         sessions,
@@ -95,6 +96,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         warm_spare,
         user_name,
         user_role,
+        ui_scale,
         projects,
         skills,
         global_rules_markdown,
@@ -669,6 +671,24 @@ pub fn update_project(
 #[tauri::command]
 pub fn get_global_rules(state: State<'_, AppState>) -> Result<String, AppError> {
     state.db.global_rules_markdown()
+}
+
+#[tauri::command]
+pub fn get_ui_scale(state: State<'_, AppState>) -> Result<f64, AppError> {
+    state.db.ui_scale()
+}
+
+/// Persists the requested scale; the returned value is what the database holds.
+#[tauri::command]
+pub fn set_ui_scale(state: State<'_, AppState>, scale: f64) -> Result<f64, AppError> {
+    save_ui_scale(&state.db, scale)
+}
+
+fn save_ui_scale(db: &Db, scale: f64) -> Result<f64, AppError> {
+    let stored = db.set_ui_scale(scale)?;
+    // UI scale is not model-visible: no context revision, no pi restart.
+    db.log_audit(None, None, "ui_scale_updated", &stored.to_string())?;
+    Ok(stored)
 }
 
 #[tauri::command]
@@ -2523,6 +2543,17 @@ mod tests {
             !source.contains(replace.as_str()),
             "the bootstrap source still names {replace}"
         );
+    }
+
+    #[test]
+    fn ui_scale_helper_persists_and_rejects_bad_steps() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(save_ui_scale(&db, 1.1).expect("save 1.1"), 1.1);
+        assert_eq!(db.ui_scale().expect("stored"), 1.1);
+
+        assert!(save_ui_scale(&db, 1.333).is_err());
+        assert!(save_ui_scale(&db, 1.36).is_err());
+        assert_eq!(db.ui_scale().expect("unchanged"), 1.1);
     }
 
     #[test]

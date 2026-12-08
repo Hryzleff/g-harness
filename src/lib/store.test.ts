@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   setProjectInheritGlobalRules: vi.fn(),
   updateProject: vi.fn(),
   setGlobalRules: vi.fn(),
+  setUiScale: vi.fn(),
   getContextPreview: vi.fn(),
 }));
 
@@ -194,6 +195,7 @@ beforeEach(() => {
     skills: [],
     prompts: [],
     globalRules: "",
+    uiScale: 1,
   });
 });
 
@@ -1405,5 +1407,37 @@ describe("MCP JSON import", () => {
       "MCP server broken has neither url nor command",
     );
     expect(useApp.getState().servers).toEqual([existing]);
+  });
+});
+
+describe("ui scale", () => {
+  it("persists a valid scale and stores the value the backend returns", async () => {
+    mocks.setUiScale.mockResolvedValue(1.1);
+
+    const saved = await useApp.getState().setUiScale(1.1);
+
+    expect(saved).toBe(true);
+    expect(mocks.setUiScale).toHaveBeenCalledWith(1.1);
+    expect(useApp.getState().uiScale).toBe(1.1);
+  });
+
+  it("rejects out-of-range and between-step values without an API call", async () => {
+    for (const scale of [0.84, 1.36, 1.333]) {
+      expect(await useApp.getState().setUiScale(scale)).toBe(false);
+    }
+
+    expect(mocks.setUiScale).not.toHaveBeenCalled();
+    expect(useApp.getState().uiScale).toBe(1);
+  });
+
+  it("keeps the previous scale when the backend rejects the write", async () => {
+    useApp.setState({ uiScale: 1.1 });
+    mocks.setUiScale.mockRejectedValue(new Error("denied"));
+
+    const saved = await useApp.getState().setUiScale(1.2);
+
+    expect(saved).toBe(false);
+    expect(mocks.setUiScale).toHaveBeenCalledWith(1.2);
+    expect(useApp.getState().uiScale).toBe(1.1);
   });
 });

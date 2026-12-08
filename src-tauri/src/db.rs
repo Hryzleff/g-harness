@@ -22,6 +22,37 @@ pub const GLOBAL_ENABLED_SKILL_IDS_KEY: &str = "global_enabled_skill_ids";
 /// The `app_settings` key holding the global rules Markdown.
 pub const GLOBAL_RULES_MARKDOWN_KEY: &str = "global_rules_markdown";
 
+/// The `app_settings` key holding the global UI scale (`1.0` = 100 %).
+pub const UI_SCALE_SETTING: &str = "ui_scale";
+
+/// Supported UI scale range and step, mirrored by the frontend.
+pub const UI_SCALE_MIN: f64 = 0.85;
+pub const UI_SCALE_MAX: f64 = 1.35;
+pub const UI_SCALE_STEP: f64 = 0.05;
+
+/// Validates a requested UI scale and returns it quantized to the 0.05 step.
+///
+/// Out-of-range and between-step values are errors instead of being silently
+/// clamped: the setter returns the stored value, so the UI must never show a
+/// percentage the database does not hold.
+fn quantize_ui_scale(scale: f64) -> Result<f64, AppError> {
+    if !scale.is_finite() {
+        return Err(AppError::Other("ui_scale must be a finite number".into()));
+    }
+    if !(UI_SCALE_MIN..=UI_SCALE_MAX).contains(&scale) {
+        return Err(AppError::Other(format!(
+            "ui_scale must be between {UI_SCALE_MIN:.2} and {UI_SCALE_MAX:.2}"
+        )));
+    }
+    let steps = (scale / UI_SCALE_STEP).round();
+    if (scale - steps * UI_SCALE_STEP).abs() > 1e-9 {
+        return Err(AppError::Other(
+            "ui_scale must be a multiple of 0.05".into(),
+        ));
+    }
+    Ok((steps * UI_SCALE_STEP * 100.0).round() / 100.0)
+}
+
 /// Parses a stored masking policy without accepting a typo as a default.
 ///
 /// `MaskingPolicy` carries `#[serde(default)]` and, as declared in `masking.rs`,
@@ -1326,6 +1357,29 @@ impl Db {
 
     pub fn set_global_rules(&self, markdown: &str) -> Result<(), AppError> {
         self.set_setting(GLOBAL_RULES_MARKDOWN_KEY, markdown)
+    }
+
+    /// Global UI scale. Unset means 1.0; a corrupt stored value is an error
+    /// rather than a silent reset, so a bad database never changes the UI
+    /// behind the user's back.
+    pub fn ui_scale(&self) -> Result<f64, AppError> {
+        match self.get_setting(UI_SCALE_SETTING)? {
+            None => Ok(1.0),
+            Some(raw) => {
+                let scale = raw
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|error| AppError::Other(format!("ui_scale is invalid: {error}")))?;
+                quantize_ui_scale(scale)
+            }
+        }
+    }
+
+    /// Validates and stores the UI scale, returning the quantized value.
+    pub fn set_ui_scale(&self, scale: f64) -> Result<f64, AppError> {
+        let stored = quantize_ui_scale(scale)?;
+        self.set_setting(UI_SCALE_SETTING, &stored.to_string())?;
+        Ok(stored)
     }
 
     /// Global enablement for chats without a project. Absent means empty; a
@@ -3181,6 +3235,46 @@ mod tests {
         assert_eq!(cleared.default_thinking_level, None);
         assert_eq!(cleared.default_model_id.as_deref(), Some("model-1"));
         assert_eq!(cleared.default_execution_mode.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn ui_scale_defaults_round_trips_and_rejects_invalid_values() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(db.ui_scale().expect("default"), 1.0);
+
+        assert_eq!(db.set_ui_scale(1.1).expect("set 1.1"), 1.1);
+        assert_eq!(db.ui_scale().expect("stored 1.1"), 1.1);
+        assert_eq!(
+            db.get_setting(UI_SCALE_SETTING)
+                .expect("raw setting")
+                .as_deref(),
+            Some("1.1")
+        );
+
+        for invalid in [0.84, 1.36, 1.333, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                db.set_ui_scale(invalid).is_err(),
+                "{invalid} must be rejected"
+            );
+        }
+        // A rejected write leaves the previous scale untouched.
+        assert_eq!(db.ui_scale().expect("unchanged"), 1.1);
+
+        assert_eq!(db.set_ui_scale(0.85).expect("min"), 0.85);
+        assert_eq!(db.set_ui_scale(1.35).expect("max"), 1.35);
+        assert_eq!(db.set_ui_scale(1.0).expect("reset"), 1.0);
+    }
+
+    #[test]
+    fn ui_scale_rejects_a_corrupt_stored_value() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_setting(UI_SCALE_SETTING, "1.36")
+            .expect("seed out-of-range value");
+        assert!(db.ui_scale().is_err());
+
+        db.set_setting(UI_SCALE_SETTING, "not-a-number")
+            .expect("seed malformed value");
+        assert!(db.ui_scale().is_err());
     }
 
     #[test]

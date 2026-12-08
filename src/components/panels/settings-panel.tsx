@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  Type,
   Wrench,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -27,6 +28,7 @@ import * as api from "@/lib/api";
 import { duplicateSlug as nextDuplicateSlug, isValidSlug } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { AuditEvent, MaskingPolicy, PromptRecord, Skill } from "@/lib/types";
+import { stepUiScale, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type SettingsSection =
@@ -38,6 +40,7 @@ type SettingsSection =
   | "prompts"
   | "rules"
   | "masking"
+  | "appearance"
   | "runtime";
 
 const SECTION_META: Record<
@@ -53,6 +56,11 @@ const SECTION_META: Record<
     title: "Поведение и лимиты",
     description: "Модели по умолчанию и ограничения вывода инструментов.",
     icon: <SlidersHorizontal className="size-4" />,
+  },
+  appearance: {
+    title: "Внешний вид",
+    description: "Масштаб интерфейса: текст, отступы и элементы управления.",
+    icon: <Type className="size-4" />,
   },
   builtin: {
     title: "Инструменты рантайма",
@@ -109,6 +117,7 @@ export function SettingsPanel() {
   const truncateHeadLines = useApp((state) => state.truncateHeadLines);
   const truncateTailLines = useApp((state) => state.truncateTailLines);
   const warmSpare = useApp((state) => state.warmSpare);
+  const uiScale = useApp((state) => state.uiScale);
   const refreshPi = useApp((state) => state.refreshPi);
   const refreshSkills = useApp((state) => state.refreshSkills);
   const refreshPrompts = useApp((state) => state.refreshPrompts);
@@ -118,6 +127,7 @@ export function SettingsPanel() {
   const setBtwModel = useApp((state) => state.setBtwModel);
   const setTruncation = useApp((state) => state.setTruncation);
   const setWarmSpare = useApp((state) => state.setWarmSpare);
+  const setUiScale = useApp((state) => state.setUiScale);
 
   const [section, setSection] = useState<SettingsSection>("connections");
   const [checkingPi, setCheckingPi] = useState(false);
@@ -232,6 +242,15 @@ export function SettingsPanel() {
                 badge={globalRules.trim() ? "on" : "off"}
               />
             </NavGroup>
+            <NavGroup label="Интерфейс">
+              <NavItem
+                active={section === "appearance"}
+                onClick={() => setSection("appearance")}
+                icon={<Type className="size-3.5" />}
+                label="Внешний вид"
+                badge={`${Math.round(uiScale * 100)}%`}
+              />
+            </NavGroup>
             <NavGroup label="Безопасность и среда">
               <NavItem
                 active={section === "masking"}
@@ -268,6 +287,7 @@ export function SettingsPanel() {
                   skillCount={globalSkills.length + templates.length}
                   promptCount={prompts.length}
                   rulesTokens={rulesTokens}
+                  uiScale={uiScale}
                 />
               </div>
               <p className="mt-1.5 max-w-[640px] text-[11.5px] leading-relaxed text-muted-foreground">
@@ -331,6 +351,9 @@ export function SettingsPanel() {
               {section === "prompts" ? <PromptsSection /> : null}
               {section === "rules" ? <RulesSection /> : null}
               {section === "masking" ? <MaskingSection /> : null}
+              {section === "appearance" ? (
+                <AppearanceSection uiScale={uiScale} onChange={(scale) => void setUiScale(scale)} />
+              ) : null}
               {section === "runtime" ? (
                 <RuntimeSection
                   pi={pi}
@@ -407,6 +430,7 @@ function SectionStatus({
   skillCount,
   promptCount,
   rulesTokens,
+  uiScale,
 }: {
   section: SettingsSection;
   pi?: string;
@@ -416,6 +440,7 @@ function SectionStatus({
   skillCount: number;
   promptCount: number;
   rulesTokens: number;
+  uiScale: number;
 }) {
   if (section === "connections") {
     return <Badge variant="outline" size="xs">SQLite</Badge>;
@@ -448,6 +473,9 @@ function SectionStatus({
   }
   if (section === "masking") {
     return <Badge variant="success" size="xs">включено</Badge>;
+  }
+  if (section === "appearance") {
+    return <Badge variant="outline" size="xs">{Math.round(uiScale * 100)}%</Badge>;
   }
   if (section === "behavior") {
     return <Badge variant="outline" size="xs">runtime</Badge>;
@@ -501,6 +529,84 @@ function SettingRow({
       </div>
       <div className="shrink-0">{control}</div>
     </div>
+  );
+}
+
+const UI_SCALE_PRESETS = [0.9, 1, 1.1, 1.2, 1.3] as const;
+
+function AppearanceSection({
+  uiScale,
+  onChange,
+}: {
+  uiScale: number;
+  onChange: (scale: number) => void;
+}) {
+  const percent = Math.round(uiScale * 100);
+  const adjust = (delta: number) => {
+    const next = stepUiScale(uiScale, delta);
+    if (next !== uiScale) onChange(next);
+  };
+
+  return (
+    <Card
+      title="Масштаб интерфейса"
+      description="Размер текста, отступов и элементов управления. Применяется сразу и сохраняется в SQLite."
+      action={<Badge variant="outline" size="xs">{percent}%</Badge>}
+    >
+      <div className="divide-y divide-border/60">
+        <SettingRow
+          label="Пресеты"
+          description="Быстрый выбор типового масштаба."
+          control={
+            <div className="flex items-center gap-1.5">
+              {UI_SCALE_PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  variant={preset === uiScale ? "default" : "outline"}
+                  size="sm"
+                  aria-pressed={preset === uiScale}
+                  onClick={() => onChange(preset)}
+                >
+                  {Math.round(preset * 100)}%
+                </Button>
+              ))}
+            </div>
+          }
+        />
+        <SettingRow
+          label="Точная настройка"
+          description="Шаг 5%, диапазон 85–135%. Ctrl + = / Ctrl + −, сброс — Ctrl + 0."
+          control={
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={() => adjust(-UI_SCALE_STEP)}
+                disabled={uiScale <= UI_SCALE_MIN}
+                aria-label="Уменьшить масштаб"
+              >
+                −
+              </Button>
+              <span className="w-12 text-center font-mono text-xs tabular-nums text-foreground">
+                {percent}%
+              </span>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={() => adjust(UI_SCALE_STEP)}
+                disabled={uiScale >= UI_SCALE_MAX}
+                aria-label="Увеличить масштаб"
+              >
+                +
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onChange(1)}>
+                Сбросить 100%
+              </Button>
+            </div>
+          }
+        />
+      </div>
+    </Card>
   );
 }
 

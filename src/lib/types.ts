@@ -18,6 +18,26 @@ export const THINKING_LEVELS: ThinkingLevel[] = [
   "xhigh",
 ];
 
+/** Supported UI scale range and step; mirrors the constants in `db.rs`. */
+export const UI_SCALE_MIN = 0.85;
+export const UI_SCALE_MAX = 1.35;
+export const UI_SCALE_STEP = 0.05;
+
+/** A scale the backend can persist: inside the range and exactly on a 0.05 step. */
+export function isUiScale(scale: number): boolean {
+  if (!Number.isFinite(scale) || scale < UI_SCALE_MIN || scale > UI_SCALE_MAX) {
+    return false;
+  }
+  const steps = scale / UI_SCALE_STEP;
+  return Math.abs(steps - Math.round(steps)) < 1e-9;
+}
+
+/** Moves one step and clamps to the supported range. */
+export function stepUiScale(scale: number, delta: number): number {
+  const next = Math.round((scale + delta) * 100) / 100;
+  return Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, next));
+}
+
 export type ModelConnection = {
   id: string;
   name: string;
@@ -296,6 +316,8 @@ export type Bootstrap = {
   warmSpare: boolean;
   userName: string;
   userRole: string;
+  /** Global UI scale (`1` = 100 %). */
+  uiScale: number;
   projects: Project[];
   skills: Skill[];
   /** Global rules Markdown; empty when the user has not saved any. */

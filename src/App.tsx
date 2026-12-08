@@ -10,19 +10,26 @@ import { Sidebar } from "@/components/sidebar/sidebar";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useApp } from "@/lib/store";
+import { stepUiScale, UI_SCALE_STEP } from "@/lib/types";
 
 export default function App() {
   const ready = useApp((state) => state.ready);
   const bootError = useApp((state) => state.bootError);
   const theme = useApp((state) => state.theme);
+  const uiScale = useApp((state) => state.uiScale);
   const init = useApp((state) => state.init);
   const newChat = useApp((state) => state.newChat);
   const openPanel = useApp((state) => state.openPanel);
   const closePanel = useApp((state) => state.closePanel);
+  const setUiScale = useApp((state) => state.setUiScale);
 
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--ui-scale", String(uiScale));
+  }, [uiScale]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -44,13 +51,33 @@ export default function App() {
         openPanel("settings");
         return;
       }
+      // Ctrl-only zoom: Alt/Meta combinations belong to the OS or the browser.
+      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          const next = stepUiScale(uiScale, UI_SCALE_STEP);
+          if (next !== uiScale) void setUiScale(next);
+          return;
+        }
+        if (event.key === "-") {
+          event.preventDefault();
+          const next = stepUiScale(uiScale, -UI_SCALE_STEP);
+          if (next !== uiScale) void setUiScale(next);
+          return;
+        }
+        if (event.key === "0") {
+          event.preventDefault();
+          if (uiScale !== 1) void setUiScale(1);
+          return;
+        }
+      }
       if (event.key === "Escape") {
         closePanel();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [newChat, openPanel, closePanel]);
+  }, [newChat, openPanel, closePanel, setUiScale, uiScale]);
 
   if (bootError) {
     return (
