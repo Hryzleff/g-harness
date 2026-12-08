@@ -186,18 +186,14 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             }
         }
         for skill in active_skills(db, project)? {
-            commands.push(SlashCommand {
-                name: format!("skill:{}", skill.slug),
-                description: skill.description.clone(),
-                source: if skill.scope == "global" {
-                    "Global".into()
-                } else {
-                    "Project".into()
-                },
-                kind: "skill".into(),
-                argument_hint: None,
-                path: None,
-            });
+            commands.push(skill_command(skill));
+        }
+    } else {
+        let enabled = db.global_enabled_skill_ids()?;
+        for skill in crate::skills::discover(db.config_dir(), None) {
+            if enabled.iter().any(|id| id == &skill.id) {
+                commands.push(skill_command(skill));
+            }
         }
     }
 
@@ -226,6 +222,21 @@ fn prompt_command(file: PromptFile, source: &str) -> SlashCommand {
         kind: "prompt".into(),
         argument_hint: file.argument_hint,
         path: Some(file.path.display().to_string()),
+    }
+}
+
+fn skill_command(skill: crate::models::Skill) -> SlashCommand {
+    SlashCommand {
+        name: format!("skill:{}", skill.slug),
+        description: skill.description,
+        source: if skill.scope == "global" {
+            "Global".into()
+        } else {
+            "Project".into()
+        },
+        kind: "skill".into(),
+        argument_hint: None,
+        path: None,
     }
 }
 
@@ -283,6 +294,52 @@ mod tests {
     fn write_prompt(path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn no_project_list_shows_only_enabled_global_skills() {
+        let db = Db::open_in_memory().expect("db");
+        let config = db.config_dir().to_path_buf();
+        let enabled = crate::skills::create(
+            &config,
+            "global",
+            None,
+            "deploy-checklist",
+            "Deploy Checklist",
+            "Checklist for global deploys",
+            "Check the deploy.",
+        )
+        .expect("enabled skill");
+        crate::skills::create(
+            &config,
+            "global",
+            None,
+            "disabled-skill",
+            "Disabled Skill",
+            "Must stay hidden",
+            "Hidden.",
+        )
+        .expect("disabled skill");
+        db.set_global_skill_enabled(&enabled.id, true)
+            .expect("enable");
+
+        let commands = list(&db, None).expect("list");
+
+        let skill = commands
+            .iter()
+            .find(|command| command.name == "skill:deploy-checklist")
+            .unwrap_or_else(|| panic!("enabled global skill missing: {commands:#?}"));
+        assert_eq!(skill.kind, "skill");
+        assert_eq!(skill.source, "Global");
+        assert_eq!(skill.description, "Checklist for global deploys");
+        assert!(
+            !commands
+                .iter()
+                .any(|command| command.name == "skill:disabled-skill"),
+            "disabled global skill leaked into the list: {commands:#?}"
+        );
+
+        let _ = std::fs::remove_dir_all(config);
     }
 
     #[test]
