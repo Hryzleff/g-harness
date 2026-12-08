@@ -321,7 +321,6 @@ pub struct SideQuestionContext {
     pub question: String,
     pub thinking_level: String,
     pub history: String,
-    pub servers: Vec<McpServer>,
     pub system_addendum: String,
     pub project_folders: Vec<String>,
     pub project_id: Option<String>,
@@ -1339,6 +1338,10 @@ fn prepare_agent(
     let fallback_dir = session_root.join("workspace");
     std::fs::create_dir_all(&agent_dir)?;
     std::fs::create_dir_all(&fallback_dir)?;
+    // The agent dir survives restarts and upgrades. Remove any MCP catalog left
+    // by an earlier spawn before the caller writes its own: a one-shot `/btw`
+    // never writes one, so a stale file must not smuggle unapproved servers in.
+    let _ = std::fs::remove_file(agent_dir.join("mcp.json"));
     let work_dir = working_dir
         .filter(|path| path.is_dir())
         .map(std::path::Path::to_path_buf)
@@ -2930,7 +2933,6 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
 /// `/btw` uses a one-shot pi process and never touches the main history.
 pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppError> {
     let db = ctx.app.state::<AppState>().db.clone();
-    let db_path = ctx.app.state::<AppState>().config_dir.join("g-harness.db");
     validate_ready(
         &db,
         &ctx.connection_id,
@@ -2941,8 +2943,10 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         .model_connection_with_key(&ctx.connection_id)
         .map_err(|_| AppError::Other("Model connection not found".into()))?;
 
+    // `/btw` runs without the permission extension and without approvals, so
+    // it exposes no MCP tools: the prompt names none and no catalog is written.
     let mut system_text = build_system_text(
-        &ctx.servers,
+        &[],
         &ctx.system_addendum,
         ctx.goal.as_deref(),
         &ctx.builtin,
@@ -2973,16 +2977,6 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         db.config_dir(),
         project.as_ref(),
         &system_text,
-    )?;
-
-    let mcp = mcp_registry::build_pi_mcp_config(
-        &ctx.servers,
-        &db_path,
-        ctx.builtin.enabled(builtin::SEARCH_SESSIONS),
-    )?;
-    std::fs::write(
-        prepared.agent_dir.join("mcp.json"),
-        serde_json::to_string_pretty(&mcp)?,
     )?;
 
     let binary = binary_path().ok_or_else(|| {
@@ -4683,6 +4677,28 @@ mod tests {
             1,
             "the version probe must pin PI_CODING_AGENT_DIR"
         );
+    }
+
+    /// `/btw` has no permission extension, so a loaded MCP server would run
+    /// without a confirmation prompt. The one-shot path must not build or write
+    /// an MCP config, and its prompt must not list servers it cannot use.
+    #[test]
+    fn side_questions_never_load_mcp_servers() {
+        let source = include_str!("pi_bridge.rs");
+        let start = source
+            .find("pub async fn run_side_question(")
+            .expect("run_side_question");
+        let rest = &source[start..];
+        let end = rest
+            .find("\nasync fn collect_pi_text(")
+            .expect("the next top-level item");
+        let body = &rest[..end];
+        for forbidden in ["build_pi_mcp_config", "mcp.json", "ctx.servers"] {
+            assert!(
+                !body.contains(forbidden),
+                "side questions must not configure MCP: found {forbidden}"
+            );
+        }
     }
 
     #[test]

@@ -180,15 +180,44 @@ pub(crate) fn affected_session_ids(sessions: &[Session], project_id: Option<&str
         .collect()
 }
 
+/// Session ids bound to one model connection. Its URL, key, protocol, and
+/// model list are spawn-time inputs, so saving or deleting it invalidates them.
+pub(crate) fn affected_connection_session_ids(
+    sessions: &[Session],
+    connection_id: &str,
+) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|session| session.connection_id == connection_id)
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+/// Ids an invalidation has to restart. A failed session read falls back to
+/// every live process: an unreadable list must never leave warm context on the
+/// old configuration.
+fn invalidation_session_ids(
+    sessions: Result<Vec<Session>, AppError>,
+    live_ids: impl FnOnce() -> Vec<String>,
+    project_id: Option<&str>,
+) -> Vec<String> {
+    match sessions {
+        Ok(sessions) => affected_session_ids(&sessions, project_id),
+        Err(_) => live_ids(),
+    }
+}
+
 fn invalidate_live_context_sessions(
     state: &AppState,
     project_id: Option<&str>,
     mut restart: impl FnMut(&str),
 ) {
-    let Ok(sessions) = state.db.list_sessions(None, None) else {
-        return;
-    };
-    for session_id in affected_session_ids(&sessions, project_id) {
+    let session_ids = invalidation_session_ids(
+        state.db.list_sessions(None, None),
+        || state.pool.live_session_ids(),
+        project_id,
+    );
+    for session_id in session_ids {
         if state.pool.is_alive(&session_id) {
             restart(&session_id);
         }
@@ -198,20 +227,16 @@ fn invalidate_live_context_sessions(
 /// Close a streaming turn (if any), drop the warm process, and tell the UI why
 /// the chat's context restarted. A later prompt spawns cold against the new
 /// configuration.
-fn restart_session_context(app: &AppHandle, state: &AppState, session_id: &str) {
-    state.bridge.abandon_turn(
-        app,
-        &state.db,
-        &state.pool,
-        session_id,
-        "the configuration changed",
-    );
+fn restart_session_context(app: &AppHandle, state: &AppState, session_id: &str, reason: &str) {
+    state
+        .bridge
+        .abandon_turn(app, &state.db, &state.pool, session_id, reason);
     state.pool.drop_session(session_id);
     pi_bridge::emit_now(
         app,
         session_id,
         PiEvent::ContextRestarted {
-            reason: "configuration changed".into(),
+            reason: reason.into(),
         },
     );
 }
@@ -223,15 +248,26 @@ fn invalidate_session_ids(
 ) {
     for session_id in session_ids {
         if state.pool.is_alive(&session_id) {
-            restart_session_context(app, state, &session_id);
+            restart_session_context(app, state, &session_id, "configuration changed");
         }
     }
 }
 
 fn invalidate_session_context(app: &AppHandle, state: &AppState, session_id: &str) {
     if state.pool.is_alive(session_id) {
-        restart_session_context(app, state, session_id);
+        restart_session_context(app, state, session_id, "configuration changed");
     }
+}
+
+/// A model connection's fields are spawn-time inputs; every live chat bound to
+/// it restarts. The fallback mirrors project invalidation: if the session list
+/// is unreadable, every live chat is restarted rather than left stale.
+fn invalidate_connection_context(app: &AppHandle, state: &AppState, connection_id: &str) {
+    let session_ids = match state.db.list_sessions(None, None) {
+        Ok(sessions) => affected_connection_session_ids(&sessions, connection_id),
+        Err(_) => state.pool.live_session_ids(),
+    };
+    invalidate_session_ids(app, state, session_ids);
 }
 
 /// Honest invalidation after a model-visible configuration change. A project
@@ -242,7 +278,7 @@ pub(crate) fn invalidate_project_context(
     project_id: Option<&str>,
 ) {
     invalidate_live_context_sessions(state, project_id, |session_id| {
-        restart_session_context(app, state, session_id)
+        restart_session_context(app, state, session_id, "configuration changed")
     });
 }
 
@@ -506,20 +542,20 @@ pub fn set_session_model(
     let current = state.db.get_session(&session_id)?;
     // The model is baked into the spawn-time configuration; a changed one is a
     // new revision, so the warm process can no longer serve this chat.
-    if current.connection_id != connection_id || current.model_id != model_id {
-        state.bridge.abandon_turn(
-            &app,
-            &state.db,
-            &state.pool,
-            &session_id,
-            "the model was switched",
-        );
-        state.pool.drop_session(&session_id);
-        state.pool.drop_spare();
-    }
+    let changed = current.connection_id != connection_id || current.model_id != model_id;
     state
         .db
-        .set_session_model_selection(&session_id, &connection_id, &model_id)
+        .set_session_model_selection(&session_id, &connection_id, &model_id)?;
+    if changed {
+        if state.pool.is_alive(&session_id) {
+            restart_session_context(&app, &state, &session_id, "the model was switched");
+        } else {
+            // Still remove a dead registration: the next prompt starts clean.
+            state.pool.drop_session(&session_id);
+        }
+        state.pool.drop_spare();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -652,7 +688,8 @@ pub fn update_project(
         state.db.model_connection(connection_id)?;
     }
     let project = state.db.update_project(&project_id, &input)?;
-    state.db.log_audit(
+    invalidate_project_context(&app, &state, Some(&project.id));
+    let _ = state.db.log_audit(
         None,
         Some(&project.id),
         "project_updated",
@@ -663,8 +700,7 @@ pub fn update_project(
             "inheritGlobalRules": project.inherit_global_rules
         })
         .to_string(),
-    )?;
-    invalidate_project_context(&app, &state, Some(&project.id));
+    );
     Ok(project)
 }
 
@@ -1378,25 +1414,30 @@ fn write_warm_spare(
 
 #[tauri::command]
 pub fn upsert_model_connection(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: ModelConnectionInput,
 ) -> Result<ModelConnection, AppError> {
     let connection = state.db.upsert_model_connection(&input)?;
-    state
+    invalidate_connection_context(&app, &state, &connection.id);
+    let _ = state
         .db
-        .log_audit(None, None, "model_connection_saved", &connection.id)?;
+        .log_audit(None, None, "model_connection_saved", &connection.id);
     Ok(connection)
 }
 
 #[tauri::command]
 pub fn delete_model_connection(
+    app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<(), AppError> {
     state.db.delete_model_connection(&connection_id)?;
-    state
+    invalidate_connection_context(&app, &state, &connection_id);
+    let _ = state
         .db
-        .log_audit(None, None, "model_connection_deleted", &connection_id)
+        .log_audit(None, None, "model_connection_deleted", &connection_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1430,6 +1471,7 @@ pub fn list_slash_commands(
 
 #[tauri::command]
 pub fn set_session_goal(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     goal: Option<String>,
@@ -1439,12 +1481,14 @@ pub fn set_session_goal(
         .filter(|goal| !goal.is_empty());
     state.db.set_session_goal(&session_id, goal.as_deref())?;
     let session = state.db.get_session(&session_id)?;
-    state.db.log_audit(
+    // The goal is the top layer of the system prompt and part of the revision.
+    invalidate_session_context(&app, &state, &session_id);
+    let _ = state.db.log_audit(
         Some(&session_id),
         session.project_id.as_deref(),
         "session_goal",
         goal.as_deref().unwrap_or(""),
-    )?;
+    );
     Ok(session)
 }
 
@@ -1502,14 +1546,7 @@ pub async fn run_side_question(
             .map(|project| &project.builtin_overrides)
             .unwrap_or(&empty_overrides),
     )?;
-    let mcp_ids = mcp_registry::effective_mcp_ids(
-        &session.mcp_ids,
-        project
-            .as_ref()
-            .map(|project| project.mcp_ids.as_slice())
-            .unwrap_or_default(),
-    );
-    let snapshot = customizations::build_session(&db, project.as_ref(), &mcp_ids)?;
+    let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
     let system_addendum = snapshot.system_prompt;
     let project_folders = project
         .as_ref()
@@ -1518,7 +1555,6 @@ pub async fn run_side_question(
     let project_name = project.as_ref().map(|project| project.name.clone());
     let project_id = project.as_ref().map(|project| project.id.clone());
 
-    let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
     let history = recent_history(&db, &session_id)?;
 
     let answer = pi_bridge::run_side_question(pi_bridge::SideQuestionContext {
@@ -1529,7 +1565,6 @@ pub async fn run_side_question(
         thinking_level: session.thinking_level.clone(),
         question: question.clone(),
         history,
-        servers,
         system_addendum,
         project_folders,
         project_id,
@@ -3529,6 +3564,75 @@ mod tests {
     }
 
     #[test]
+    fn connection_changes_target_only_sessions_on_that_connection() {
+        let db = Db::open_in_memory().expect("db");
+        let insert = |title: &str, connection_id: &str| {
+            db.insert_session(&NewSession {
+                title,
+                connection_id,
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session")
+        };
+        let first = insert("First", "conn-a");
+        let second = insert("Second", "conn-a");
+        let other = insert("Other", "conn-b");
+        let sessions = db.list_sessions(None, None).expect("sessions");
+
+        let mut ids = affected_connection_session_ids(&sessions, "conn-a");
+        ids.sort();
+        let mut expected = vec![first.id, second.id];
+        expected.sort();
+        assert_eq!(ids, expected, "only sessions on the saved connection");
+        assert!(!ids.contains(&other.id));
+        assert!(affected_connection_session_ids(&sessions, "conn-missing").is_empty());
+    }
+
+    #[test]
+    fn invalidation_falls_back_to_live_sessions_when_the_list_fails() {
+        // An unreadable session table must not leave warm processes on the old
+        // configuration: every live chat is restarted instead.
+        let ids = invalidation_session_ids(
+            Err(AppError::Other("session list unavailable".into())),
+            || vec!["live-a".to_string(), "live-b".to_string()],
+            Some("project"),
+        );
+        assert_eq!(ids, vec!["live-a", "live-b"]);
+
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Fallback".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Listed",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        let sessions = db.list_sessions(None, None).expect("sessions");
+        let ids = invalidation_session_ids(
+            Ok(sessions),
+            || panic!("fallback must be lazy"),
+            Some(&project.id),
+        );
+        assert_eq!(ids, vec![session.id]);
+    }
+
+    #[test]
     fn invalidation_is_a_noop_without_live_sessions() {
         let db = Db::open_in_memory().expect("db");
         let project = db
@@ -3602,6 +3706,18 @@ mod tests {
         assert!(!state.pool.is_alive(&cold.id));
 
         state.pool.drop_session(&live.id);
+    }
+
+    #[test]
+    fn side_questions_build_context_without_mcp() {
+        let source = include_str!("commands.rs");
+        let body = command_body(source, "run_side_question");
+        for forbidden in ["effective_mcp_ids", "active_servers", "servers:"] {
+            assert!(
+                !body.contains(forbidden),
+                "run_side_question must not plumb MCP into /btw: found {forbidden}"
+            );
+        }
     }
 
     /// Source text of one top-level command function, from its signature to its
@@ -3732,6 +3848,22 @@ mod tests {
             (
                 "set_session_mcp",
                 "invalidate_session_context(&app, &state, &session_id);",
+            ),
+            (
+                "set_session_model",
+                "restart_session_context(&app, &state, &session_id, \"the model was switched\");",
+            ),
+            (
+                "set_session_goal",
+                "invalidate_session_context(&app, &state, &session_id);",
+            ),
+            (
+                "upsert_model_connection",
+                "invalidate_connection_context(&app, &state, &connection.id);",
+            ),
+            (
+                "delete_model_connection",
+                "invalidate_connection_context(&app, &state, &connection_id);",
             ),
         ];
         for (command, expected) in wiring {

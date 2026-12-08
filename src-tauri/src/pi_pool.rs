@@ -846,6 +846,10 @@ pub fn ensure_reaper(pool: &Arc<PiPool>, bridge: &Arc<crate::pi_bridge::PiBridge
 pub const BUSY_STREAMING: &str = "a turn is still streaming";
 pub const BUSY_COMPACTING: &str = "a context compaction is running";
 
+fn runtime_is_alive(runtime: &PiRuntime) -> bool {
+    !runtime.is_dead() && matches!(lock(&runtime.child).try_wait(), Ok(None))
+}
+
 /// The live processes, one per chat, and the pool bookkeeping that decides when
 /// one is evicted. `deferStart` is implicit: nothing is spawned until a runtime
 /// is registered, so a chat that never sends a prompt costs no process.
@@ -901,11 +905,23 @@ impl PiPool {
     /// own is reported dead here but stays registered until [`Self::drop_session`],
     /// so the caller can still tell "crashed" from "never started".
     pub fn is_alive(&self, session_id: &str) -> bool {
-        let Some(runtime) = self.get(session_id) else {
-            return false;
-        };
-        let alive = !runtime.is_dead() && matches!(lock(&runtime.child).try_wait(), Ok(None));
-        alive
+        self.get(session_id)
+            .is_some_and(|runtime| runtime_is_alive(&runtime))
+    }
+
+    /// Every chat with a process that has not exited. Invalidation falls back
+    /// to this set when SQLite cannot say which sessions a change affects: a
+    /// stale warm context must not survive an unreadable session list.
+    pub fn live_session_ids(&self) -> Vec<String> {
+        let runtimes: Vec<(String, Arc<PiRuntime>)> = lock(&self.runtimes)
+            .iter()
+            .map(|(session_id, runtime)| (session_id.clone(), runtime.clone()))
+            .collect();
+        runtimes
+            .into_iter()
+            .filter(|(_, runtime)| runtime_is_alive(runtime))
+            .map(|(session_id, _)| session_id)
+            .collect()
     }
 
     pub fn is_busy(&self, session_id: &str) -> bool {
@@ -1699,6 +1715,16 @@ mod tests {
             PathBuf::from("C:/rt/pi/s1/sessions"),
             session_id.to_string(),
         )
+    }
+
+    #[test]
+    fn live_session_ids_reports_only_running_chats() {
+        let pool = PiPool::new();
+        assert!(pool.live_session_ids().is_empty());
+        pool.register("s1", idle_runtime("s1", ConfigRevision(1)));
+        assert_eq!(pool.live_session_ids(), vec!["s1".to_string()]);
+        pool.drop_session("s1");
+        assert!(pool.live_session_ids().is_empty());
     }
 
     #[tokio::test]

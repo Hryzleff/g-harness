@@ -123,12 +123,11 @@ Notes:
   app stores, so a later cold start can reattach to it.
 - `--no-session` is valid only for the one-shot `/btw` side question. A chat process is never
   started with it.
-- `--no-builtin-tools` and `--no-extensions` leave the agent with only `read`, `grep`, `find`,
+- `--no-builtin-tools` and `--no-extensions` leave a chat agent with only `read`, `grep`, `find`,
   `ls`, and MCP tools: no `bash`, `edit`, or `write`, and no third-party extensions. The single
   loaded extension is `harness-permissions.ts`, which asks the UI to confirm non-read-only MCP
-  calls in `manual` and `smart` execution modes; `auto` skips the prompt. `/btw` uses the same
-  read-only built-in tools and may load MCP servers, but runs without `harness-permissions.ts`;
-  therefore its MCP calls are not UI-confirmed (side question is intended for read-only context).
+  calls in `manual` and `smart` execution modes; `auto` skips the prompt. `/btw` uses only the
+  read-only built-in tools and loads no MCP servers, so no unconfirmed MCP call is possible.
 - `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own. The
   harness never reads them either; the composed `--system-prompt` is the only context source.
 - `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`,
@@ -211,12 +210,13 @@ sees or how the process is configured:
 
 The context-restart commands — skill CRUD, duplicate, import or fork, prompt CRUD, global or
 project rules, rule-file toggle or inheritance, built-in tool override, MCP catalog or per-chat
-MCP change, thinking or execution mode, project folders, and moving a chat between projects — close
-any in-flight turn, drop the affected live process, and emit `context_restarted { reason }`
-immediately. The next prompt spawns cold against the new revision; the UI never sees a silent
-restart. A revision mismatch detected at spawn time emits the same event before the replacement
-process starts. Model switching and goal edits are not yet in that immediate set: a model switch
-drops the warm process, and a goal edit reaches the next spawn as a revision mismatch.
+MCP change, thinking or execution mode, session goal, model switch, model-connection save or
+delete, project folders, and moving a chat between projects — close any in-flight turn, drop the
+affected live process, and emit `context_restarted { reason }` immediately. A model-connection
+save or delete restarts every live chat bound to that connection; an unreadable session list
+restarts every live chat rather than leaving stale warm context. The next prompt spawns cold
+against the new revision; the UI never sees a silent restart. A revision mismatch detected at
+spawn time emits the same event before the replacement process starts.
 
 ## models.json
 
@@ -476,7 +476,7 @@ Before starting `pi`, the harness assembles a layered system prompt:
    them; the inheritance state is explicit in the prompt;
 5. active global, project, and repo skills — one line each: name, description, and the absolute
    path of the skill's `SKILL.md`, so the agent can read the full text with its `read` tool;
-6. the catalog of active MCP servers for that chat;
+6. the catalog of active MCP servers for that chat (a `/btw` side question gets none);
 7. sandbox limits.
 
 A chat without a project uses the global profile: global rules plus globally enabled skills.
