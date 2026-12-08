@@ -414,6 +414,17 @@ fn owned_skill_id(scope: &str, project_id: Option<&str>, slug: &str) -> String {
     }
 }
 
+/// Only a project-scoped write may carry a project id. Every other scope drops
+/// the caller's id before a path or ID is built, so a stray `projectId` cannot
+/// touch a project store, enablement row, or audit entry.
+fn normalized_project_id<'a>(scope: &str, project_id: Option<&'a str>) -> Option<&'a str> {
+    if scope == "project" {
+        project_id
+    } else {
+        None
+    }
+}
+
 /// Creates a skill under an owned global or project store. Existing slugs are
 /// a typed error; repo scope is rejected before any path is built.
 pub fn create(
@@ -430,6 +441,7 @@ pub fn create(
     if name.is_empty() {
         return Err(AppError::Other("Skill name is required".into()));
     }
+    let project_id = normalized_project_id(scope, project_id);
     let root = owned_skills_dir(config_dir, scope, project_id)?;
     let dir = root.join(slug);
     let path = dir.join("SKILL.md");
@@ -536,6 +548,7 @@ pub fn import_file(
     source: &Path,
     slug: Option<&str>,
 ) -> Result<Skill, AppError> {
+    let project_id = normalized_project_id(scope, project_id);
     if !source
         .extension()
         .and_then(|extension| extension.to_str())
@@ -908,6 +921,7 @@ mod tests {
         assert_eq!(created.id, "global:review");
         assert_eq!(created.slug, "review");
         assert_eq!(created.scope, "global");
+        assert!(!created.enabled, "a new skill starts disabled");
         assert_eq!(created.name, "Review");
         assert_eq!(created.description, "Checks code");
         assert_eq!(created.instructions.trim(), "Read the diff.");
@@ -932,6 +946,8 @@ mod tests {
             "-leading".to_string(),
             "Upper".to_string(),
             "space slug".to_string(),
+            "a:b".to_string(),
+            ":".to_string(),
             String::new(),
         ];
         unsafe_slugs.push("a".repeat(65));
@@ -946,6 +962,89 @@ mod tests {
             "repo skills are read-only"
         );
         assert!(!config.join("skills/a").exists());
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_global_scope_ignores_a_stray_project_id() {
+        let config = temp_dir("gh-crud");
+        let created = create(
+            &config,
+            "global",
+            Some("prj-stray"),
+            "review",
+            "Review",
+            "",
+            "Body.",
+        )
+        .expect("create");
+        assert_eq!(created.id, "global:review");
+        assert_eq!(created.project_id, None);
+        assert!(!created.enabled);
+        assert!(config.join("skills/review/SKILL.md").is_file());
+        assert!(
+            !config.join("projects").exists(),
+            "a global create must not create a project store"
+        );
+
+        let sources = temp_dir("gh-crud-src");
+        let source = sources.join("incoming.md");
+        std::fs::write(
+            &source,
+            "---\nname: Imported Skill\ndescription: From file\n---\n\nUse it.\n",
+        )
+        .expect("source");
+        let imported =
+            import_file(&config, "global", Some("prj-stray"), &source, None).expect("import");
+        assert_eq!(imported.id, "global:imported-skill");
+        assert_eq!(imported.project_id, None);
+        assert!(!imported.enabled);
+        assert!(config.join("skills/imported-skill/SKILL.md").is_file());
+        assert!(
+            !config.join("projects").exists(),
+            "a global import must not create a project store"
+        );
+
+        let _ = std::fs::remove_dir_all(sources);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn crud_project_scope_rejects_traversing_project_ids() {
+        let config = temp_dir("gh-crud");
+        let sources = temp_dir("gh-crud-src");
+        let source = sources.join("incoming.md");
+        std::fs::write(&source, "---\nname: Incoming\n---\n\nBody.\n").expect("source");
+        for project_id in ["..", "../escape", "a/b", "a\\b", ""] {
+            let error = create(
+                &config,
+                "project",
+                Some(project_id),
+                "review",
+                "Review",
+                "",
+                "x",
+            )
+            .expect_err(&format!("project id {project_id:?} must be rejected"));
+            assert!(
+                error.to_string().contains("Invalid project id"),
+                "{project_id:?}: {error}"
+            );
+            let error = import_file(&config, "project", Some(project_id), &source, Some("copy"))
+                .expect_err(&format!(
+                    "import project id {project_id:?} must be rejected"
+                ));
+            assert!(
+                error.to_string().contains("Invalid project id"),
+                "{project_id:?}: {error}"
+            );
+        }
+        assert!(
+            !config.join("projects").exists(),
+            "a rejected project id must not create a project store"
+        );
+
+        let _ = std::fs::remove_dir_all(sources);
         let _ = std::fs::remove_dir_all(config);
     }
 
@@ -1004,6 +1103,7 @@ mod tests {
         .expect("create");
         assert_eq!(created.id, format!("project:{}:weekly-report", project.id));
         assert_eq!(created.project_id.as_deref(), Some(project.id.as_str()));
+        assert!(!created.enabled, "a new skill starts disabled");
         assert!(db
             .config_dir()
             .join("projects")
@@ -1055,6 +1155,7 @@ mod tests {
         .expect("source");
         let imported = import_file(&config, "global", None, &source, None).expect("import");
         assert_eq!(imported.id, "global:imported-skill");
+        assert!(!imported.enabled, "a new import starts disabled");
         assert_eq!(imported.slug, "imported-skill");
         assert_eq!(imported.name, "Imported Skill");
         assert_eq!(imported.description, "From file");

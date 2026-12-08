@@ -185,16 +185,14 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
                 commands.push(prompt_command(file, "Project"));
             }
         }
-        for skill in active_skills(db, project)? {
-            commands.push(skill_command(skill));
-        }
+        push_skill_commands(&mut commands, active_skills(db, project)?);
     } else {
         let enabled = db.global_enabled_skill_ids()?;
-        for skill in crate::skills::discover(db.config_dir(), None) {
-            if enabled.iter().any(|id| id == &skill.id) {
-                commands.push(skill_command(skill));
-            }
-        }
+        let skills = crate::skills::discover(db.config_dir(), None)
+            .into_iter()
+            .filter(|skill| enabled.iter().any(|id| id == &skill.id))
+            .collect();
+        push_skill_commands(&mut commands, skills);
     }
 
     let mut seen: HashSet<String> = HashSet::new();
@@ -238,6 +236,21 @@ fn skill_command(skill: crate::models::Skill) -> SlashCommand {
         argument_hint: None,
         path: None,
     }
+}
+
+fn skill_scope_rank(scope: &str) -> u8 {
+    match scope {
+        "project" => 0,
+        "repo" => 1,
+        _ => 2,
+    }
+}
+
+/// Project store, repo, then global before the case-insensitive dedupe, so a
+/// project skill always shadows a same-slug repo or global skill in `/skill`.
+fn push_skill_commands(commands: &mut Vec<SlashCommand>, mut skills: Vec<crate::models::Skill>) {
+    skills.sort_by_key(|skill| skill_scope_rank(&skill.scope));
+    commands.extend(skills.into_iter().map(skill_command));
 }
 
 fn active_skills(db: &Db, project: &Project) -> Result<Vec<crate::models::Skill>, AppError> {
@@ -339,6 +352,65 @@ mod tests {
             "disabled global skill leaked into the list: {commands:#?}"
         );
 
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn project_skill_wins_a_global_slug_collision() {
+        use crate::models::CreateProjectInput;
+
+        let db = Db::open_in_memory().expect("db");
+        let config = db.config_dir().to_path_buf();
+        let repo = temp_dir("collision-repo");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Collision".into(),
+                description: String::new(),
+                folders: vec![repo.display().to_string()],
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let global = crate::skills::create(
+            &config,
+            "global",
+            None,
+            "shared",
+            "Global Shared",
+            "Global copy",
+            "Global body.",
+        )
+        .expect("global skill");
+        let local = crate::skills::create(
+            &config,
+            "project",
+            Some(&project.id),
+            "shared",
+            "Project Shared",
+            "Project copy",
+            "Project body.",
+        )
+        .expect("project skill");
+        db.set_global_skill_enabled(&global.id, true)
+            .expect("enable global");
+        db.set_project_skill_enabled(&project.id, &global.id, true)
+            .expect("enable global in project");
+        db.set_project_skill_enabled(&project.id, &local.id, true)
+            .expect("enable project");
+
+        let commands = list(&db, Some(&project.id)).expect("list");
+        let matches: Vec<&SlashCommand> = commands
+            .iter()
+            .filter(|command| command.name == "skill:shared")
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "one command per case-insensitive slug: {commands:#?}"
+        );
+        assert_eq!(matches[0].source, "Project", "{commands:#?}");
+        assert_eq!(matches[0].description, "Project copy", "{commands:#?}");
+
+        let _ = std::fs::remove_dir_all(repo);
         let _ = std::fs::remove_dir_all(config);
     }
 

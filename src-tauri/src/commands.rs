@@ -175,17 +175,16 @@ pub fn skill_prompt_block(skill_name: &str, instructions: &str, user_args: &str)
 /// Returns the prompt block and the user arguments; anything else (unknown
 /// slash text, a disabled skill) is an ordinary prompt for the caller.
 ///
-/// The slug is matched exactly, and collisions resolve in the spec's order:
-/// project store, repo store, then global. The caller's discovery list may be
-/// sorted however it likes; this function owns the precedence.
+/// The slug is matched exactly against the stored `Skill.slug`, without
+/// re-validating it: discovery accepts repo folder names such as `MySkill` or
+/// `a_b`, and those must remain activatable. Collisions resolve in the spec's
+/// order: project store, repo store, then global. The caller's discovery list
+/// may be sorted however it likes; this function owns the precedence.
 pub fn skill_turn(text: &str, skills: &[crate::models::Skill]) -> Option<(String, String)> {
     let rest = text.strip_prefix("/skill:")?;
     let mut parts = rest.splitn(2, char::is_whitespace);
     let slug = parts.next().unwrap_or_default().trim();
     let args = parts.next().unwrap_or_default().trim();
-    if crate::skills::validate_slug(slug).is_err() {
-        return None;
-    }
     let skill = ["project", "repo", "global"].iter().find_map(|scope| {
         skills
             .iter()
@@ -198,6 +197,22 @@ pub fn skill_turn(text: &str, skills: &[crate::models::Skill]) -> Option<(String
     };
     let block = skill_prompt_block(&skill.name, &skill.instructions, &user_args);
     Some((block, user_args))
+}
+
+/// The DB-backed half of `/skill:` resolution: enabled skills for the chat's
+/// project, or enabled global skills when the chat has no project. `send_prompt`
+/// and its tests share this path, so no-project resolution is testable without
+/// spawning pi.
+fn resolve_skill_turn(
+    db: &Db,
+    project: Option<&crate::models::Project>,
+    text: &str,
+) -> Result<Option<(String, String)>, AppError> {
+    if !text.starts_with("/skill:") {
+        return Ok(None);
+    }
+    let skills = list_skills_for(db, project)?;
+    Ok(skill_turn(text, &skills))
 }
 
 /// Manual `/compact`: forwards pi's native command to the pooled process,
@@ -1151,12 +1166,9 @@ pub async fn send_prompt(
     // turn and replace it again on the next one.
     let mut prompt_text = text.clone();
     let mut skill_block = String::new();
-    if text.starts_with("/skill:") {
-        let skills = list_skills_for(&db, project.as_ref())?;
-        if let Some((block, user_args)) = skill_turn(&text, &skills) {
-            skill_block = block;
-            prompt_text = user_args;
-        }
+    if let Some((block, user_args)) = resolve_skill_turn(&db, project.as_ref(), &text)? {
+        skill_block = block;
+        prompt_text = user_args;
     }
     let project_folders = project
         .as_ref()
@@ -2419,6 +2431,71 @@ mod tests {
         let mut renamed = test_skill("Reviewer", "Body.");
         renamed.slug = "code-review".into();
         let (_, _) = skill_turn("/skill:code-review", &[renamed]).expect("slug wins");
+    }
+
+    #[test]
+    fn skill_turn_matches_stored_repo_slugs_without_revalidating() {
+        // Discovery takes the folder name verbatim; `MySkill` and `a_b` are
+        // discoverable repo slugs even though create() would reject them.
+        let mut mixed = test_skill("MySkill", "Mixed-case repo body.");
+        mixed.scope = "repo".into();
+        mixed.slug = "MySkill".into();
+        let mut underscored = test_skill("a_b", "Underscore repo body.");
+        underscored.scope = "repo".into();
+        underscored.slug = "a_b".into();
+        let skills = vec![mixed, underscored];
+
+        let (block, _) = skill_turn("/skill:MySkill go", &skills).expect("mixed-case repo slug");
+        assert!(block.contains("Mixed-case repo body."), "{block}");
+        let (block, _) = skill_turn("/skill:a_b go", &skills).expect("underscore repo slug");
+        assert!(block.contains("Underscore repo body."), "{block}");
+        assert!(
+            skill_turn("/skill:myskill go", &skills).is_none(),
+            "matching stays exact and case-sensitive"
+        );
+        assert!(
+            skill_turn("/skill:a-b go", &skills).is_none(),
+            "matching stays exact and case-sensitive"
+        );
+    }
+
+    #[test]
+    fn no_project_skill_turn_resolves_an_enabled_global_skill() {
+        let db = Db::open_in_memory().expect("db");
+        let skill = crate::skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "global-one",
+            "Global One",
+            "Global desc",
+            "Global body.",
+        )
+        .expect("create");
+        assert!(
+            resolve_skill_turn(&db, None, "/skill:global-one now")
+                .expect("resolve")
+                .is_none(),
+            "a disabled global skill must not resolve"
+        );
+        db.set_global_skill_enabled(&skill.id, true)
+            .expect("enable");
+
+        let (block, args) = resolve_skill_turn(&db, None, "/skill:global-one now")
+            .expect("resolve")
+            .expect("enabled global skill");
+        assert_eq!(args, "now");
+        assert_eq!(
+            block,
+            "## Activated skill: Global One\nGlobal body.\n\nnow\n"
+        );
+        assert!(resolve_skill_turn(&db, None, "plain text")
+            .expect("resolve")
+            .is_none());
+
+        let config = db.config_dir().to_path_buf();
+        drop(db);
+        let _ = std::fs::remove_dir_all(config);
     }
 
     fn insert_test_project(db: &Db, folder: &Path) -> crate::models::Project {
