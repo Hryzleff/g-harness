@@ -165,6 +165,85 @@ fn ensure_not_busy(pool: &pi_pool::PiPool, session_id: &str) -> Result<(), AppEr
     }
 }
 
+/// Session ids touched by a configuration change: one project's sessions, or
+/// every session for a global change.
+pub(crate) fn affected_session_ids(sessions: &[Session], project_id: Option<&str>) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|session| match project_id {
+            Some(project_id) => session.project_id.as_deref() == Some(project_id),
+            None => true,
+        })
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+fn invalidate_live_context_sessions(
+    state: &AppState,
+    project_id: Option<&str>,
+    mut restart: impl FnMut(&str),
+) {
+    let Ok(sessions) = state.db.list_sessions(None, None) else {
+        return;
+    };
+    for session_id in affected_session_ids(&sessions, project_id) {
+        if state.pool.is_alive(&session_id) {
+            restart(&session_id);
+        }
+    }
+}
+
+/// Close a streaming turn (if any), drop the warm process, and tell the UI why
+/// the chat's context restarted. A later prompt spawns cold against the new
+/// configuration.
+fn restart_session_context(app: &AppHandle, state: &AppState, session_id: &str) {
+    state.bridge.abandon_turn(
+        app,
+        &state.db,
+        &state.pool,
+        session_id,
+        "the configuration changed",
+    );
+    state.pool.drop_session(session_id);
+    pi_bridge::emit_now(
+        app,
+        session_id,
+        PiEvent::ContextRestarted {
+            reason: "configuration changed".into(),
+        },
+    );
+}
+
+fn invalidate_session_ids(
+    app: &AppHandle,
+    state: &AppState,
+    session_ids: impl IntoIterator<Item = String>,
+) {
+    for session_id in session_ids {
+        if state.pool.is_alive(&session_id) {
+            restart_session_context(app, state, &session_id);
+        }
+    }
+}
+
+fn invalidate_session_context(app: &AppHandle, state: &AppState, session_id: &str) {
+    if state.pool.is_alive(session_id) {
+        restart_session_context(app, state, session_id);
+    }
+}
+
+/// Honest invalidation after a model-visible configuration change. A project
+/// change closes that project's live chats; `None` closes every live chat.
+pub(crate) fn invalidate_project_context(
+    app: &AppHandle,
+    state: &AppState,
+    project_id: Option<&str>,
+) {
+    invalidate_live_context_sessions(state, project_id, |session_id| {
+        restart_session_context(app, state, session_id)
+    });
+}
+
 /// Prompt block of one `/skill:` turn: the activated skill sits above the user's
 /// arguments in the turn prompt. It must never go into `system_addendum`, which
 /// is hashed into `ConfigRevision` (`rules_text`): a skill injected there would
@@ -442,6 +521,7 @@ pub fn set_session_model(
 
 #[tauri::command]
 pub fn set_session_thinking(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     level: String,
@@ -449,11 +529,14 @@ pub fn set_session_thinking(
     if !THINKING_LEVELS.contains(&level.as_str()) {
         return Err(AppError::Other("Unknown thinking level".into()));
     }
-    state.db.set_session_thinking(&session_id, &level)
+    state.db.set_session_thinking(&session_id, &level)?;
+    invalidate_session_context(&app, &state, &session_id);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn set_session_execution_mode(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     mode: String,
@@ -461,7 +544,9 @@ pub fn set_session_execution_mode(
     if !EXECUTION_MODES.contains(&mode.as_str()) {
         return Err(AppError::Other("Unknown execution mode".into()));
     }
-    state.db.set_session_execution_mode(&session_id, &mode)
+    state.db.set_session_execution_mode(&session_id, &mode)?;
+    invalidate_session_context(&app, &state, &session_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -482,15 +567,22 @@ pub fn set_default_model(
 
 #[tauri::command]
 pub fn set_session_mcp(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     mcp_ids: Vec<String>,
 ) -> Result<(), AppError> {
-    state.db.set_session_mcp(&session_id, &mcp_ids)
+    let before = state.db.get_session(&session_id)?.mcp_ids;
+    state.db.set_session_mcp(&session_id, &mcp_ids)?;
+    if before != mcp_ids {
+        invalidate_session_context(&app, &state, &session_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn move_session_to_project(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     project_id: Option<String>,
@@ -506,7 +598,9 @@ pub fn move_session_to_project(
         project_id.as_deref(),
         "session_moved",
         "",
-    )
+    )?;
+    invalidate_session_context(&app, &state, &session_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -536,6 +630,7 @@ fn create_project_for(db: &Db, input: CreateProjectInput) -> Result<Project, App
 
 #[tauri::command]
 pub fn update_project(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     input: UpdateProjectInput,
@@ -566,6 +661,7 @@ pub fn update_project(
         })
         .to_string(),
     )?;
+    invalidate_project_context(&app, &state, Some(&project.id));
     Ok(project)
 }
 
@@ -575,18 +671,25 @@ pub fn get_global_rules(state: State<'_, AppState>) -> Result<String, AppError> 
 }
 
 #[tauri::command]
-pub fn set_global_rules(state: State<'_, AppState>, markdown: String) -> Result<(), AppError> {
+pub fn set_global_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    markdown: String,
+) -> Result<(), AppError> {
     state.db.set_global_rules(&markdown)?;
     state.db.log_audit(
         None,
         None,
         "global_rules_updated",
         &serde_json::json!({ "chars": markdown.chars().count() }).to_string(),
-    )
+    )?;
+    invalidate_project_context(&app, &state, None);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn toggle_project_rule_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     path: String,
@@ -603,11 +706,14 @@ pub fn toggle_project_rule_file(
         Some(&project_id),
         "rule_file_toggled",
         &serde_json::json!({ "path": path, "enabled": enabled }).to_string(),
-    )
+    )?;
+    invalidate_project_context(&app, &state, Some(&project_id));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn set_project_inherit_global_rules(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     inherit: bool,
@@ -620,19 +726,35 @@ pub fn set_project_inherit_global_rules(
         Some(&project_id),
         "rules_inheritance_changed",
         if inherit { "1" } else { "0" },
-    )
+    )?;
+    invalidate_project_context(&app, &state, Some(&project_id));
+    Ok(())
 }
 
 #[tauri::command]
-pub fn delete_project(state: State<'_, AppState>, project_id: String) -> Result<(), AppError> {
+pub fn delete_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<(), AppError> {
+    // The FK clears `sessions.project_id`; collect the chats before the delete
+    // so they can be restarted against the global profile.
+    let affected = state
+        .db
+        .list_sessions(None, None)
+        .map(|sessions| affected_session_ids(&sessions, Some(&project_id)))
+        .unwrap_or_default();
     state.db.delete_project(&project_id)?;
     state
         .db
-        .log_audit(None, None, "project_deleted", &project_id)
+        .log_audit(None, None, "project_deleted", &project_id)?;
+    invalidate_session_ids(&app, &state, affected);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn add_project_folder(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     folder_path: String,
@@ -642,16 +764,20 @@ pub fn add_project_folder(
     state
         .db
         .log_audit(None, Some(&project_id), "folder_added", &folder)?;
+    invalidate_project_context(&app, &state, Some(&project_id));
     Ok(project)
 }
 
 #[tauri::command]
 pub fn remove_project_folder(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     folder_path: String,
 ) -> Result<Project, AppError> {
-    state.db.remove_project_folder(&project_id, &folder_path)
+    let project = state.db.remove_project_folder(&project_id, &folder_path)?;
+    invalidate_project_context(&app, &state, Some(&project_id));
+    Ok(project)
 }
 
 #[tauri::command]
@@ -770,6 +896,7 @@ pub fn list_all_skills(state: State<'_, AppState>) -> Result<Vec<Skill>, AppErro
 
 #[tauri::command]
 pub fn create_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: CreateSkillInput,
 ) -> Result<Skill, AppError> {
@@ -796,11 +923,14 @@ pub fn create_skill(
         "skill_created",
         &skill.name,
     )?;
-    with_enablement(&state.db, skill)
+    let skill = with_enablement(&state.db, skill)?;
+    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    Ok(skill)
 }
 
 #[tauri::command]
 pub fn update_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: UpdateSkillInput,
 ) -> Result<Skill, AppError> {
@@ -819,16 +949,27 @@ pub fn update_skill(
         "skill_updated",
         &skill.name,
     )?;
-    with_enablement(&state.db, skill)
+    let skill = with_enablement(&state.db, skill)?;
+    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    Ok(skill)
 }
 
 #[tauri::command]
-pub fn delete_skill(state: State<'_, AppState>, skill_id: String) -> Result<(), AppError> {
-    delete_skill_for(&state.db, &skill_id)
+pub fn delete_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<(), AppError> {
+    let projects = state.db.projects()?;
+    let (skill, _) = crate::skills::resolve_skill(state.db.config_dir(), &projects, &skill_id)?;
+    delete_skill_for(&state.db, &skill_id)?;
+    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    Ok(())
 }
 
 #[tauri::command]
 pub fn duplicate_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     skill_id: String,
     new_slug: String,
@@ -841,11 +982,14 @@ pub fn duplicate_skill(
         "skill_duplicated",
         &skill.name,
     )?;
-    with_enablement(&state.db, skill)
+    let skill = with_enablement(&state.db, skill)?;
+    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    Ok(skill)
 }
 
 #[tauri::command]
 pub fn import_skill_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     scope: String,
     project_id: Option<String>,
@@ -871,35 +1015,46 @@ pub fn import_skill_file(
         "skill_imported",
         &skill.name,
     )?;
-    with_enablement(&state.db, skill)
+    let skill = with_enablement(&state.db, skill)?;
+    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    Ok(skill)
 }
 
 #[tauri::command]
 pub fn fork_skill_to_project(
+    app: AppHandle,
     state: State<'_, AppState>,
     skill_id: String,
     project_id: String,
 ) -> Result<Skill, AppError> {
-    fork_skill_to_project_for(&state.db, &skill_id, &project_id)
+    let skill = fork_skill_to_project_for(&state.db, &skill_id, &project_id)?;
+    invalidate_project_context(&app, &state, Some(&project_id));
+    Ok(skill)
 }
 
 #[tauri::command]
 pub fn toggle_global_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     skill_id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
-    toggle_global_skill_for(&state.db, &skill_id, enabled)
+    toggle_global_skill_for(&state.db, &skill_id, enabled)?;
+    invalidate_project_context(&app, &state, None);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn toggle_project_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     skill_id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
-    toggle_project_skill_for(&state.db, &project_id, &skill_id, enabled)
+    toggle_project_skill_for(&state.db, &project_id, &skill_id, enabled)?;
+    invalidate_project_context(&app, &state, Some(&project_id));
+    Ok(())
 }
 
 #[tauri::command]
@@ -919,6 +1074,7 @@ pub fn list_prompts(
 
 #[tauri::command]
 pub fn create_prompt(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: CreatePromptInput,
 ) -> Result<PromptRecord, AppError> {
@@ -945,11 +1101,13 @@ pub fn create_prompt(
         "prompt_created",
         &prompt.name,
     )?;
+    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
     Ok(prompt)
 }
 
 #[tauri::command]
 pub fn update_prompt(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: UpdatePromptInput,
 ) -> Result<PromptRecord, AppError> {
@@ -968,11 +1126,16 @@ pub fn update_prompt(
         "prompt_updated",
         &prompt.name,
     )?;
+    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
     Ok(prompt)
 }
 
 #[tauri::command]
-pub fn delete_prompt(state: State<'_, AppState>, prompt_id: String) -> Result<(), AppError> {
+pub fn delete_prompt(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prompt_id: String,
+) -> Result<(), AppError> {
     let projects = state.db.projects()?;
     let prompt = crate::slash::delete_prompt(state.db.config_dir(), &projects, &prompt_id)?;
     state.db.log_audit(
@@ -980,7 +1143,9 @@ pub fn delete_prompt(state: State<'_, AppState>, prompt_id: String) -> Result<()
         prompt.project_id.as_deref(),
         "prompt_deleted",
         &prompt.name,
-    )
+    )?;
+    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
+    Ok(())
 }
 
 #[tauri::command]
@@ -993,11 +1158,14 @@ pub fn list_audit_events(
 
 #[tauri::command]
 pub fn set_mcp_enabled(
+    app: AppHandle,
     state: State<'_, AppState>,
     server_id: String,
     enabled: bool,
 ) -> Result<(), AppError> {
-    state.db.set_mcp_enabled(&server_id, enabled)
+    state.db.set_mcp_enabled(&server_id, enabled)?;
+    invalidate_project_context(&app, &state, None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1011,18 +1179,26 @@ pub async fn mcp_healthcheck(
 
 #[tauri::command]
 pub fn upsert_mcp_server(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: McpServerInput,
 ) -> Result<McpServer, AppError> {
     let server = state.db.upsert_mcp_server(&input)?;
     state.db.log_audit(None, None, "mcp_saved", &server.id)?;
+    invalidate_project_context(&app, &state, None);
     Ok(server)
 }
 
 #[tauri::command]
-pub fn delete_mcp_server(state: State<'_, AppState>, server_id: String) -> Result<(), AppError> {
+pub fn delete_mcp_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<(), AppError> {
     state.db.delete_mcp_server(&server_id)?;
-    state.db.log_audit(None, None, "mcp_deleted", &server_id)
+    state.db.log_audit(None, None, "mcp_deleted", &server_id)?;
+    invalidate_project_context(&app, &state, None);
+    Ok(())
 }
 
 fn import_mcp_json_for(db: &Db, json: &str) -> Result<Vec<McpServer>, AppError> {
@@ -1044,14 +1220,20 @@ fn import_mcp_json_for(db: &Db, json: &str) -> Result<Vec<McpServer>, AppError> 
 /// session; existing rows are never replaced or deleted.
 #[tauri::command]
 pub fn import_mcp_json(
+    app: AppHandle,
     state: State<'_, AppState>,
     json: String,
 ) -> Result<Vec<McpServer>, AppError> {
-    import_mcp_json_for(&state.db, &json)
+    let saved = import_mcp_json_for(&state.db, &json)?;
+    if !saved.is_empty() {
+        invalidate_project_context(&app, &state, None);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
 pub fn set_builtin_tool_enabled(
+    app: AppHandle,
     state: State<'_, AppState>,
     tool_id: String,
     enabled: bool,
@@ -1059,7 +1241,9 @@ pub fn set_builtin_tool_enabled(
     builtin::set_enabled(&state.db, &tool_id, enabled)?;
     state
         .db
-        .log_audit(None, None, "builtin_tool", &format!("{tool_id}: {enabled}"))
+        .log_audit(None, None, "builtin_tool", &format!("{tool_id}: {enabled}"))?;
+    invalidate_project_context(&app, &state, None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1289,14 +1473,20 @@ pub async fn run_side_question(
         &btw_model_id,
         &pi_bridge::probe_agent_dir(db.config_dir()),
     )?;
-    let builtin_policy = builtin::policy(&db)?;
-    let (system_addendum, project_folders) = match &project {
-        Some(project) => {
-            let snapshot = customizations::build(&db, &project.id)?;
-            (snapshot.system_prompt, project.folders.clone())
-        }
-        None => (String::new(), Vec::new()),
-    };
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        &db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
+    let snapshot = customizations::build_session(&db, project.as_ref())?;
+    let system_addendum = snapshot.system_prompt;
+    let project_folders = project
+        .as_ref()
+        .map(|project| project.folders.clone())
+        .unwrap_or_default();
     let project_name = project.as_ref().map(|project| project.name.clone());
     let project_id = project.as_ref().map(|project| project.id.clone());
 
@@ -1383,20 +1573,22 @@ pub async fn send_prompt(
     // A legacy chat whose pi session file is gone cannot be resumed; refuse
     // before anything is written.
     bootstrap_for_session(&state, &session.id)?;
-    let builtin_policy = builtin::policy(&db)?;
-
     let project = match session.project_id.as_deref() {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        &db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
 
-    let (system_addendum, working_dir) = match &project {
-        Some(project) => {
-            let snapshot = customizations::build(&db, &project.id)?;
-            (snapshot.system_prompt, snapshot.working_dir)
-        }
-        None => (String::new(), None),
-    };
+    let snapshot = customizations::build_session(&db, project.as_ref())?;
+    let system_addendum = snapshot.system_prompt;
+    let working_dir = snapshot.working_dir;
     // `/skill:` puts the active skill into *this turn's* prompt. It must not
     // touch `system_addendum`: that text is hashed into `ConfigRevision`
     // (`rules_text`), so a skill there would replace the process on the skill
@@ -1548,7 +1740,6 @@ pub async fn send_prompt(
                 project_folders,
                 project_id: project_id.clone(),
                 goal: session.goal.clone(),
-                builtin: builtin_policy,
                 masking: masking_policy,
             },
             db.clone(),
@@ -1920,19 +2111,25 @@ fn fallback_prompt_components(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let (addendum, execution_servers) = match &project {
-        Some(project) => {
-            let snapshot = customizations::build(db, &project.id)?;
-            (snapshot.system_prompt, project.mcp_ids.clone())
-        }
-        None => (String::new(), Vec::new()),
-    };
+    let snapshot = customizations::build_session(db, project.as_ref())?;
+    let addendum = snapshot.system_prompt;
+    let execution_servers = project
+        .as_ref()
+        .map(|project| project.mcp_ids.clone())
+        .unwrap_or_default();
     let mut mcp_ids = session.mcp_ids.clone();
     if mcp_ids.is_empty() {
         mcp_ids = execution_servers;
     }
     let servers = mcp_registry::active_servers(db, &mcp_ids)?;
-    let builtin_policy = builtin::policy(db)?;
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
     let system_text = pi_bridge::build_system_text(
         &servers,
         &addendum,
@@ -2112,19 +2309,25 @@ fn build_context_preview(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let (addendum, project_mcp_ids) = match &project {
-        Some(project) => {
-            let snapshot = customizations::build(db, &project.id)?;
-            (snapshot.system_prompt, project.mcp_ids.clone())
-        }
-        None => (String::new(), Vec::new()),
-    };
+    let snapshot = customizations::build_session(db, project.as_ref())?;
+    let addendum = snapshot.system_prompt;
+    let project_mcp_ids = project
+        .as_ref()
+        .map(|project| project.mcp_ids.clone())
+        .unwrap_or_default();
     let mut mcp_ids = input.mcp_ids.clone();
     if mcp_ids.is_empty() {
         mcp_ids = project_mcp_ids;
     }
     let servers = mcp_registry::active_servers(db, &mcp_ids)?;
-    let builtin_policy = builtin::policy(db)?;
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
     let system_text = pi_bridge::build_system_text(
         &servers,
         &addendum,
@@ -3190,6 +3393,7 @@ mod tests {
                 mcp_json: "",
                 rules_text: rules,
                 skills_fingerprint: "review|5|10|18",
+                prompts_fingerprint: "review.md|C:/prompts/review.md|1",
             }
         }
         let before = pi_pool::config_revision(&revision_inputs(&addendum, &empty));
@@ -3246,6 +3450,127 @@ mod tests {
             std::path::PathBuf::from("C:/rt/pi/s1/sessions"),
             session_id.to_string(),
         )
+    }
+
+    #[test]
+    fn affected_sessions_follow_the_project_scope() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Scope".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let in_project = db
+            .insert_session(&NewSession {
+                title: "In project",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        let global = db
+            .insert_session(&NewSession {
+                title: "Global",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        let sessions = db.list_sessions(None, None).expect("sessions");
+
+        let mut project_scoped = affected_session_ids(&sessions, Some(&project.id));
+        project_scoped.sort();
+        assert_eq!(project_scoped, vec![in_project.id.clone()]);
+        let mut all = affected_session_ids(&sessions, None);
+        all.sort();
+        let mut expected = vec![in_project.id, global.id];
+        expected.sort();
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn invalidation_is_a_noop_without_live_sessions() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Idle".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.insert_session(&NewSession {
+            title: "Idle",
+            connection_id: "c",
+            model_id: "m",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id: Some(&project.id),
+        })
+        .expect("session");
+        let state = test_state(db);
+        let mut restarted = Vec::new();
+        invalidate_live_context_sessions(&state, Some(&project.id), |id| {
+            restarted.push(id.to_string())
+        });
+        invalidate_live_context_sessions(&state, None, |id| restarted.push(id.to_string()));
+        assert!(restarted.is_empty(), "{restarted:?}");
+    }
+
+    #[tokio::test]
+    async fn invalidation_targets_only_live_sessions() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Live".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let live = db
+            .insert_session(&NewSession {
+                title: "Live",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        let cold = db
+            .insert_session(&NewSession {
+                title: "Cold",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        let state = test_state(db);
+        state.pool.register(&live.id, idle_runtime(&live.id));
+
+        let mut restarted = Vec::new();
+        invalidate_live_context_sessions(&state, Some(&project.id), |id| {
+            restarted.push(id.to_string())
+        });
+        assert_eq!(restarted, vec![live.id.clone()]);
+        assert!(!state.pool.is_alive(&cold.id));
+
+        state.pool.drop_session(&live.id);
     }
 
     #[tokio::test]

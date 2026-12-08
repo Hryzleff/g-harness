@@ -42,6 +42,7 @@ pub struct RevisionInputs<'a> {
     pub mcp_json: &'a str,
     pub rules_text: &'a str,
     pub skills_fingerprint: &'a str,
+    pub prompts_fingerprint: &'a str,
 }
 
 fn feed(hasher: &mut DefaultHasher, value: &str) {
@@ -90,6 +91,7 @@ pub fn config_revision(inputs: &RevisionInputs<'_>) -> ConfigRevision {
     feed(&mut hasher, inputs.mcp_json);
     feed(&mut hasher, inputs.rules_text);
     feed(&mut hasher, inputs.skills_fingerprint);
+    feed(&mut hasher, inputs.prompts_fingerprint);
     ConfigRevision(hasher.finish())
 }
 
@@ -1198,6 +1200,7 @@ mod tests {
             mcp_json: "{\"mcpServers\":{}}",
             rules_text: "be terse",
             skills_fingerprint: "a|1",
+            prompts_fingerprint: "p|1",
         };
         let original = config_revision(&base);
         assert_eq!(original, config_revision(&base));
@@ -1251,6 +1254,10 @@ mod tests {
                 skills_fingerprint: "a|2",
                 ..base_clone(&base)
             },
+            RevisionInputs {
+                prompts_fingerprint: "p|2",
+                ..base_clone(&base)
+            },
         ];
         for variant in variants {
             assert_ne!(original, config_revision(&variant));
@@ -1276,6 +1283,7 @@ mod tests {
             mcp_json: "",
             rules_text: "",
             skills_fingerprint: "",
+            prompts_fingerprint: "",
         };
         let moved = RevisionInputs {
             base_url: "https://api.example.com/v1",
@@ -1311,6 +1319,7 @@ mod tests {
             mcp_json: "",
             rules_text: "",
             skills_fingerprint: "",
+            prompts_fingerprint: "",
         };
         let reordered = RevisionInputs {
             project_folders: &b,
@@ -1340,6 +1349,7 @@ mod tests {
             mcp_json: "",
             rules_text: "",
             skills_fingerprint: "",
+            prompts_fingerprint: "",
         };
         let original = config_revision(&base);
         let changed_contents = RevisionInputs {

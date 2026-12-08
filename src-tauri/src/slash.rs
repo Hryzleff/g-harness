@@ -113,14 +113,10 @@ fn split_frontmatter(content: &str) -> (Vec<(String, String)>, String) {
     (meta, body)
 }
 
-/// Rebuilds the runtime prompt directory from G Harness' owned stores.
-///
-/// Global prompts win over project ones, then project stores and folders in
-/// order. Nothing outside the owned directories is scanned.
-pub fn copy_prompts(target: &Path, config_dir: &Path, project: Option<&Project>) -> usize {
-    let _ = std::fs::remove_dir_all(target);
-    std::fs::create_dir_all(target).ok();
-
+/// The prompt files [`copy_prompts`] copies, in precedence order: global
+/// prompts first, then the project store and every attached folder. The first
+/// file with a given name wins, so the copied set and its fingerprint agree.
+pub fn prompt_sources(config_dir: &Path, project: Option<&Project>) -> Vec<PathBuf> {
     let mut sources: Vec<PathBuf> = scan_dir(&global_prompts_dir(config_dir))
         .into_iter()
         .map(|file| file.path)
@@ -130,19 +126,34 @@ pub fn copy_prompts(target: &Path, config_dir: &Path, project: Option<&Project>)
             sources.extend(scan_dir(&dir).into_iter().map(|file| file.path));
         }
     }
+    let mut names: HashSet<String> = HashSet::new();
+    sources
+        .into_iter()
+        .filter(|source| {
+            source
+                .file_name()
+                .map(|name| names.insert(name.to_string_lossy().to_lowercase()))
+                .unwrap_or(false)
+        })
+        .collect()
+}
 
-    let mut copied_names: HashSet<String> = HashSet::new();
+/// Rebuilds the runtime prompt directory from G Harness' owned stores.
+///
+/// Global prompts win over project ones, then project stores and folders in
+/// order. Nothing outside the owned directories is scanned.
+pub fn copy_prompts(target: &Path, config_dir: &Path, project: Option<&Project>) -> usize {
+    let _ = std::fs::remove_dir_all(target);
+    std::fs::create_dir_all(target).ok();
+
     let mut copied = 0;
-    for source in sources {
+    for source in prompt_sources(config_dir, project) {
         let Some(name) = source
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
         else {
             continue;
         };
-        if !copied_names.insert(name.to_lowercase()) {
-            continue;
-        }
         if std::fs::copy(&source, target.join(&name)).is_ok() {
             copied += 1;
         }

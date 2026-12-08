@@ -20,65 +20,103 @@ struct DiscoveredFile {
 
 pub fn build(db: &Db, project_id: &str) -> Result<ProjectContextSnapshot, AppError> {
     let project = db.project(project_id)?;
-    let skills = crate::skills::discover(db.config_dir(), Some(&project));
-    let servers = db.mcp_servers()?;
-    build_from(project, skills, servers)
+    build_session(db, Some(&project))
+}
+
+/// The single context path: a project chat gets that profile, a chat without a
+/// project gets the global profile (global rules plus globally enabled skills).
+pub fn build_session(
+    db: &Db,
+    project: Option<&Project>,
+) -> Result<ProjectContextSnapshot, AppError> {
+    match project {
+        Some(project) => build_project(db, project),
+        None => build_global(db),
+    }
+}
+
+pub fn build_global(db: &Db) -> Result<ProjectContextSnapshot, AppError> {
+    let global_rules = db.global_rules_markdown()?;
+    let enabled = db.global_enabled_skill_ids()?;
+    let mut skills = crate::skills::discover(db.config_dir(), None);
+    for skill in &mut skills {
+        skill.enabled = enabled.iter().any(|id| id == &skill.id);
+    }
+    build_from(None, global_rules, skills, db.mcp_servers()?)
+}
+
+fn build_project(db: &Db, project: &Project) -> Result<ProjectContextSnapshot, AppError> {
+    let global_rules = db.global_rules_markdown()?;
+    let skills = crate::skills::discover(db.config_dir(), Some(project));
+    build_from(Some(project), global_rules, skills, db.mcp_servers()?)
 }
 
 fn build_from(
-    project: Project,
+    project: Option<&Project>,
+    global_rules: String,
     all_skills: Vec<Skill>,
     all_servers: Vec<McpServer>,
 ) -> Result<ProjectContextSnapshot, AppError> {
-    let enabled: std::collections::HashSet<&str> = project
-        .enabled_skill_ids
-        .iter()
-        .map(String::as_str)
-        .collect();
     let active_skills: Vec<Skill> = all_skills
         .iter()
-        .filter(|skill| skill.enabled && enabled.contains(skill.id.as_str()))
-        .filter(|skill| {
-            skill.scope == "global" || skill.project_id.as_deref() == Some(project.id.as_str())
+        .filter(|skill| skill.enabled)
+        .filter(|skill| match project {
+            Some(project) => {
+                skill.scope == "global" || skill.project_id.as_deref() == Some(project.id.as_str())
+            }
+            None => true,
         })
         .cloned()
         .collect();
 
-    let discovered = scan_folders(&project.folders);
+    let mut discovered = project
+        .map(|project| scan_folders(&project.folders))
+        .unwrap_or_default();
+    if let Some(project) = project {
+        discovered.retain(|file| !is_rule_file_disabled(&file.path, &project.disabled_rule_files));
+    }
     let discovered_files: Vec<String> = discovered
         .iter()
         .map(|file| file.path.display().to_string())
         .collect();
 
     let mut rule_items: Vec<BreakdownItem> = Vec::new();
-    if !project.rules_markdown.trim().is_empty() {
-        rule_items.push(BreakdownItem {
-            label: "Project rules".into(),
-            source: "project-rules".into(),
-            tokens: estimate(&project.rules_markdown),
-            path: None,
-            demoted: false,
-            note: Some("Edited in project settings".into()),
-        });
+    match project {
+        Some(project) => {
+            if !project.rules_markdown.trim().is_empty() {
+                rule_items.push(BreakdownItem {
+                    label: "Project rules".into(),
+                    source: "project-rules".into(),
+                    tokens: estimate(&project.rules_markdown),
+                    path: None,
+                    demoted: false,
+                    note: Some("Edited in project settings".into()),
+                });
+            }
+            for file in discovered.iter() {
+                rule_items.push(rule_item(file));
+            }
+            if project.inherit_global_rules && !global_rules.trim().is_empty() {
+                rule_items.push(global_rules_item(&global_rules));
+            }
+        }
+        None => {
+            if !global_rules.trim().is_empty() {
+                rule_items.push(global_rules_item(&global_rules));
+            }
+        }
     }
-    for file in discovered.iter() {
-        rule_items.push(BreakdownItem {
-            label: file
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| file.path.display().to_string()),
-            source: file.kind.into(),
-            tokens: file.tokens,
-            path: Some(file.path.display().to_string()),
-            demoted: false,
-            note: None,
-        });
-    }
+
+    let rules_budget = project
+        .map(|project| project.rules_token_budget)
+        .unwrap_or(GLOBAL_TOKEN_BUDGET);
+    let customizations_budget = project
+        .map(|project| project.customizations_token_budget)
+        .unwrap_or(GLOBAL_TOKEN_BUDGET);
 
     let mut rules_used: u32 = rule_items.iter().map(|item| item.tokens).sum();
     let mut warning = None;
-    if rules_used > project.rules_token_budget {
+    if rules_used > rules_budget {
         // Replace large rule files with path pointers until the budget fits.
         let mut file_indexes: Vec<usize> = rule_items
             .iter()
@@ -88,7 +126,7 @@ fn build_from(
             .collect();
         file_indexes.sort_by_key(|index| std::cmp::Reverse(rule_items[*index].tokens));
         for index in file_indexes {
-            if rules_used <= project.rules_token_budget {
+            if rules_used <= rules_budget {
                 break;
             }
             let pointer_tokens = estimate(&format!(
@@ -103,7 +141,7 @@ fn build_from(
         }
         warning = Some(format!(
             "Rules budget exceeded: {} of {} tokens. Large files were replaced with path pointers.",
-            rules_used, project.rules_token_budget
+            rules_used, rules_budget
         ));
     }
 
@@ -130,7 +168,11 @@ fn build_from(
 
     let project_servers: Vec<&McpServer> = all_servers
         .iter()
-        .filter(|server| server.enabled && project.mcp_ids.contains(&server.id))
+        .filter(|server| server.enabled)
+        .filter(|server| match project {
+            Some(project) => project.mcp_ids.contains(&server.id),
+            None => true,
+        })
         .collect();
     let mcp_items: Vec<BreakdownItem> = project_servers
         .iter()
@@ -151,31 +193,23 @@ fn build_from(
     let mcp_used: u32 = mcp_items.iter().map(|item| item.tokens).sum();
 
     let other_used = skills_used + mcp_used;
-    let rules_bar = bar(rules_used, project.rules_token_budget, rule_items.clone());
-    let skills_bar = bar(
-        skills_used,
-        project.customizations_token_budget,
-        skill_items.clone(),
-    );
-    let mcp_bar = bar(
-        mcp_used,
-        project.customizations_token_budget,
-        mcp_items.clone(),
-    );
+    let rules_bar = bar(rules_used, rules_budget, rule_items.clone());
+    let skills_bar = bar(skills_used, customizations_budget, skill_items.clone());
+    let mcp_bar = bar(mcp_used, customizations_budget, mcp_items.clone());
     let other_bar = bar(
         other_used,
-        project.customizations_token_budget,
+        customizations_budget,
         skill_items.into_iter().chain(mcp_items).collect(),
     );
 
-    let working_dir = project
-        .folders
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_dir());
+    let folders = project
+        .map(|project| project.folders.clone())
+        .unwrap_or_default();
+    let working_dir = folders.iter().map(PathBuf::from).find(|path| path.is_dir());
 
     let system_prompt = compose_system_prompt(
-        &project,
+        project,
+        &global_rules,
         &rule_items,
         &discovered,
         &active_skills,
@@ -185,8 +219,10 @@ fn build_from(
 
     Ok(ProjectContextSnapshot {
         breakdown: ProjectContextBreakdown {
-            project_id: project.id,
-            folders: project.folders,
+            project_id: project
+                .map(|project| project.id.clone())
+                .unwrap_or_else(|| "global".into()),
+            folders,
             rules: rules_bar,
             skills: skills_bar,
             mcp_tools: mcp_bar,
@@ -197,6 +233,34 @@ fn build_from(
         system_prompt,
         working_dir,
     })
+}
+
+const GLOBAL_TOKEN_BUDGET: u32 = 20_000;
+
+fn rule_item(file: &DiscoveredFile) -> BreakdownItem {
+    BreakdownItem {
+        label: file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| file.path.display().to_string()),
+        source: file.kind.into(),
+        tokens: file.tokens,
+        path: Some(file.path.display().to_string()),
+        demoted: false,
+        note: None,
+    }
+}
+
+fn global_rules_item(markdown: &str) -> BreakdownItem {
+    BreakdownItem {
+        label: "Global rules".into(),
+        source: "global-rules".into(),
+        tokens: estimate(markdown),
+        path: None,
+        demoted: false,
+        note: Some("Set in Settings > Rules".into()),
+    }
 }
 
 fn bar(used: u32, budget: u32, items: Vec<BreakdownItem>) -> BudgetBar {
@@ -214,7 +278,8 @@ fn bar(used: u32, budget: u32, items: Vec<BreakdownItem>) -> BudgetBar {
 }
 
 fn compose_system_prompt(
-    project: &Project,
+    project: Option<&Project>,
+    global_rules: &str,
     rules: &[BreakdownItem],
     discovered: &[DiscoveredFile],
     skills: &[Skill],
@@ -223,46 +288,68 @@ fn compose_system_prompt(
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str("\n\n## Project\n");
-    prompt.push_str(&format!("Name: {}\n", project.name));
-    if !project.description.trim().is_empty() {
-        prompt.push_str(&format!("Description: {}\n", project.description));
-    }
-    if let Some(dir) = working_dir {
-        prompt.push_str(&format!("Working directory: {}\n", dir.display()));
-    }
-    if project.folders.is_empty() {
-        prompt.push_str("No project folders attached.\n");
-    } else {
-        prompt.push_str(&format!(
-            "Project folders: {}\n",
-            project.folders.join(", ")
-        ));
+    match project {
+        Some(project) => {
+            prompt.push_str(&format!("Name: {}\n", project.name));
+            if !project.description.trim().is_empty() {
+                prompt.push_str(&format!("Description: {}\n", project.description));
+            }
+            if let Some(dir) = working_dir {
+                prompt.push_str(&format!("Working directory: {}\n", dir.display()));
+            }
+            if project.folders.is_empty() {
+                prompt.push_str("No project folders attached.\n");
+            } else {
+                prompt.push_str(&format!(
+                    "Project folders: {}\n",
+                    project.folders.join(", ")
+                ));
+            }
+        }
+        None => {
+            prompt.push_str("Name: Global profile\n");
+            prompt.push_str("No project folders attached.\n");
+        }
     }
 
     prompt.push_str("\n## Rules\n");
+    // The marker is part of the model-visible rules text on purpose: toggling
+    // inheritance must change the prompt even when both Markdown texts are empty.
+    prompt.push_str(match project {
+        Some(project) if project.inherit_global_rules => "Global rules: inherited.\n",
+        Some(_) => "Global rules: not inherited.\n",
+        None => "Global rules: global profile.\n",
+    });
     for item in rules {
-        if item.source == "project-rules" {
-            prompt.push_str(&format!("### {}\n{}\n", item.label, project.rules_markdown));
-        }
-    }
-    for file in discovered.iter() {
-        let item = rules
-            .iter()
-            .find(|item| item.path.as_deref() == Some(file.path.to_string_lossy().as_ref()));
-        if let Some(item) = item {
-            if item.demoted {
-                prompt.push_str(&format!(
-                    "### {} (path pointer)\nFull text was not loaded because of the budget. Path: {}\n",
-                    item.label,
-                    file.path.display()
-                ));
-            } else {
-                prompt.push_str(&format!(
-                    "### {} ({})\n{}\n",
-                    item.label,
-                    file.path.display(),
-                    file.content
-                ));
+        match item.source.as_str() {
+            "project-rules" => {
+                let markdown = project
+                    .map(|project| project.rules_markdown.as_str())
+                    .unwrap_or_default();
+                prompt.push_str(&format!("### {}\n{}\n", item.label, markdown));
+            }
+            "global-rules" => {
+                prompt.push_str(&format!("### {}\n{}\n", item.label, global_rules));
+            }
+            _ => {
+                let file = discovered.iter().find(|file| {
+                    item.path.as_deref() == Some(file.path.to_string_lossy().as_ref())
+                });
+                let Some(file) = file else { continue };
+                if item.demoted {
+                    prompt.push_str(&format!(
+                        "### {} (path pointer)\nFull text was not loaded because of the budget. Path: {}\n",
+                        item.label,
+                        file.path.display()
+                    ));
+                } else {
+                    prompt.push_str(&format!(
+                        "### {} ({})\n{}\n",
+                        item.label,
+                        file.path.display(),
+                        file.content
+                    ));
+                }
             }
         }
     }
@@ -279,7 +366,11 @@ fn compose_system_prompt(
         prompt.push('\n');
     }
 
-    prompt.push_str("\n## Project MCP connectors\n");
+    if project.is_some() {
+        prompt.push_str("\n## Project MCP connectors\n");
+    } else {
+        prompt.push_str("\n## MCP connectors\n");
+    }
     if servers.is_empty() {
         prompt.push_str("No external MCP is configured.\n");
     } else {
@@ -300,6 +391,25 @@ fn compose_system_prompt(
          - Never output tokens, passwords, or personal identifiers; they are masked.\n",
     );
     prompt
+}
+
+/// `disabled_rule_files` stores absolute paths; a stored path matches when the
+/// raw text or the canonical path is the same as the scanned file.
+fn is_rule_file_disabled(path: &Path, disabled: &[String]) -> bool {
+    if disabled.is_empty() {
+        return false;
+    }
+    let path_text = path.display().to_string();
+    let canonical = std::fs::canonicalize(path).ok();
+    disabled.iter().any(|stored| {
+        if stored == &path_text {
+            return true;
+        }
+        match (&canonical, std::fs::canonicalize(stored).ok()) {
+            (Some(left), Some(right)) => left == &right,
+            _ => false,
+        }
+    })
 }
 
 /// Only `<folder>/.g-harness/rules/*.md` is a rule file. Foreign harness
@@ -503,6 +613,153 @@ mod tests {
         dir
     }
 
+    fn empty_update() -> UpdateProjectInput {
+        UpdateProjectInput {
+            name: None,
+            description: None,
+            rules_markdown: None,
+            rules_token_budget: None,
+            customizations_token_budget: None,
+            mcp_ids: None,
+            sort_order: None,
+            inherit_global_rules: None,
+            disabled_rule_files: None,
+            default_connection_id: None,
+            default_model_id: None,
+            default_thinking_level: None,
+            default_execution_mode: None,
+            builtin_overrides: None,
+        }
+    }
+
+    #[test]
+    fn project_profile_controls_global_rules_and_the_prompt_marker() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_rules("GLOBAL-RULE-TEXT").expect("global");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Inherit".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                rules_markdown: Some("PROJECT-RULE-TEXT".into()),
+                ..empty_update()
+            },
+        )
+        .expect("rules");
+
+        db.set_project_inherit_global_rules(&project.id, false)
+            .expect("detach");
+        let project = db.project(&project.id).expect("project");
+        let without = build_session(&db, Some(&project)).expect("context");
+        assert!(without.system_prompt.contains("PROJECT-RULE-TEXT"));
+        assert!(!without.system_prompt.contains("GLOBAL-RULE-TEXT"));
+        assert!(without.system_prompt.contains("not inherited"));
+
+        db.set_project_inherit_global_rules(&project.id, true)
+            .expect("inherit");
+        let project = db.project(&project.id).expect("project");
+        let with = build_session(&db, Some(&project)).expect("context");
+        assert!(with.system_prompt.contains("PROJECT-RULE-TEXT"));
+        assert!(with.system_prompt.contains("GLOBAL-RULE-TEXT"));
+        assert!(with.system_prompt.contains("inherited"));
+        assert_ne!(
+            without.system_prompt, with.system_prompt,
+            "toggling inheritance must change the model-visible rules text"
+        );
+
+        // Even with both rule texts empty the marker keeps the toggle visible.
+        db.set_global_rules("").expect("clear global");
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                rules_markdown: Some(String::new()),
+                ..empty_update()
+            },
+        )
+        .expect("clear project");
+        let project = db.project(&project.id).expect("project");
+        let empty_inherit = build_session(&db, Some(&project)).expect("context");
+        db.set_project_inherit_global_rules(&project.id, false)
+            .expect("detach");
+        let empty_detached =
+            build_session(&db, Some(&db.project(&project.id).expect("project"))).expect("context");
+        assert_ne!(empty_inherit.system_prompt, empty_detached.system_prompt);
+    }
+
+    #[test]
+    fn disabled_rule_files_are_removed_from_breakdown_and_prompt() {
+        let root = std::env::temp_dir().join(format!("gh-disabled-{}", uuid::Uuid::new_v4()));
+        let rules = root.join(".g-harness").join("rules");
+        std::fs::create_dir_all(&rules).expect("rules dir");
+        let keep = rules.join("keep.md");
+        let drop = rules.join("drop.md");
+        std::fs::write(&keep, "KEPT-RULE").expect("keep");
+        std::fs::write(&drop, "DROPPED-RULE").expect("drop");
+
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Rules".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.add_project_folder(&project.id, &root.display().to_string())
+            .expect("folder");
+        db.set_project_rule_file_disabled(&project.id, &drop.display().to_string(), true)
+            .expect("disable");
+        let project = db.project(&project.id).expect("project");
+        let context = build_session(&db, Some(&project)).expect("context");
+        assert!(context.system_prompt.contains("KEPT-RULE"));
+        assert!(!context.system_prompt.contains("DROPPED-RULE"));
+        assert_eq!(
+            context.breakdown.discovered_files,
+            vec![keep.display().to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn global_build_uses_global_rules_and_only_enabled_global_skills() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_rules("GLOBAL-RULES-BODY")
+            .expect("global rules");
+        for (slug, description) in [
+            ("on-skill", "Enabled global skill"),
+            ("off-skill", "Off global skill"),
+        ] {
+            let dir = db.config_dir().join("skills").join(slug);
+            std::fs::create_dir_all(&dir).expect("skill dir");
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {slug}\ndescription: {description}\n---\nBody.\n"),
+            )
+            .expect("skill");
+        }
+        db.set_global_skill_enabled("global:on-skill", true)
+            .expect("enable");
+
+        let global = build_global(&db).expect("global context");
+        assert_eq!(global.breakdown.project_id, "global");
+        assert!(global.system_prompt.contains("GLOBAL-RULES-BODY"));
+        assert!(global.system_prompt.contains("Enabled global skill"));
+        assert!(!global.system_prompt.contains("Off global skill"));
+        assert_eq!(
+            global.system_prompt,
+            build_session(&db, None).expect("session").system_prompt
+        );
+
+        let _ = std::fs::remove_dir_all(db.config_dir());
+    }
+
     #[test]
     fn system_prompt_lists_active_skills_once_with_their_skill_md_path() {
         let root = std::env::temp_dir().join(format!("gh-prompt-{}", uuid::Uuid::new_v4()));
@@ -513,7 +770,8 @@ mod tests {
         let db = Db::open_in_memory().expect("db");
 
         let disabled = crate::skills::discover(db.config_dir(), Some(&project));
-        let snapshot = build_from(project.clone(), disabled, Vec::new()).expect("context");
+        let snapshot =
+            build_from(Some(&project), String::new(), disabled, Vec::new()).expect("context");
         assert!(!snapshot.system_prompt.contains("Quick CSV audit"));
         assert!(!snapshot.system_prompt.contains("Hidden skill"));
 
@@ -521,7 +779,8 @@ mod tests {
         let mut skills = crate::skills::discover(db.config_dir(), Some(&project));
         // The same file can be reported twice when folders overlap.
         skills.extend(crate::skills::discover(db.config_dir(), Some(&project)));
-        let snapshot = build_from(project.clone(), skills, Vec::new()).expect("context");
+        let snapshot =
+            build_from(Some(&project), String::new(), skills, Vec::new()).expect("context");
         let path = skill_md.display().to_string();
         assert_eq!(snapshot.system_prompt.matches(&path).count(), 1);
         assert!(snapshot.system_prompt.contains("Quick CSV audit"));

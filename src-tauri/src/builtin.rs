@@ -42,10 +42,6 @@ impl BuiltinPolicy {
         self.enabled.contains(id)
     }
 
-    pub fn any_files(&self) -> bool {
-        self.enabled(LIST_FILES) || self.enabled(GREP_PROJECT)
-    }
-
     /// Enabled tool ids in deterministic (sorted) order, for prompt snapshots
     /// and revision fingerprints.
     pub fn ids(&self) -> Vec<String> {
@@ -81,6 +77,27 @@ pub fn policy(db: &Db) -> Result<BuiltinPolicy, AppError> {
             .map(|tool| tool.id)
             .collect(),
     })
+}
+
+/// The effective policy of one project: the global policy plus the project's
+/// overrides. Unknown ids are ignored at resolution time; `true` adds a tool and
+/// `false` removes one.
+pub fn policy_for(
+    db: &Db,
+    overrides: &std::collections::BTreeMap<String, bool>,
+) -> Result<BuiltinPolicy, AppError> {
+    let mut policy = policy(db)?;
+    for (id, enabled) in overrides {
+        if !is_known(id) {
+            continue;
+        }
+        if *enabled {
+            policy.enabled.insert(id.clone());
+        } else {
+            policy.enabled.remove(id);
+        }
+    }
+    Ok(policy)
 }
 
 pub fn enabled_tools(policy: &BuiltinPolicy) -> Vec<BuiltinTool> {
@@ -144,5 +161,36 @@ mod tests {
             ]
         );
         assert!(set_enabled(&db, "unknown", true).is_err());
+    }
+
+    #[test]
+    fn project_overrides_apply_after_the_global_policy_and_ignore_unknown_ids() {
+        let db = Db::open_in_memory().expect("db");
+        set_enabled(&db, ANALYZE_FILE, false).expect("disable analyze");
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert(SEARCH_SESSIONS.to_string(), false);
+        overrides.insert(ANALYZE_FILE.to_string(), true);
+        overrides.insert("unknown_tool".to_string(), true);
+
+        let policy = policy_for(&db, &overrides).expect("policy");
+        assert!(!policy.enabled(SEARCH_SESSIONS));
+        assert!(policy.enabled(ANALYZE_FILE));
+        assert!(policy.enabled(LIST_FILES));
+        assert_eq!(
+            policy.ids(),
+            vec![
+                ANALYZE_FILE.to_string(),
+                GREP_PROJECT.to_string(),
+                LIST_FILES.to_string()
+            ]
+        );
+
+        let mut only_unknown = std::collections::BTreeMap::new();
+        only_unknown.insert("unknown_tool".to_string(), true);
+        assert_eq!(
+            policy_for(&db, &only_unknown).expect("policy").ids(),
+            super::policy(&db).expect("base").ids(),
+            "unknown keys never change the policy"
+        );
     }
 }

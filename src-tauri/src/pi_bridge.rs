@@ -306,7 +306,6 @@ pub struct GenerationContext {
     pub project_id: Option<String>,
     /// `/goal` is injected into the top layer of the system prompt.
     pub goal: Option<String>,
-    pub builtin: BuiltinPolicy,
     /// The masking categories selected for this session's project.
     pub masking: masking::MaskingPolicy,
 }
@@ -746,7 +745,6 @@ pub struct TurnPlan {
     pub working_dir: Option<PathBuf>,
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
-    pub builtin: BuiltinPolicy,
 }
 
 impl TurnPlan {
@@ -763,7 +761,6 @@ impl TurnPlan {
             working_dir: ctx.working_dir.clone(),
             project_folders: ctx.project_folders.clone(),
             goal: ctx.goal.clone(),
-            builtin: ctx.builtin.clone(),
         }
     }
 }
@@ -776,13 +773,7 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let (system_addendum, working_dir) = match &project {
-        Some(project) => {
-            let snapshot = customizations::build(db, &project.id)?;
-            (snapshot.system_prompt, snapshot.working_dir)
-        }
-        None => (String::new(), None),
-    };
+    let snapshot = customizations::build_session(db, project.as_ref())?;
     let mut mcp_ids = session.mcp_ids.clone();
     if mcp_ids.is_empty() {
         if let Some(project) = &project {
@@ -797,11 +788,10 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         execution_mode: session.execution_mode.clone(),
         project_id: session.project_id.clone(),
         servers: mcp_registry::active_servers(db, &mcp_ids)?,
-        system_addendum,
-        working_dir,
+        system_addendum: snapshot.system_prompt,
+        working_dir: snapshot.working_dir,
         project_folders: project.map(|project| project.folders).unwrap_or_default(),
         goal: session.goal.clone(),
-        builtin: builtin::policy(db)?,
     })
 }
 
@@ -810,18 +800,49 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
 /// `name|path|mtime` per skill: a moved or renamed `SKILL.md` changes the path,
 /// an edited one changes the modification time, and either way the next prompt
 /// gets a fresh process instead of a stale skill block.
-fn skills_fingerprint(db: &Db, project_id: Option<&str>) -> Result<String, AppError> {
-    let project = match project_id {
-        Some(project_id) => Some(db.project(project_id)?),
-        None => None,
-    };
-    let mut items: Vec<String> = crate::skills::discover(db.config_dir(), project.as_ref())
+fn skills_fingerprint(db: &Db, project: Option<&Project>) -> Result<String, AppError> {
+    let mut skills = crate::skills::discover(db.config_dir(), project);
+    if project.is_none() {
+        // Discovery has no project row to read enablement from; a no-project
+        // chat follows `global_enabled_skill_ids`.
+        let enabled = db.global_enabled_skill_ids()?;
+        for skill in &mut skills {
+            skill.enabled = enabled.iter().any(|id| id == &skill.id);
+        }
+    }
+    let mut items: Vec<String> = skills
         .into_iter()
         .filter(|skill| skill.enabled)
         .map(|skill| skill_fingerprint_item(&skill))
         .collect();
     items.sort();
     Ok(items.join("\n"))
+}
+
+/// Prompt files are part of the spawn-time context: the agent directory gets a
+/// copy of every owned prompt. The fingerprint hashes the source name, absolute
+/// path and modification time, so an edit (or a move) invalidates the process.
+pub(crate) fn prompts_fingerprint(db: &Db, project: Option<&Project>) -> Result<String, AppError> {
+    let mut items: Vec<String> = crate::slash::prompt_sources(db.config_dir(), project)
+        .into_iter()
+        .map(|path| prompt_fingerprint_item(&path))
+        .collect();
+    items.sort();
+    Ok(items.join("\n"))
+}
+
+fn prompt_fingerprint_item(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let modified = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_nanos().to_string())
+        .unwrap_or_default();
+    format!("{}|{}|{}", name, path.display(), modified)
 }
 
 /// One `name|path|mtime` line of [`skills_fingerprint`]. Nanoseconds keep two
@@ -905,17 +926,25 @@ fn prepare_turn_for(
         .get_setting("truncate_tail_lines")?
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(120);
-    let system_text = build_system_text(
-        &plan.servers,
-        &plan.system_addendum,
-        plan.goal.as_deref(),
-        &plan.builtin,
-        &plan.execution_mode,
-    );
     let project = match plan.project_id.as_deref() {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
+    let system_text = build_system_text(
+        &plan.servers,
+        &plan.system_addendum,
+        plan.goal.as_deref(),
+        &builtin_policy,
+        &plan.execution_mode,
+    );
     let prepared = prepare_agent(
         app,
         agent_key,
@@ -948,16 +977,19 @@ fn prepare_turn_for(
     let mcp = mcp_registry::build_pi_mcp_config(
         &plan.servers,
         &db_path,
-        plan.builtin.enabled(builtin::SEARCH_SESSIONS),
+        builtin_policy.enabled(builtin::SEARCH_SESSIONS),
     )?;
     std::fs::write(
         prepared.agent_dir.join("mcp.json"),
         serde_json::to_string_pretty(&mcp)?,
     )?;
 
-    let builtin_ids = plan.builtin.ids();
+    let builtin_ids = builtin_policy.ids();
     let mcp_json = serde_json::to_string(&mcp)?;
-    let skills = skills_fingerprint(db, plan.project_id.as_deref())?;
+    let skills = skills_fingerprint(db, project.as_ref())?;
+    // Prompts are copied into the agent dir by `prepare_agent` above; the
+    // fingerprint describes those source files so an edit replaces the process.
+    let prompts = prompts_fingerprint(db, project.as_ref())?;
     let revision = config_revision(&RevisionInputs {
         connection_id: &model.id,
         provider: &model.provider,
@@ -973,6 +1005,7 @@ fn prepare_turn_for(
         mcp_json: &mcp_json,
         rules_text: &plan.system_addendum,
         skills_fingerprint: &skills,
+        prompts_fingerprint: &prompts,
     });
     let bootstrap = bootstrap_plan(
         &state.runtime_dir,
@@ -3994,6 +4027,7 @@ mod tests {
                 mcp_json: "{}",
                 rules_text: "",
                 skills_fingerprint: fingerprint,
+                prompts_fingerprint: "",
             })
         };
 
@@ -4039,6 +4073,160 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skills_fingerprint_follows_project_and_global_enablement() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Skills".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+
+        let project_skill = db
+            .config_dir()
+            .join("projects")
+            .join(&project.id)
+            .join("skills")
+            .join("alpha");
+        std::fs::create_dir_all(&project_skill).expect("skill dir");
+        std::fs::write(
+            project_skill.join("SKILL.md"),
+            "---\nname: alpha\ndescription: Project alpha\n---\nBody.\n",
+        )
+        .expect("skill");
+        let project_skill_id =
+            crate::skills::skill_id("project", Some(&project.id), &project_skill);
+
+        let disabled = skills_fingerprint(&db, Some(&db.project(&project.id).expect("project")))
+            .expect("disabled");
+        assert_eq!(disabled, "");
+        db.set_project_skill_enabled(&project.id, &project_skill_id, true)
+            .expect("enable");
+        let enabled = skills_fingerprint(&db, Some(&db.project(&project.id).expect("project")))
+            .expect("enabled");
+        assert!(enabled.contains("alpha"), "{enabled}");
+        assert_ne!(disabled, enabled);
+        db.set_project_skill_enabled(&project.id, &project_skill_id, false)
+            .expect("disable");
+        assert_eq!(
+            skills_fingerprint(&db, Some(&db.project(&project.id).expect("project")))
+                .expect("disabled again"),
+            disabled
+        );
+
+        let global_skill = db.config_dir().join("skills").join("beta");
+        std::fs::create_dir_all(&global_skill).expect("global skill dir");
+        std::fs::write(
+            global_skill.join("SKILL.md"),
+            "---\nname: beta\ndescription: Global beta\n---\nBody.\n",
+        )
+        .expect("global skill");
+        assert_eq!(skills_fingerprint(&db, None).expect("no global"), "");
+        db.set_global_skill_enabled("global:beta", true)
+            .expect("enable global");
+        let global = skills_fingerprint(&db, None).expect("global");
+        assert!(global.contains("beta"), "{global}");
+        assert!(
+            !skills_fingerprint(&db, Some(&db.project(&project.id).expect("project")))
+                .expect("project")
+                .contains("beta"),
+            "a global skill is only active for a project that enables it"
+        );
+
+        let _ = std::fs::remove_dir_all(db.config_dir());
+    }
+
+    #[test]
+    fn prompts_fingerprint_changes_when_a_prompt_file_changes() {
+        let db = Db::open_in_memory().expect("db");
+        let prompts = db.config_dir().join("prompts");
+        std::fs::create_dir_all(&prompts).expect("prompts dir");
+        let review = prompts.join("review.md");
+        std::fs::write(&review, "---\ndescription: Review\n---\nFirst body.\n").expect("prompt");
+
+        let before = prompts_fingerprint(&db, None).expect("before");
+        assert!(before.contains("review.md"), "{before}");
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&review)
+            .expect("open");
+        handle
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .expect("set mtime");
+        drop(handle);
+        let after = prompts_fingerprint(&db, None).expect("after");
+        assert_ne!(
+            before, after,
+            "editing a prompt must change the fingerprint"
+        );
+
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Prompts".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        let project_prompts = db
+            .config_dir()
+            .join("projects")
+            .join(&project.id)
+            .join("prompts");
+        std::fs::create_dir_all(&project_prompts).expect("project prompts");
+        std::fs::write(project_prompts.join("project-only.md"), "Project prompt").expect("prompt");
+        let project_fingerprint =
+            prompts_fingerprint(&db, Some(&db.project(&project.id).expect("project")))
+                .expect("project fingerprint");
+        assert!(project_fingerprint.contains("project-only.md"));
+        assert!(project_fingerprint.contains("review.md"));
+        assert!(!after.contains("project-only.md"));
+
+        let _ = std::fs::remove_dir_all(db.config_dir());
+    }
+
+    #[test]
+    fn config_revision_separates_rules_builtins_and_prompts() {
+        let builtins = vec![builtin::ANALYZE_FILE.to_string()];
+        let base = RevisionInputs {
+            connection_id: "conn-1",
+            provider: "ollama",
+            base_url: "http://127.0.0.1:11434/v1",
+            protocol: "openai-completions",
+            api_key: "",
+            model_id: "m",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            goal: None,
+            builtin_ids: &builtins,
+            project_folders: &[],
+            mcp_json: "",
+            rules_text: "rules-a",
+            skills_fingerprint: "skill|1",
+            prompts_fingerprint: "prompt|1",
+        };
+        let revision = config_revision(&base);
+        let empty_builtins: [String; 0] = [];
+        let changed_rules = RevisionInputs {
+            rules_text: "rules-b",
+            ..base
+        };
+        let changed_builtins = RevisionInputs {
+            builtin_ids: &empty_builtins,
+            ..base
+        };
+        let changed_prompts = RevisionInputs {
+            prompts_fingerprint: "prompt|2",
+            ..base
+        };
+        assert_ne!(revision, config_revision(&changed_rules));
+        assert_ne!(revision, config_revision(&changed_builtins));
+        assert_ne!(revision, config_revision(&changed_prompts));
     }
 
     #[test]
