@@ -6,6 +6,7 @@ import type {
   BuiltinTool,
   ChatMessage,
   ContextStats,
+  CreatePromptInput,
   McpServer,
   McpServerInput,
   MaskingPolicy,
@@ -16,6 +17,7 @@ import type {
   PiStatus,
   Project,
   ProjectContextBreakdown,
+  PromptRecord,
   PromptTemplate,
   Session,
   SideQuestion,
@@ -24,6 +26,7 @@ import type {
   ThinkingLevel,
   ToolCall,
   UpdateProjectInput,
+  UpdatePromptInput,
 } from "./types";
 import {
   applyPiEvent,
@@ -133,6 +136,9 @@ type AppStore = {
   userRole: string;
   projects: Project[];
   skills: Skill[];
+  /** Global rules Markdown; project rules live on each `Project`. */
+  globalRules: string;
+  prompts: PromptRecord[];
   projectContexts: Record<string, ProjectContextBreakdown>;
   /** Masking categories per project id, loaded when project settings open. */
   maskingPolicies: Record<string, MaskingPolicy>;
@@ -193,18 +199,29 @@ type AppStore = {
   addProjectFolder: (id: string, path: string) => Promise<void>;
   removeProjectFolder: (id: string, path: string) => Promise<void>;
   toggleProjectSkill: (projectId: string, skillId: string, enabled: boolean) => Promise<void>;
+  toggleGlobalSkill: (skillId: string, enabled: boolean) => Promise<void>;
   createProjectSkill: (
     projectId: string,
     name: string,
     description: string,
     instructions: string,
   ) => Promise<void>;
+  saveProjectProfile: (projectId: string, input: UpdateProjectInput) => Promise<void>;
   moveSession: (sessionId: string, projectId: string | null) => Promise<void>;
   refreshProjectContext: (projectId: string) => Promise<void>;
   refreshMaskingPolicy: (projectId: string) => Promise<void>;
   setProjectMasking: (projectId: string, policy: MaskingPolicy) => Promise<void>;
   refreshSlashCommands: () => Promise<void>;
+  /** Authoritative global enablement from `list_skills(None)`. */
+  refreshGlobalSkills: () => Promise<void>;
+  /** Compatibility alias; the Settings skills view calls this on open. */
   refreshSkills: () => Promise<void>;
+  setGlobalRules: (markdown: string) => Promise<void>;
+  /** `projectId = null` lists global prompts only. */
+  refreshPrompts: (projectId?: string | null) => Promise<void>;
+  createPrompt: (input: CreatePromptInput) => Promise<void>;
+  updatePrompt: (input: UpdatePromptInput) => Promise<void>;
+  deletePrompt: (promptId: string) => Promise<void>;
   setGoal: (goal: string | null) => Promise<void>;
   askSideQuestion: (question: string) => Promise<void>;
   saveModelConnection: (input: ModelConnectionInput) => Promise<void>;
@@ -320,6 +337,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   userRole: "",
   projects: [],
   skills: [],
+  globalRules: "",
+  prompts: [],
   projectContexts: {},
   maskingPolicies: {},
   projectsExpanded: false,
@@ -392,6 +411,8 @@ export const useApp = create<AppStore>()((set, get) => ({
         warmSpare: data.warmSpare,
         projects: data.projects,
         skills: data.skills,
+        globalRules: data.globalRulesMarkdown,
+        prompts: [],
         dbPath: data.dbPath,
         activeProjectId,
         sessionMcp: defaultMcp,
@@ -400,6 +421,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (activeProjectId) {
         void get().refreshProjectContext(activeProjectId);
       }
+      // Bootstrap's `skills` is a merged project view and reports global
+      // enablement as false; reload the authoritative global list.
+      void get().refreshGlobalSkills();
       void get().refreshSlashCommands();
 
       if (!unsubscribe) {
@@ -635,20 +659,34 @@ export const useApp = create<AppStore>()((set, get) => ({
   createProjectSkill: async (projectId, name, description, instructions) => {
     try {
       const skill = await api.createProjectSkill({ projectId, name, description, instructions });
-      set({
-        skills: [...get().skills, skill],
-        projects: get().projects.map((project) =>
-          project.id === projectId
-            ? { ...project, enabledSkillIds: Array.from(new Set([...project.enabledSkillIds, skill.id])) }
-            : project,
-        ),
-      });
+      // `create_skill` returns disabled; the pre-Task-10 project form expects
+      // the skill it just created to be active.
+      await api.toggleProjectSkill(projectId, skill.id, true);
       await get().refreshProjectContext(projectId);
     } catch (error) {
       toast.error("Не удалось создать скилл", {
         description: error instanceof Error ? error.message : String(error),
       });
     }
+  },
+
+  toggleGlobalSkill: async (skillId, enabled) => {
+    try {
+      // Global enablement is reloaded from `list_skills(None)` only after the
+      // write succeeds; the returned list is the source of truth.
+      await api.toggleGlobalSkill(skillId, enabled);
+      await get().refreshGlobalSkills();
+    } catch (error) {
+      toast.error("Не удалось переключить глобальный скилл", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  saveProjectProfile: async (projectId, input) => {
+    // Profile fields use the extended `update_project` input, not a separate
+    // command per field.
+    await get().updateProject(projectId, input);
   },
 
   moveSession: async (sessionId, projectId) => {
@@ -684,16 +722,22 @@ export const useApp = create<AppStore>()((set, get) => ({
         api.getProjectCustomizations(projectId),
         api.listSkills(projectId),
       ]);
-      const fresh = new Set(projectSkills.map((skill) => skill.id));
+      // A project list also contains global entries with project-enablement
+      // flags. Global rows must keep their global `enabled` value, so only the
+      // project/repo rows from this response are merged in.
+      const global = get().skills.filter((skill) => skill.scope === "global");
+      const otherScopes = get().skills.filter(
+        (skill) =>
+          skill.scope !== "global" &&
+          skill.scope !== "repo" &&
+          !(skill.scope === "project" && skill.projectId === projectId),
+      );
       set({
         projectContexts: { ...get().projectContexts, [projectId]: breakdown },
         skills: [
-          ...get().skills.filter(
-            (skill) =>
-              !fresh.has(skill.id) &&
-              !(skill.scope === "project" && skill.projectId === projectId),
-          ),
-          ...projectSkills,
+          ...global,
+          ...otherScopes,
+          ...projectSkills.filter((skill) => skill.scope !== "global"),
         ],
       });
       if (!get().activeSessionId) void get().refreshContextPreview();
@@ -750,11 +794,83 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
-  refreshSkills: async () => {
+  refreshGlobalSkills: async () => {
     try {
-      set({ skills: await api.listAllSkills() });
+      // `None` is the only authoritative view of global enablement; the
+      // bootstrap list merges projects and reports these rows disabled.
+      const global = await api.listSkills(undefined);
+      set({
+        skills: [
+          ...global,
+          ...get().skills.filter((skill) => skill.scope !== "global"),
+        ],
+      });
     } catch {
       // Skills are optional; a transient read failure must not break chat.
+    }
+  },
+
+  refreshSkills: async () => {
+    await get().refreshGlobalSkills();
+  },
+
+  setGlobalRules: async (markdown) => {
+    try {
+      await api.setGlobalRules(markdown);
+      set({ globalRules: markdown });
+      toast.success("Глобальные правила сохранены");
+    } catch (error) {
+      toast.error("Не удалось сохранить глобальные правила", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  refreshPrompts: async (projectId = null) => {
+    try {
+      set({ prompts: await api.listPrompts(projectId) });
+    } catch {
+      // Prompts are optional for chat; the slash list has its own refresh.
+    }
+  },
+
+  createPrompt: async (input) => {
+    try {
+      const prompt = await api.createPrompt(input);
+      await get().refreshPrompts(prompt.projectId ?? null);
+      void get().refreshSlashCommands();
+      toast.success("Промпт создан");
+    } catch (error) {
+      toast.error("Не удалось создать промпт", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  updatePrompt: async (input) => {
+    try {
+      const prompt = await api.updatePrompt(input);
+      await get().refreshPrompts(prompt.projectId ?? null);
+      void get().refreshSlashCommands();
+      toast.success("Промпт сохранён");
+    } catch (error) {
+      toast.error("Не удалось сохранить промпт", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  deletePrompt: async (promptId) => {
+    const prompt = get().prompts.find((item) => item.id === promptId);
+    try {
+      await api.deletePrompt(promptId);
+      await get().refreshPrompts(prompt?.projectId ?? null);
+      void get().refreshSlashCommands();
+      toast.success("Промпт удалён");
+    } catch (error) {
+      toast.error("Не удалось удалить промпт", {
+        description: error instanceof Error ? error.message : String(error),
+      });
     }
   },
 
@@ -1687,7 +1803,7 @@ export function handlePiEvent(
             description: error instanceof Error ? error.message : String(error),
           });
         });
-      void get().refreshSkills();
+      void get().refreshGlobalSkills();
       void get().refreshSlashCommands();
       // A chat opened (or reloaded) mid-turn skipped its settled history and
       // side questions while the turn owned the transcript. Now that the turn

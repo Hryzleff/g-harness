@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, Session } from "./types";
+import type {
+  ChatMessage,
+  Project,
+  ProjectContextBreakdown,
+  PromptRecord,
+  Session,
+  Skill,
+} from "./types";
 import { emptyRun } from "./session-runs";
 import { handlePiEvent, handlePiEvents, useApp } from "./store";
 
@@ -11,6 +18,13 @@ const mocks = vi.hoisted(() => ({
   getSessionContextStats: vi.fn(),
   listSlashCommands: vi.fn(),
   listSessions: vi.fn(),
+  listSkills: vi.fn(),
+  listPrompts: vi.fn(),
+  getProjectCustomizations: vi.fn(),
+  toggleGlobalSkill: vi.fn(),
+  toggleProjectSkill: vi.fn(),
+  updateProject: vi.fn(),
+  setGlobalRules: vi.fn(),
 }));
 
 vi.mock("./api", () => mocks);
@@ -37,6 +51,77 @@ const sessionB: Session = {
   title: "B",
 };
 
+function projectRow(overrides: Partial<Project> = {}): Project {
+  return {
+    id: "p1",
+    name: "Project",
+    description: "",
+    folders: [],
+    mcpIds: [],
+    enabledSkillIds: [],
+    rulesMarkdown: "",
+    rulesTokenBudget: 0,
+    customizationsTokenBudget: 0,
+    inheritGlobalRules: true,
+    disabledRuleFiles: [],
+    defaultConnectionId: null,
+    defaultModelId: null,
+    defaultThinkingLevel: null,
+    defaultExecutionMode: null,
+    builtinOverrides: {},
+    sortOrder: 0,
+    chatCount: 0,
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function skillRow(overrides: Partial<Skill> = {}): Skill {
+  return {
+    id: "global:review",
+    slug: "review",
+    name: "Review",
+    description: "",
+    instructions: "",
+    scope: "global",
+    projectId: null,
+    tokenEstimate: 0,
+    enabled: false,
+    path: null,
+    modifiedAt: null,
+    ...overrides,
+  };
+}
+
+function promptRow(overrides: Partial<PromptRecord> = {}): PromptRecord {
+  return {
+    id: "prompt:global:deploy",
+    name: "deploy",
+    description: "",
+    argumentHint: null,
+    body: "Deploy",
+    scope: "global",
+    projectId: null,
+    path: "C:/config/prompts/deploy.md",
+    modifiedAt: null,
+    ...overrides,
+  };
+}
+
+function breakdown(projectId: string): ProjectContextBreakdown {
+  const bar = () => ({ used: 0, budget: 0, percent: 0, items: [] });
+  return {
+    projectId,
+    folders: [],
+    rules: bar(),
+    skills: bar(),
+    mcpTools: bar(),
+    other: bar(),
+    discoveredFiles: [],
+  };
+}
+
 function message(id: string, sessionId: string, overrides: Partial<ChatMessage> = {}): ChatMessage {
   return {
     id,
@@ -62,15 +147,23 @@ beforeEach(() => {
   mocks.getSessionContextStats.mockResolvedValue(null);
   mocks.listSlashCommands.mockResolvedValue([]);
   mocks.listSessions.mockResolvedValue([]);
+  mocks.listSkills.mockResolvedValue([]);
+  mocks.listPrompts.mockResolvedValue([]);
+  mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
   useApp.setState({
     runStates: {},
     activeSessionId: null,
+    activeProjectId: null,
     sessions: [],
     messages: [],
     messagesBySession: {},
     loadingMessages: false,
     draft: "",
     attachments: [],
+    projects: [],
+    skills: [],
+    prompts: [],
+    globalRules: "",
   });
 });
 
@@ -784,5 +877,126 @@ describe("a batched payload is replayed event by event", () => {
     const run = useApp.getState().runStates.a;
     expect(run.text).toBe("live");
     expect(run.status).toBe("streaming");
+  });
+});
+
+describe("hermetic skill, rules, and prompt state", () => {
+  it("refreshes global skills from the unscoped list after a global toggle", async () => {
+    const review = skillRow();
+    const notes = skillRow({ id: "global:notes", slug: "notes", name: "Notes", enabled: true });
+    useApp.setState({ skills: [review, notes] });
+    mocks.toggleGlobalSkill.mockResolvedValue(undefined);
+    mocks.listSkills.mockResolvedValue([{ ...review, enabled: true }, notes]);
+
+    await useApp.getState().toggleGlobalSkill("global:review", true);
+
+    expect(mocks.toggleGlobalSkill).toHaveBeenCalledWith("global:review", true);
+    expect(mocks.listSkills).toHaveBeenCalledWith(undefined);
+    expect(useApp.getState().skills).toEqual([{ ...review, enabled: true }, notes]);
+  });
+
+  it("optimistically switches a project skill and reloads that project's list", async () => {
+    const local = skillRow({
+      id: "project:p1:local",
+      slug: "local",
+      scope: "project",
+      projectId: "p1",
+      enabled: true,
+    });
+    const review = skillRow({ enabled: true });
+    useApp.setState({
+      projects: [projectRow({ enabledSkillIds: [local.id, review.id] })],
+      skills: [review, local],
+      activeProjectId: "p1",
+      activeSessionId: "a",
+    });
+    mocks.toggleProjectSkill.mockResolvedValue(undefined);
+    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
+    mocks.listSkills.mockResolvedValue([
+      { ...review, enabled: false },
+      { ...local, enabled: false },
+    ]);
+
+    await useApp.getState().toggleProjectSkill("p1", local.id, false);
+
+    expect(mocks.toggleProjectSkill).toHaveBeenCalledWith("p1", local.id, false);
+    expect(mocks.listSkills).toHaveBeenCalledWith("p1");
+    expect(mocks.getProjectCustomizations).toHaveBeenCalledWith("p1");
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([review.id]);
+    // Global enablement comes only from the unscoped list, never from the
+    // project view's per-project `enabled` flags.
+    expect(useApp.getState().skills.find((item) => item.id === review.id)?.enabled).toBe(true);
+    expect(useApp.getState().skills.find((item) => item.id === local.id)?.enabled).toBe(false);
+  });
+
+  it("rolls a failed project skill switch back", async () => {
+    const local = skillRow({ id: "project:p1:local", scope: "project", projectId: "p1" });
+    useApp.setState({
+      projects: [projectRow({ enabledSkillIds: [] })],
+      skills: [local],
+      activeProjectId: "p1",
+      activeSessionId: "a",
+    });
+    mocks.toggleProjectSkill.mockRejectedValue(new Error("denied"));
+
+    await useApp.getState().toggleProjectSkill("p1", local.id, true);
+
+    expect(mocks.toggleProjectSkill).toHaveBeenCalledWith("p1", local.id, true);
+    expect(useApp.getState().projects[0].enabledSkillIds).toEqual([]);
+  });
+
+  it("stores global rules only after the write succeeds", async () => {
+    mocks.setGlobalRules.mockResolvedValue(undefined);
+
+    await useApp.getState().setGlobalRules("Be concise");
+
+    expect(mocks.setGlobalRules).toHaveBeenCalledWith("Be concise");
+    expect(useApp.getState().globalRules).toBe("Be concise");
+  });
+
+  it("saves a project profile through update_project and merges the result", async () => {
+    const existing = projectRow();
+    const updated = projectRow({
+      inheritGlobalRules: false,
+      disabledRuleFiles: ["C:/repo/.g-harness/rules/style.md"],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+      builtinOverrides: { bash: false },
+    });
+    useApp.setState({ projects: [existing], activeProjectId: "p1", activeSessionId: "a" });
+    mocks.updateProject.mockResolvedValue(updated);
+    mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
+    mocks.listSkills.mockResolvedValue([]);
+    const input = {
+      inheritGlobalRules: false,
+      defaultThinkingLevel: "high",
+      builtinOverrides: { bash: false },
+    };
+
+    await useApp.getState().saveProjectProfile("p1", input);
+
+    expect(mocks.updateProject).toHaveBeenCalledWith("p1", input);
+    expect(useApp.getState().projects).toEqual([updated]);
+  });
+
+  it("refreshes global and project prompt lists with the exact scope", async () => {
+    const globalPrompt = promptRow();
+    const projectPrompt = promptRow({
+      id: "prompt:project:p1:deploy",
+      scope: "project",
+      projectId: "p1",
+    });
+    mocks.listPrompts.mockResolvedValue([globalPrompt]);
+
+    await useApp.getState().refreshPrompts();
+    expect(mocks.listPrompts).toHaveBeenLastCalledWith(null);
+    expect(useApp.getState().prompts).toEqual([globalPrompt]);
+
+    mocks.listPrompts.mockResolvedValue([globalPrompt, projectPrompt]);
+    await useApp.getState().refreshPrompts("p1");
+    expect(mocks.listPrompts).toHaveBeenLastCalledWith("p1");
+    expect(useApp.getState().prompts).toEqual([globalPrompt, projectPrompt]);
   });
 });

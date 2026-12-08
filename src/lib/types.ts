@@ -172,6 +172,20 @@ export type Project = {
   rulesMarkdown: string;
   rulesTokenBudget: number;
   customizationsTokenBudget: number;
+  /** Whether project chats also receive the global rules markdown. */
+  inheritGlobalRules: boolean;
+  /** Absolute rule-file paths excluded from `.g-harness/rules`. */
+  disabledRuleFiles: string[];
+  /** `null` means "same as global". */
+  defaultConnectionId: string | null;
+  /** `null` means "same as global". */
+  defaultModelId: string | null;
+  /** `null` means "same as global". */
+  defaultThinkingLevel: string | null;
+  /** `null` means "same as global". */
+  defaultExecutionMode: string | null;
+  /** Known built-in tool names applied after the global policy. */
+  builtinOverrides: Record<string, boolean>;
   sortOrder: number;
   chatCount: number;
   createdAt: string;
@@ -195,15 +209,19 @@ export const defaultMaskingPolicy: MaskingPolicy = {
 
 export type Skill = {
   id: string;
+  /** File slug used for the on-disk `SKILL.md` and `/skill:<slug>`. */
+  slug: string;
   name: string;
   description: string;
   instructions: string;
-  scope: "global" | "project" | string;
+  scope: "global" | "project" | "repo" | string;
   projectId?: string | null;
   tokenEstimate: number;
   enabled: boolean;
   /** Absolute path of the `SKILL.md` this skill was read from, when it lives on disk. */
   path?: string | null;
+  /** File modification time as RFC 3339 UTC, when the file can be read. */
+  modifiedAt?: string | null;
 };
 
 export type BreakdownItem = {
@@ -280,6 +298,8 @@ export type Bootstrap = {
   userRole: string;
   projects: Project[];
   skills: Skill[];
+  /** Global rules Markdown; empty when the user has not saved any. */
+  globalRulesMarkdown: string;
   dbPath: string;
 };
 
@@ -391,11 +411,74 @@ export type UpdateProjectInput = {
   customizationsTokenBudget?: number;
   mcpIds?: string[];
   sortOrder?: number;
+  inheritGlobalRules?: boolean;
+  disabledRuleFiles?: string[];
+  /** Omit to keep the current default; `null` clears it to "same as global". */
+  defaultConnectionId?: string | null;
+  /** Omit to keep the current default; `null` clears it to "same as global". */
+  defaultModelId?: string | null;
+  /** Omit to keep the current default; `null` clears it to "same as global". */
+  defaultThinkingLevel?: string | null;
+  /** Omit to keep the current default; `null` clears it to "same as global". */
+  defaultExecutionMode?: string | null;
+  builtinOverrides?: Record<string, boolean>;
 };
 
-export type CreateSkillInput = {
+/** Scope of an owned skill: the global store or one project's store. */
+export type SkillScopeInput =
+  | { scope: "global"; projectId?: null }
+  | { scope: "project"; projectId: string };
+
+export type CreateSkillInput = SkillScopeInput & {
+  slug: string;
+  name: string;
+  description?: string;
+  instructions?: string;
+};
+
+export type UpdateSkillInput = {
+  skillId: string;
+  name: string;
+  description?: string;
+  instructions?: string;
+};
+
+/**
+ * Shape of the pre-hermetic project-create form. Kept only until Task 10
+ * replaces the UI call; it maps onto `createSkill` with the project scope.
+ */
+export type CreateProjectSkillInput = {
   projectId: string;
   name: string;
   description: string;
   instructions: string;
+};
+
+/** A slash prompt managed on disk. `name` is the slug (the `.md` file stem). */
+export type PromptRecord = {
+  id: string;
+  name: string;
+  description: string;
+  argumentHint?: string | null;
+  body: string;
+  scope: "global" | "project" | "repo" | string;
+  projectId?: string | null;
+  path: string;
+  modifiedAt?: string | null;
+};
+
+export type CreatePromptInput = {
+  scope: "global" | "project" | string;
+  projectId?: string | null;
+  slug: string;
+  description?: string;
+  argumentHint?: string | null;
+  body?: string;
+};
+
+export type UpdatePromptInput = {
+  promptId: string;
+  description?: string;
+  argumentHint?: string | null;
+  body?: string;
 };

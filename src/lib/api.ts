@@ -9,6 +9,8 @@ import type {
   ContextPreviewInput,
   ContextStats,
   CreateProjectInput,
+  CreateProjectSkillInput,
+  CreatePromptInput,
   CreateSessionInput,
   CreateSkillInput,
   McpServer,
@@ -20,12 +22,16 @@ import type {
   PiStatus,
   Project,
   ProjectContextBreakdown,
+  PromptRecord,
   SendPromptResult,
   Session,
   SideQuestion,
   Skill,
+  SkillScopeInput,
   SlashCommand,
   UpdateProjectInput,
+  UpdatePromptInput,
+  UpdateSkillInput,
 } from "./types";
 
 /**
@@ -201,12 +207,53 @@ export async function getProjectCustomizations(
   return call<ProjectContextBreakdown>("get_project_customizations", { projectId });
 }
 
-export async function listSkills(projectId: string): Promise<Skill[]> {
-  return call<Skill[]>("list_skills", { projectId });
+/** Without a project this is the global store; with one it is project + repo + global. */
+export async function listSkills(projectId?: string | null): Promise<Skill[]> {
+  return call<Skill[]>("list_skills", { projectId: projectId ?? null });
 }
 
 export async function listAllSkills(): Promise<Skill[]> {
   return call<Skill[]>("list_all_skills");
+}
+
+export async function createSkill(input: CreateSkillInput): Promise<Skill> {
+  return call<Skill>("create_skill", { input });
+}
+
+export async function updateSkill(input: UpdateSkillInput): Promise<Skill> {
+  return call<Skill>("update_skill", { input });
+}
+
+export async function deleteSkill(skillId: string): Promise<void> {
+  await call<void>("delete_skill", { skillId });
+}
+
+export async function duplicateSkill(skillId: string, newSlug: string): Promise<Skill> {
+  return call<Skill>("duplicate_skill", { skillId, newSlug });
+}
+
+export async function importSkillFile(
+  scope: SkillScopeInput,
+  sourcePath: string,
+  slug?: string | null,
+): Promise<Skill> {
+  return call<Skill>("import_skill_file", {
+    scope: scope.scope,
+    projectId: scope.projectId ?? null,
+    sourcePath,
+    slug: slug ?? null,
+  });
+}
+
+export async function forkSkillToProject(
+  globalSkillId: string,
+  projectId: string,
+): Promise<Skill> {
+  return call<Skill>("fork_skill_to_project", { skillId: globalSkillId, projectId });
+}
+
+export async function toggleGlobalSkill(skillId: string, enabled: boolean): Promise<void> {
+  await call<void>("toggle_global_skill", { skillId, enabled });
 }
 
 export async function toggleProjectSkill(
@@ -217,8 +264,69 @@ export async function toggleProjectSkill(
   await call<void>("toggle_project_skill", { projectId, skillId, enabled });
 }
 
-export async function createProjectSkill(input: CreateSkillInput): Promise<Skill> {
-  return call<Skill>("create_project_skill", { input });
+/** Temporary slug derivation for the pre-Task-10 form, which only collects a name. */
+function legacyProjectSkillSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug || `project-skill-${Date.now().toString(36)}`;
+}
+
+/** Thin compatibility wrapper until Task 10 replaces the old project-create call. */
+export async function createProjectSkill(input: CreateProjectSkillInput): Promise<Skill> {
+  return createSkill({
+    scope: "project",
+    projectId: input.projectId,
+    slug: legacyProjectSkillSlug(input.name),
+    name: input.name,
+    description: input.description,
+    instructions: input.instructions,
+  });
+}
+
+export async function listPrompts(projectId?: string | null): Promise<PromptRecord[]> {
+  return call<PromptRecord[]>("list_prompts", { projectId: projectId ?? null });
+}
+
+export async function createPrompt(input: CreatePromptInput): Promise<PromptRecord> {
+  return call<PromptRecord>("create_prompt", { input });
+}
+
+export async function updatePrompt(input: UpdatePromptInput): Promise<PromptRecord> {
+  return call<PromptRecord>("update_prompt", { input });
+}
+
+export async function deletePrompt(promptId: string): Promise<void> {
+  await call<void>("delete_prompt", { promptId });
+}
+
+export async function importMcpJson(json: string): Promise<McpServer[]> {
+  return call<McpServer[]>("import_mcp_json", { json });
+}
+
+export async function getGlobalRules(): Promise<string> {
+  return call<string>("get_global_rules");
+}
+
+export async function setGlobalRules(markdown: string): Promise<void> {
+  await call<void>("set_global_rules", { markdown });
+}
+
+export async function toggleProjectRuleFile(
+  projectId: string,
+  path: string,
+  enabled: boolean,
+): Promise<void> {
+  await call<void>("toggle_project_rule_file", { projectId, path, enabled });
+}
+
+export async function setProjectInheritGlobalRules(
+  projectId: string,
+  inherit: boolean,
+): Promise<void> {
+  await call<void>("set_project_inherit_global_rules", { projectId, inherit });
 }
 
 export async function moveSessionToProject(
