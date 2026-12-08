@@ -19,6 +19,9 @@ pub const HERMETIC_MIGRATION_KEY: &str = "hermetic_isolation_v1";
 /// The `app_settings` key holding the globally enabled skill IDs as a JSON array.
 pub const GLOBAL_ENABLED_SKILL_IDS_KEY: &str = "global_enabled_skill_ids";
 
+/// The `app_settings` key holding the global rules Markdown.
+pub const GLOBAL_RULES_MARKDOWN_KEY: &str = "global_rules_markdown";
+
 /// Parses a stored masking policy without accepting a typo as a default.
 ///
 /// `MaskingPolicy` carries `#[serde(default)]` and, as declared in `masking.rs`,
@@ -242,6 +245,13 @@ impl Db {
                 rules_token_budget          INTEGER NOT NULL DEFAULT 20000,
                 customizations_token_budget INTEGER NOT NULL DEFAULT 20000,
                 masking_json                TEXT NOT NULL DEFAULT '{}',
+                inherit_global_rules        INTEGER NOT NULL DEFAULT 1,
+                disabled_rule_files         TEXT NOT NULL DEFAULT '[]',
+                default_connection_id       TEXT,
+                default_model_id            TEXT,
+                default_thinking_level      TEXT,
+                default_execution_mode      TEXT,
+                builtin_overrides_json      TEXT NOT NULL DEFAULT '{}',
                 sort_order                  INTEGER NOT NULL DEFAULT 0,
                 created_at                  TEXT NOT NULL,
                 updated_at                  TEXT NOT NULL
@@ -316,6 +326,45 @@ impl Db {
         if !column_exists(&conn, "projects", "masking_json") {
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN masking_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "inherit_global_rules") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN inherit_global_rules INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "disabled_rule_files") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN disabled_rule_files TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "default_connection_id") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN default_connection_id TEXT",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "default_model_id") {
+            conn.execute("ALTER TABLE projects ADD COLUMN default_model_id TEXT", [])?;
+        }
+        if !column_exists(&conn, "projects", "default_thinking_level") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN default_thinking_level TEXT",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "default_execution_mode") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN default_execution_mode TEXT",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "projects", "builtin_overrides_json") {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN builtin_overrides_json TEXT NOT NULL DEFAULT '{}'",
                 [],
             )?;
         }
@@ -1075,6 +1124,9 @@ impl Db {
     pub fn insert_project(&self, input: &CreateProjectInput) -> Result<Project, AppError> {
         let id = format!("prj-{}", uuid::Uuid::new_v4());
         let now = now_iso();
+        // A new project starts with the globally enabled skills; project-local
+        // and repo skills stay opt-in.
+        let enabled_skill_ids = self.global_enabled_skill_ids()?;
         {
             let conn = self.conn.lock().unwrap();
             let sort_order: i64 = conn.query_row(
@@ -1086,13 +1138,14 @@ impl Db {
                 "INSERT INTO projects
                  (id, name, description, folders, mcp_ids, enabled_skill_ids, rules_markdown,
                   rules_token_budget, customizations_token_budget, sort_order, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, '[]', '', 20000, 20000, ?6, ?7, ?7)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 20000, 20000, ?7, ?8, ?8)",
                 params![
                     id,
                     input.name,
                     input.description,
                     serde_json::to_string(&input.folders)?,
                     serde_json::to_string(&input.mcp_ids)?,
+                    serde_json::to_string(&enabled_skill_ids)?,
                     sort_order,
                     now
                 ],
@@ -1121,12 +1174,43 @@ impl Db {
             .unwrap_or(current.customizations_token_budget);
         let mcp_ids = input.mcp_ids.clone().unwrap_or(current.mcp_ids);
         let sort_order = input.sort_order.unwrap_or(current.sort_order);
+        let inherit_global_rules = input
+            .inherit_global_rules
+            .unwrap_or(current.inherit_global_rules);
+        let disabled_rule_files = input
+            .disabled_rule_files
+            .clone()
+            .unwrap_or(current.disabled_rule_files);
+        let default_connection_id = input
+            .default_connection_id
+            .clone()
+            .unwrap_or(current.default_connection_id);
+        let default_model_id = input
+            .default_model_id
+            .clone()
+            .unwrap_or(current.default_model_id);
+        let default_thinking_level = input
+            .default_thinking_level
+            .clone()
+            .unwrap_or(current.default_thinking_level);
+        let default_execution_mode = input
+            .default_execution_mode
+            .clone()
+            .unwrap_or(current.default_execution_mode);
+        let builtin_overrides = input
+            .builtin_overrides
+            .clone()
+            .unwrap_or(current.builtin_overrides);
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
                 "UPDATE projects SET name = ?2, description = ?3, rules_markdown = ?4,
                     rules_token_budget = ?5, customizations_token_budget = ?6,
-                    mcp_ids = ?7, sort_order = ?8, updated_at = ?9 WHERE id = ?1",
+                    mcp_ids = ?7, sort_order = ?8, inherit_global_rules = ?9,
+                    disabled_rule_files = ?10, default_connection_id = ?11,
+                    default_model_id = ?12, default_thinking_level = ?13,
+                    default_execution_mode = ?14, builtin_overrides_json = ?15,
+                    updated_at = ?16 WHERE id = ?1",
                 params![
                     id,
                     name,
@@ -1136,6 +1220,13 @@ impl Db {
                     customizations_budget,
                     serde_json::to_string(&mcp_ids)?,
                     sort_order,
+                    inherit_global_rules,
+                    serde_json::to_string(&disabled_rule_files)?,
+                    default_connection_id,
+                    default_model_id,
+                    default_thinking_level,
+                    default_execution_mode,
+                    serde_json::to_string(&builtin_overrides)?,
                     now_iso()
                 ],
             )?;
@@ -1225,6 +1316,18 @@ impl Db {
         Ok(())
     }
 
+    /// Global rules Markdown for chats without a project (and projects that
+    /// inherit them). Unset means empty; the stored text is returned exactly.
+    pub fn global_rules_markdown(&self) -> Result<String, AppError> {
+        Ok(self
+            .get_setting(GLOBAL_RULES_MARKDOWN_KEY)?
+            .unwrap_or_default())
+    }
+
+    pub fn set_global_rules(&self, markdown: &str) -> Result<(), AppError> {
+        self.set_setting(GLOBAL_RULES_MARKDOWN_KEY, markdown)
+    }
+
     /// Global enablement for chats without a project. Absent means empty; a
     /// present but malformed value is an error, never a silent empty list.
     pub fn global_enabled_skill_ids(&self) -> Result<Vec<String>, AppError> {
@@ -1273,6 +1376,49 @@ impl Db {
             "UPDATE projects SET enabled_skill_ids = ?2, updated_at = ?3 WHERE id = ?1",
             params![project_id, serde_json::to_string(&enabled_ids)?, now_iso()],
         )?;
+        Ok(())
+    }
+
+    /// Adds or removes one absolute rule-file path without duplicates.
+    pub fn set_project_rule_file_disabled(
+        &self,
+        project_id: &str,
+        path: &str,
+        disabled: bool,
+    ) -> Result<(), AppError> {
+        let project = self.project(project_id)?;
+        let mut paths = project.disabled_rule_files;
+        if disabled {
+            if !paths.iter().any(|existing| existing == path) {
+                paths.push(path.to_string());
+            }
+        } else {
+            paths.retain(|existing| existing != path);
+        }
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE projects SET disabled_rule_files = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id, serde_json::to_string(&paths)?, now_iso()],
+        )?;
+        if updated == 0 {
+            return Err(AppError::Other("Project not found".into()));
+        }
+        Ok(())
+    }
+
+    pub fn set_project_inherit_global_rules(
+        &self,
+        project_id: &str,
+        inherit: bool,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE projects SET inherit_global_rules = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id, inherit, now_iso()],
+        )?;
+        if updated == 0 {
+            return Err(AppError::Other("Project not found".into()));
+        }
         Ok(())
     }
 
@@ -2017,10 +2163,31 @@ fn row_to_model_connection(row: &Row<'_>) -> rusqlite::Result<ModelConnection> {
     })
 }
 
+/// Projects store JSON arrays/objects as text. A malformed value is an error:
+/// the app has no degraded mode in which a corrupt profile silently becomes
+/// empty and changes the model-visible context.
+fn parse_project_json<T: serde::de::DeserializeOwned>(
+    field: &str,
+    raw: &str,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{field} is invalid JSON: {error}"),
+            )),
+        )
+    })
+}
+
 fn row_to_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     let folders: String = row.get("folders")?;
     let mcp_ids: String = row.get("mcp_ids")?;
     let enabled_skill_ids: String = row.get("enabled_skill_ids")?;
+    let disabled_rule_files: String = row.get("disabled_rule_files")?;
+    let builtin_overrides_json: String = row.get("builtin_overrides_json")?;
     Ok(Project {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -2031,6 +2198,13 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<Project> {
         rules_markdown: row.get("rules_markdown")?,
         rules_token_budget: row.get::<_, i64>("rules_token_budget")? as u32,
         customizations_token_budget: row.get::<_, i64>("customizations_token_budget")? as u32,
+        inherit_global_rules: row.get::<_, i64>("inherit_global_rules")? != 0,
+        disabled_rule_files: parse_project_json("disabled_rule_files", &disabled_rule_files)?,
+        default_connection_id: row.get("default_connection_id")?,
+        default_model_id: row.get("default_model_id")?,
+        default_thinking_level: row.get("default_thinking_level")?,
+        default_execution_mode: row.get("default_execution_mode")?,
+        builtin_overrides: parse_project_json("builtin_overrides_json", &builtin_overrides_json)?,
         sort_order: row.get::<_, i64>("sort_order")? as i32,
         chat_count: row.get::<_, i64>("chat_count").unwrap_or(0),
         created_at: row.get("created_at")?,
@@ -2919,5 +3093,204 @@ mod tests {
             .project_masking(Some(&project.id))
             .expect_err("unknown project field must be an error");
         assert!(error.to_string().contains("personalID"), "{error}");
+    }
+
+    fn empty_project_update() -> UpdateProjectInput {
+        serde_json::from_str("{}").expect("empty update input")
+    }
+
+    fn insert_profile_project(db: &Db, name: &str) -> Project {
+        db.insert_project(&CreateProjectInput {
+            name: name.into(),
+            description: String::new(),
+            folders: Vec::new(),
+            mcp_ids: Vec::new(),
+        })
+        .expect("project")
+    }
+
+    #[test]
+    fn project_profile_defaults_and_round_trip() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(db.global_rules_markdown().expect("unset rules"), "");
+
+        let exact = "# Global rules\n\nKeep  this.\n";
+        db.set_global_rules(exact).expect("set global rules");
+        assert_eq!(db.global_rules_markdown().expect("stored rules"), exact);
+
+        db.set_global_skill_enabled("global:seeded", true)
+            .expect("seed global skill");
+        let project = insert_profile_project(&db, "Profile");
+        assert!(project.inherit_global_rules);
+        assert!(project.disabled_rule_files.is_empty());
+        assert!(project.builtin_overrides.is_empty());
+        assert_eq!(project.enabled_skill_ids, vec!["global:seeded".to_string()]);
+        assert_eq!(project.default_connection_id, None);
+        assert_eq!(project.default_model_id, None);
+        assert_eq!(project.default_thinking_level, None);
+        assert_eq!(project.default_execution_mode, None);
+
+        // Absent global enablement seeds an empty project list.
+        db.set_global_skill_enabled("global:seeded", false)
+            .expect("clear global skill");
+        let unseeded = insert_profile_project(&db, "Unseeded");
+        assert!(unseeded.enabled_skill_ids.is_empty());
+
+        let overrides = std::collections::BTreeMap::from([
+            ("search_sessions".to_string(), false),
+            ("analyze_file".to_string(), true),
+        ]);
+        let updated = db
+            .update_project(
+                &project.id,
+                &UpdateProjectInput {
+                    inherit_global_rules: Some(false),
+                    disabled_rule_files: Some(vec!["C:/rules/one.md".to_string()]),
+                    default_connection_id: Some(Some("conn-1".to_string())),
+                    default_model_id: Some(Some("model-1".to_string())),
+                    default_thinking_level: Some(Some("high".to_string())),
+                    default_execution_mode: Some(Some("auto".to_string())),
+                    builtin_overrides: Some(overrides.clone()),
+                    ..empty_project_update()
+                },
+            )
+            .expect("update profile");
+        assert!(!updated.inherit_global_rules);
+        assert_eq!(
+            updated.disabled_rule_files,
+            vec!["C:/rules/one.md".to_string()]
+        );
+        assert_eq!(updated.builtin_overrides, overrides);
+        assert_eq!(updated.default_connection_id.as_deref(), Some("conn-1"));
+        assert_eq!(updated.default_model_id.as_deref(), Some("model-1"));
+        assert_eq!(updated.default_thinking_level.as_deref(), Some("high"));
+        assert_eq!(updated.default_execution_mode.as_deref(), Some("auto"));
+
+        // An absent field is unchanged; an explicit null clears to "same as global".
+        let cleared = db
+            .update_project(
+                &project.id,
+                &UpdateProjectInput {
+                    default_connection_id: Some(None),
+                    default_thinking_level: Some(None),
+                    ..empty_project_update()
+                },
+            )
+            .expect("clear profile defaults");
+        assert_eq!(cleared.default_connection_id, None);
+        assert_eq!(cleared.default_thinking_level, None);
+        assert_eq!(cleared.default_model_id.as_deref(), Some("model-1"));
+        assert_eq!(cleared.default_execution_mode.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn project_profile_rule_file_toggle_dedupes_paths() {
+        let db = Db::open_in_memory().expect("db");
+        let project = insert_profile_project(&db, "Rules");
+
+        db.set_project_rule_file_disabled(&project.id, "C:/rules/a.md", true)
+            .expect("disable a");
+        db.set_project_rule_file_disabled(&project.id, "C:/rules/a.md", true)
+            .expect("deduplicate a");
+        assert_eq!(
+            db.project(&project.id).unwrap().disabled_rule_files,
+            vec!["C:/rules/a.md".to_string()]
+        );
+
+        db.set_project_rule_file_disabled(&project.id, "C:/rules/b.md", true)
+            .expect("disable b");
+        db.set_project_rule_file_disabled(&project.id, "C:/rules/a.md", false)
+            .expect("re-enable a");
+        assert_eq!(
+            db.project(&project.id).unwrap().disabled_rule_files,
+            vec!["C:/rules/b.md".to_string()]
+        );
+        assert!(db
+            .set_project_rule_file_disabled("missing", "C:/rules/a.md", true)
+            .is_err());
+
+        db.set_project_inherit_global_rules(&project.id, false)
+            .expect("stop inheriting");
+        assert!(!db.project(&project.id).unwrap().inherit_global_rules);
+        db.set_project_inherit_global_rules(&project.id, true)
+            .expect("inherit again");
+        assert!(db.project(&project.id).unwrap().inherit_global_rules);
+        assert!(db
+            .set_project_inherit_global_rules("missing", false)
+            .is_err());
+    }
+
+    #[test]
+    fn project_profile_invalid_json_is_an_error() {
+        let db = Db::open_in_memory().expect("db");
+        let project = insert_profile_project(&db, "Corrupt");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET disabled_rule_files = 'not json' WHERE id = ?1",
+                params![project.id],
+            )
+            .expect("write corrupt rule files");
+        }
+        let error = db.project(&project.id).expect_err("corrupt rule files");
+        assert!(
+            error
+                .to_string()
+                .contains("disabled_rule_files is invalid JSON"),
+            "{error}"
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE projects SET disabled_rule_files = '[]',
+                    builtin_overrides_json = '{\"flag\":\"yes\"}' WHERE id = ?1",
+                params![project.id],
+            )
+            .expect("write corrupt overrides");
+        }
+        let error = db.project(&project.id).expect_err("corrupt overrides");
+        assert!(
+            error
+                .to_string()
+                .contains("builtin_overrides_json is invalid JSON"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn project_profile_columns_are_added_to_old_databases() {
+        let dir = std::env::temp_dir().join(format!("gh-profile-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("g-harness.db");
+        {
+            let conn = Connection::open(&path).expect("old db");
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    folders TEXT NOT NULL DEFAULT '[]',
+                    mcp_ids TEXT NOT NULL DEFAULT '[]',
+                    enabled_skill_ids TEXT NOT NULL DEFAULT '[]',
+                    rules_markdown TEXT NOT NULL DEFAULT '',
+                    rules_token_budget INTEGER NOT NULL DEFAULT 20000,
+                    customizations_token_budget INTEGER NOT NULL DEFAULT 20000,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );",
+            )
+            .expect("old projects schema");
+        }
+
+        let db = Db::open(&path).expect("migrate old db");
+        let project = insert_profile_project(&db, "Migrated");
+        assert!(project.inherit_global_rules);
+        assert!(project.disabled_rule_files.is_empty());
+        assert!(project.builtin_overrides.is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

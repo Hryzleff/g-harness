@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub const API_PROTOCOLS: [&str; 4] = [
@@ -272,6 +274,8 @@ pub struct Bootstrap {
     pub user_role: String,
     pub projects: Vec<Project>,
     pub skills: Vec<Skill>,
+    /// Global rules Markdown; empty when the user has not saved any.
+    pub global_rules_markdown: String,
     pub db_path: String,
 }
 
@@ -280,11 +284,13 @@ pub struct Bootstrap {
 pub struct CreateSessionInput {
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub connection_id: String,
+    #[serde(default)]
     pub model_id: String,
-    #[serde(default = "default_thinking_level")]
+    #[serde(default)]
     pub thinking_level: String,
-    #[serde(default = "default_execution_mode")]
+    #[serde(default)]
     pub execution_mode: String,
     pub mcp_ids: Vec<String>,
     #[serde(default)]
@@ -498,6 +504,13 @@ pub struct Project {
     pub rules_markdown: String,
     pub rules_token_budget: u32,
     pub customizations_token_budget: u32,
+    pub inherit_global_rules: bool,
+    pub disabled_rule_files: Vec<String>,
+    pub default_connection_id: Option<String>,
+    pub default_model_id: Option<String>,
+    pub default_thinking_level: Option<String>,
+    pub default_execution_mode: Option<String>,
+    pub builtin_overrides: BTreeMap<String, bool>,
     pub sort_order: i32,
     pub chat_count: i64,
     pub created_at: String,
@@ -551,6 +564,31 @@ pub struct UpdateProjectInput {
     pub mcp_ids: Option<Vec<String>>,
     #[serde(default)]
     pub sort_order: Option<i32>,
+    #[serde(default)]
+    pub inherit_global_rules: Option<bool>,
+    #[serde(default)]
+    pub disabled_rule_files: Option<Vec<String>>,
+    /// Absent leaves the default unchanged; `null` clears it to "same as global".
+    #[serde(default, deserialize_with = "double_option")]
+    pub default_connection_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub default_model_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub default_thinking_level: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub default_execution_mode: Option<Option<String>>,
+    #[serde(default)]
+    pub builtin_overrides: Option<BTreeMap<String, bool>>,
+}
+
+/// Distinguishes an absent field (`None`) from an explicit JSON `null`
+/// (`Some(None)`) for fields that can be cleared back to the global default.
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -711,5 +749,73 @@ mod tests {
             parse_model_ids(r#"[{"id":"alpha","reasoning":true},{"id":"beta"}]"#),
             vec!["alpha".to_string(), "beta".to_string()]
         );
+    }
+
+    #[test]
+    fn update_project_input_distinguishes_absent_null_and_value() {
+        let absent: UpdateProjectInput =
+            serde_json::from_str(r#"{"name":"x"}"#).expect("absent fields");
+        assert_eq!(absent.default_connection_id, None);
+        assert_eq!(absent.default_model_id, None);
+        assert_eq!(absent.default_thinking_level, None);
+        assert_eq!(absent.default_execution_mode, None);
+
+        let cleared: UpdateProjectInput = serde_json::from_str(
+            r#"{
+                "defaultConnectionId": null,
+                "defaultModelId": null,
+                "defaultThinkingLevel": null,
+                "defaultExecutionMode": null
+            }"#,
+        )
+        .expect("explicit null clears");
+        assert_eq!(cleared.default_connection_id, Some(None));
+        assert_eq!(cleared.default_model_id, Some(None));
+        assert_eq!(cleared.default_thinking_level, Some(None));
+        assert_eq!(cleared.default_execution_mode, Some(None));
+
+        let set: UpdateProjectInput = serde_json::from_str(
+            r#"{
+                "defaultConnectionId": "conn-1",
+                "defaultModelId": "model-1",
+                "defaultThinkingLevel": "high",
+                "defaultExecutionMode": "auto"
+            }"#,
+        )
+        .expect("explicit values set");
+        assert_eq!(set.default_connection_id, Some(Some("conn-1".into())));
+        assert_eq!(set.default_model_id, Some(Some("model-1".into())));
+        assert_eq!(set.default_thinking_level, Some(Some("high".into())));
+        assert_eq!(set.default_execution_mode, Some(Some("auto".into())));
+    }
+
+    #[test]
+    fn update_project_input_reads_profile_flags_and_overrides() {
+        let input: UpdateProjectInput = serde_json::from_str(
+            r#"{
+                "inheritGlobalRules": false,
+                "disabledRuleFiles": ["C:/repo/.g-harness/rules/a.md"],
+                "builtinOverrides": {"search_sessions": false, "analyze_file": true}
+            }"#,
+        )
+        .expect("profile fields");
+        assert_eq!(input.inherit_global_rules, Some(false));
+        assert_eq!(
+            input.disabled_rule_files,
+            Some(vec!["C:/repo/.g-harness/rules/a.md".to_string()])
+        );
+        let overrides = input.builtin_overrides.expect("overrides");
+        assert_eq!(overrides.get("search_sessions"), Some(&false));
+        assert_eq!(overrides.get("analyze_file"), Some(&true));
+    }
+
+    #[test]
+    fn create_session_input_defaults_empty_resolvable_fields() {
+        let input: CreateSessionInput =
+            serde_json::from_str(r#"{"mcpIds":[]}"#).expect("optional selections");
+        assert!(input.connection_id.is_empty());
+        assert!(input.model_id.is_empty());
+        assert!(input.thinking_level.is_empty());
+        assert!(input.execution_mode.is_empty());
     }
 }

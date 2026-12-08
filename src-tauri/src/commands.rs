@@ -74,6 +74,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         .db
         .get_setting("user_role")?
         .unwrap_or_else(|| "Local profile".into());
+    let global_rules_markdown = state.db.global_rules_markdown()?;
 
     Ok(Bootstrap {
         sessions,
@@ -96,6 +97,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         user_role,
         projects,
         skills,
+        global_rules_markdown,
         db_path: state.config_dir.join("g-harness.db").display().to_string(),
     })
 }
@@ -238,27 +240,84 @@ pub fn create_session(
     state: State<'_, AppState>,
     input: CreateSessionInput,
 ) -> Result<Session, AppError> {
-    let connection = state.db.model_connection(&input.connection_id)?;
-    if !connection
-        .models
-        .iter()
-        .any(|model| model == &input.model_id)
+    create_session_for(&state.db, input)
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+/// Resolves empty selections from the project profile, then the global
+/// defaults. `pi` is started per session, so this decision belongs here, before
+/// any row is written; an explicit non-empty selection always wins.
+fn create_session_for(db: &Db, input: CreateSessionInput) -> Result<Session, AppError> {
+    let project = match input.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+
+    let connection_id = if let Some(value) = non_empty(&input.connection_id) {
+        value
+    } else if let Some(value) = project
+        .as_ref()
+        .and_then(|project| project.default_connection_id.clone())
     {
+        value
+    } else {
+        db.active_connection_id()?.unwrap_or_default()
+    };
+    if connection_id.is_empty() {
+        return Err(AppError::Other("No model connection is available".into()));
+    }
+    let connection = db.model_connection(&connection_id)?;
+
+    let model_id = if let Some(value) = non_empty(&input.model_id) {
+        value
+    } else if let Some(value) = project
+        .as_ref()
+        .and_then(|project| project.default_model_id.clone())
+    {
+        value
+    } else {
+        db.get_setting("active_model_id")?
+            .filter(|model| connection.models.iter().any(|item| item == model))
+            .or_else(|| connection.default_model_id.clone())
+            .or_else(|| connection.models.first().cloned())
+            .unwrap_or_default()
+    };
+    if model_id.is_empty() {
+        return Err(AppError::Other("No model is available".into()));
+    }
+    if !connection.models.iter().any(|model| model == &model_id) {
         return Err(AppError::Other(
             "Selected model is not part of this connection".into(),
         ));
     }
-    if !THINKING_LEVELS.contains(&input.thinking_level.as_str()) {
+
+    let thinking_level = non_empty(&input.thinking_level)
+        .or_else(|| {
+            project
+                .as_ref()
+                .and_then(|project| project.default_thinking_level.clone())
+        })
+        .unwrap_or_else(default_thinking_level);
+    let execution_mode = non_empty(&input.execution_mode)
+        .or_else(|| {
+            project
+                .as_ref()
+                .and_then(|project| project.default_execution_mode.clone())
+        })
+        .unwrap_or_else(default_execution_mode);
+    if !THINKING_LEVELS.contains(&thinking_level.as_str()) {
         return Err(AppError::Other("Unknown thinking level".into()));
     }
-    if !EXECUTION_MODES.contains(&input.execution_mode.as_str()) {
+    if !EXECUTION_MODES.contains(&execution_mode.as_str()) {
         return Err(AppError::Other("Unknown execution mode".into()));
     }
-
-    let project = match input.project_id.as_deref() {
-        Some(project_id) => Some(state.db.project(project_id)?),
-        None => None,
-    };
 
     let mut mcp_ids = input.mcp_ids;
     if mcp_ids.is_empty() {
@@ -271,24 +330,24 @@ pub fn create_session(
         .title
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "New chat".to_string());
-    let session = state.db.insert_session(&crate::db::NewSession {
+    let session = db.insert_session(&crate::db::NewSession {
         title: &title,
-        connection_id: &input.connection_id,
-        model_id: &input.model_id,
-        thinking_level: &input.thinking_level,
-        execution_mode: &input.execution_mode,
+        connection_id: &connection_id,
+        model_id: &model_id,
+        thinking_level: &thinking_level,
+        execution_mode: &execution_mode,
         mcp_ids: &mcp_ids,
         project_id: project.as_ref().map(|project| project.id.as_str()),
     })?;
-    let _ = state.db.log_audit(
+    let _ = db.log_audit(
         Some(&session.id),
         project.as_ref().map(|project| project.id.as_str()),
         "session_created",
         &serde_json::json!({
-            "connection": input.connection_id,
-            "model": input.model_id,
-            "thinking": input.thinking_level,
-            "execution": input.execution_mode,
+            "connection": connection_id,
+            "model": model_id,
+            "thinking": thinking_level,
+            "execution": execution_mode,
             "mcp": mcp_ids
         })
         .to_string(),
@@ -455,20 +514,24 @@ pub fn create_project(
     state: State<'_, AppState>,
     input: CreateProjectInput,
 ) -> Result<Project, AppError> {
-    if input.name.trim().is_empty() {
-        return Err(AppError::Other("Project name cannot be empty".into()));
-    }
-    let folders = validate_folders(&input.folders)?;
-    let project = state.db.insert_project(&CreateProjectInput {
-        name: input.name.trim().to_string(),
-        description: input.description,
-        folders,
-        mcp_ids: input.mcp_ids,
-    })?;
+    let project = create_project_for(&state.db, input)?;
     state
         .db
         .log_audit(None, Some(&project.id), "project_created", &project.name)?;
     Ok(project)
+}
+
+fn create_project_for(db: &Db, input: CreateProjectInput) -> Result<Project, AppError> {
+    if input.name.trim().is_empty() {
+        return Err(AppError::Other("Project name cannot be empty".into()));
+    }
+    let folders = validate_folders(&input.folders)?;
+    db.insert_project(&CreateProjectInput {
+        name: input.name.trim().to_string(),
+        description: input.description,
+        folders,
+        mcp_ids: input.mcp_ids,
+    })
 }
 
 #[tauri::command]
@@ -477,6 +540,19 @@ pub fn update_project(
     project_id: String,
     input: UpdateProjectInput,
 ) -> Result<Project, AppError> {
+    if let Some(Some(level)) = &input.default_thinking_level {
+        if !THINKING_LEVELS.contains(&level.as_str()) {
+            return Err(AppError::Other("Unknown thinking level".into()));
+        }
+    }
+    if let Some(Some(mode)) = &input.default_execution_mode {
+        if !EXECUTION_MODES.contains(&mode.as_str()) {
+            return Err(AppError::Other("Unknown execution mode".into()));
+        }
+    }
+    if let Some(Some(connection_id)) = &input.default_connection_id {
+        state.db.model_connection(connection_id)?;
+    }
     let project = state.db.update_project(&project_id, &input)?;
     state.db.log_audit(
         None,
@@ -485,11 +561,66 @@ pub fn update_project(
         &serde_json::json!({
             "rulesChars": project.rules_markdown.chars().count(),
             "rulesBudget": project.rules_token_budget,
-            "customizationsBudget": project.customizations_token_budget
+            "customizationsBudget": project.customizations_token_budget,
+            "inheritGlobalRules": project.inherit_global_rules
         })
         .to_string(),
     )?;
     Ok(project)
+}
+
+#[tauri::command]
+pub fn get_global_rules(state: State<'_, AppState>) -> Result<String, AppError> {
+    state.db.global_rules_markdown()
+}
+
+#[tauri::command]
+pub fn set_global_rules(state: State<'_, AppState>, markdown: String) -> Result<(), AppError> {
+    state.db.set_global_rules(&markdown)?;
+    state.db.log_audit(
+        None,
+        None,
+        "global_rules_updated",
+        &serde_json::json!({ "chars": markdown.chars().count() }).to_string(),
+    )
+}
+
+#[tauri::command]
+pub fn toggle_project_rule_file(
+    state: State<'_, AppState>,
+    project_id: String,
+    path: String,
+    enabled: bool,
+) -> Result<(), AppError> {
+    if path.trim().is_empty() {
+        return Err(AppError::Other("A rule file path is required".into()));
+    }
+    state
+        .db
+        .set_project_rule_file_disabled(&project_id, &path, !enabled)?;
+    state.db.log_audit(
+        None,
+        Some(&project_id),
+        "rule_file_toggled",
+        &serde_json::json!({ "path": path, "enabled": enabled }).to_string(),
+    )
+}
+
+#[tauri::command]
+pub fn set_project_inherit_global_rules(
+    state: State<'_, AppState>,
+    project_id: String,
+    inherit: bool,
+) -> Result<(), AppError> {
+    state
+        .db
+        .set_project_inherit_global_rules(&project_id, inherit)?;
+    state.db.log_audit(
+        None,
+        Some(&project_id),
+        "rules_inheritance_changed",
+        if inherit { "1" } else { "0" },
+    )
 }
 
 #[tauri::command]
@@ -2612,6 +2743,256 @@ mod tests {
             mcp_ids: Vec::new(),
         })
         .expect("project")
+    }
+
+    fn empty_project_update() -> UpdateProjectInput {
+        serde_json::from_str("{}").expect("empty update input")
+    }
+
+    fn profile_connection(db: &Db, models: &[&str], default_model: &str) -> ModelConnection {
+        db.upsert_model_connection(&ModelConnectionInput {
+            id: None,
+            name: "Profile".into(),
+            provider: "ollama".into(),
+            protocol: "openai-completions".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            api_key: None,
+            models: models.iter().map(|model| model.to_string()).collect(),
+            default_model_id: Some(default_model.into()),
+            context_window: Some(1_000_000),
+        })
+        .expect("connection")
+    }
+
+    #[test]
+    fn create_project_seeds_enabled_skills_from_the_global_defaults() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_skill_enabled("global:default", true)
+            .expect("enable default skill");
+
+        let project = create_project_for(
+            &db,
+            CreateProjectInput {
+                name: " Seeded ".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            },
+        )
+        .expect("project");
+        assert_eq!(project.name, "Seeded");
+        assert_eq!(
+            project.enabled_skill_ids,
+            vec!["global:default".to_string()]
+        );
+
+        db.set_global_skill_enabled("global:default", false)
+            .expect("clear default skill");
+        let unseeded = create_project_for(
+            &db,
+            CreateProjectInput {
+                name: "Unseeded".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            },
+        )
+        .expect("unseeded project");
+        assert!(unseeded.enabled_skill_ids.is_empty());
+
+        assert!(create_project_for(
+            &db,
+            CreateProjectInput {
+                name: "   ".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn create_session_resolves_project_defaults_then_global_defaults() {
+        let db = Db::open_in_memory().expect("db");
+        let connection =
+            profile_connection(&db, &["project-model", "global-model"], "project-model");
+        db.set_setting("active_model", &connection.id)
+            .expect("active connection");
+        db.set_setting("active_model_id", "global-model")
+            .expect("active model");
+        let project = insert_test_project(&db, Path::new("."));
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                default_connection_id: Some(Some(connection.id.clone())),
+                default_model_id: Some(Some("project-model".into())),
+                default_thinking_level: Some(Some("high".into())),
+                default_execution_mode: Some(Some("auto".into())),
+                ..empty_project_update()
+            },
+        )
+        .expect("project defaults");
+
+        let session = create_session_for(
+            &db,
+            CreateSessionInput {
+                title: None,
+                connection_id: String::new(),
+                model_id: String::new(),
+                thinking_level: String::new(),
+                execution_mode: String::new(),
+                mcp_ids: Vec::new(),
+                project_id: Some(project.id.clone()),
+            },
+        )
+        .expect("project defaults resolve");
+        assert_eq!(session.connection_id, connection.id);
+        assert_eq!(session.model_id, "project-model");
+        assert_eq!(session.thinking_level, "high");
+        assert_eq!(session.execution_mode, "auto");
+
+        let plain = create_session_for(
+            &db,
+            CreateSessionInput {
+                title: None,
+                connection_id: String::new(),
+                model_id: String::new(),
+                thinking_level: String::new(),
+                execution_mode: String::new(),
+                mcp_ids: Vec::new(),
+                project_id: None,
+            },
+        )
+        .expect("global defaults resolve");
+        assert_eq!(plain.connection_id, connection.id);
+        assert_eq!(
+            plain.model_id, "global-model",
+            "the active global model wins over the connection default"
+        );
+        assert_eq!(plain.thinking_level, "medium");
+        assert_eq!(plain.execution_mode, "smart");
+
+        let explicit = create_session_for(
+            &db,
+            CreateSessionInput {
+                title: None,
+                connection_id: connection.id.clone(),
+                model_id: "global-model".into(),
+                thinking_level: "low".into(),
+                execution_mode: "manual".into(),
+                mcp_ids: Vec::new(),
+                project_id: Some(project.id),
+            },
+        )
+        .expect("explicit input wins");
+        assert_eq!(explicit.model_id, "global-model");
+        assert_eq!(explicit.thinking_level, "low");
+        assert_eq!(explicit.execution_mode, "manual");
+    }
+
+    #[test]
+    fn create_session_rejects_invalid_resolved_defaults() {
+        let db = Db::open_in_memory().expect("db");
+        let error = create_session_for(
+            &db,
+            CreateSessionInput {
+                title: None,
+                connection_id: String::new(),
+                model_id: String::new(),
+                thinking_level: String::new(),
+                execution_mode: String::new(),
+                mcp_ids: Vec::new(),
+                project_id: None,
+            },
+        )
+        .expect_err("no connection");
+        assert!(error.to_string().contains("No model connection"), "{error}");
+
+        let connection = profile_connection(&db, &["only-model"], "only-model");
+        let project = insert_test_project(&db, Path::new("."));
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                default_connection_id: Some(Some(connection.id.clone())),
+                default_model_id: Some(Some("missing-model".into())),
+                default_thinking_level: Some(Some("high".into())),
+                default_execution_mode: Some(Some("smart".into())),
+                ..empty_project_update()
+            },
+        )
+        .expect("invalid model default");
+
+        let error = create_session_for(&db, create_session_input_for_project(&project.id))
+            .expect_err("model must belong to the connection");
+        assert!(
+            error
+                .to_string()
+                .contains("Selected model is not part of this connection"),
+            "{error}"
+        );
+
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                default_model_id: Some(None),
+                default_thinking_level: Some(Some("ultra".into())),
+                ..empty_project_update()
+            },
+        )
+        .expect("invalid thinking default");
+        let error = create_session_for(&db, create_session_input_for_project(&project.id))
+            .expect_err("unknown thinking level");
+        assert!(
+            error.to_string().contains("Unknown thinking level"),
+            "{error}"
+        );
+
+        db.update_project(
+            &project.id,
+            &UpdateProjectInput {
+                default_thinking_level: Some(Some("high".into())),
+                default_execution_mode: Some(Some("warp".into())),
+                ..empty_project_update()
+            },
+        )
+        .expect("invalid execution default");
+        let error = create_session_for(&db, create_session_input_for_project(&project.id))
+            .expect_err("unknown execution mode");
+        assert!(
+            error.to_string().contains("Unknown execution mode"),
+            "{error}"
+        );
+
+        // Explicit input is validated for itself and is not overridden by a
+        // broken project default.
+        let explicit = create_session_for(
+            &db,
+            CreateSessionInput {
+                title: None,
+                connection_id: connection.id,
+                model_id: "only-model".into(),
+                thinking_level: "low".into(),
+                execution_mode: "manual".into(),
+                mcp_ids: Vec::new(),
+                project_id: Some(project.id),
+            },
+        )
+        .expect("explicit values win");
+        assert_eq!(explicit.thinking_level, "low");
+        assert_eq!(explicit.execution_mode, "manual");
+    }
+
+    fn create_session_input_for_project(project_id: &str) -> CreateSessionInput {
+        CreateSessionInput {
+            title: None,
+            connection_id: String::new(),
+            model_id: String::new(),
+            thinking_level: String::new(),
+            execution_mode: String::new(),
+            mcp_ids: Vec::new(),
+            project_id: Some(project_id.to_string()),
+        }
     }
 
     #[test]
