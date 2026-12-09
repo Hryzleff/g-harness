@@ -38,8 +38,29 @@ pub struct BuiltinPolicy {
 }
 
 impl BuiltinPolicy {
+    /// Every built-in enabled. Used by prompts/tests that describe the default
+    /// policy without a database.
+    #[allow(dead_code)]
+    pub fn all_enabled() -> Self {
+        Self {
+            enabled: TOOLS.iter().map(|(id, _, _)| (*id).to_string()).collect(),
+        }
+    }
+
     pub fn enabled(&self, id: &str) -> bool {
         self.enabled.contains(id)
+    }
+
+    /// Test/support hook for policies that differ from the database defaults.
+    #[allow(dead_code)]
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if enabled {
+            if is_known(id) {
+                self.enabled.insert(id.to_string());
+            }
+        } else {
+            self.enabled.remove(id);
+        }
     }
 
     /// Enabled tool ids in deterministic (sorted) order, for prompt snapshots
@@ -98,19 +119,6 @@ pub fn policy_for(
         }
     }
     Ok(policy)
-}
-
-pub fn enabled_tools(policy: &BuiltinPolicy) -> Vec<BuiltinTool> {
-    TOOLS
-        .iter()
-        .filter(|(id, _, _)| policy.enabled(id))
-        .map(|(id, name, description)| BuiltinTool {
-            id: (*id).to_string(),
-            name: (*name).to_string(),
-            description: (*description).to_string(),
-            enabled: true,
-        })
-        .collect()
 }
 
 pub fn set_enabled(db: &Db, id: &str, enabled: bool) -> Result<(), AppError> {

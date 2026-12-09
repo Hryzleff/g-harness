@@ -2303,12 +2303,15 @@ fn fallback_prompt_components(
             .map(|project| &project.builtin_overrides)
             .unwrap_or(&empty_overrides),
     )?;
+    let tools = pi_bridge::tools_for_mode(&session.execution_mode, &builtin_policy)?;
     let system_text = pi_bridge::build_system_text(
         &servers,
         &addendum,
         session.goal.as_deref(),
         &builtin_policy,
         &session.execution_mode,
+        &tools,
+        None,
     );
     let (system, skills, tools) = pi_bridge::estimate_prompt_components(&system_text, &addendum);
     Ok((system, skills, tools))
@@ -2495,12 +2498,15 @@ fn build_context_preview(
             .map(|project| &project.builtin_overrides)
             .unwrap_or(&empty_overrides),
     )?;
+    let tools = pi_bridge::tools_for_mode(&input.execution_mode, &builtin_policy)?;
     let system_text = pi_bridge::build_system_text(
         &servers,
         &addendum,
         None,
         &builtin_policy,
         &input.execution_mode,
+        &tools,
+        None,
     );
     let (system_tokens, skills_tokens, tools_tokens) =
         pi_bridge::estimate_prompt_components(&system_text, &addendum);
@@ -3586,7 +3592,7 @@ mod tests {
     fn baseline_tool_tokens(db: &Db) -> u64 {
         let empty_overrides = std::collections::BTreeMap::new();
         let policy = builtin::policy_for(db, &empty_overrides).expect("policy");
-        let prompt = pi_bridge::build_system_text(&[], "", None, &policy, "smart");
+        let prompt = pi_bridge::build_system_text(&[], "", None, &policy, "smart", "read", None);
         pi_bridge::estimate_prompt_components(&prompt, "").2
     }
 
