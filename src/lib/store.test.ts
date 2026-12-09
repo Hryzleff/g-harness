@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  Bootstrap,
   ChatMessage,
   McpServer,
   ModelConnection,
@@ -39,6 +40,8 @@ const mocks = vi.hoisted(() => ({
   setGlobalRules: vi.fn(),
   setUiScale: vi.fn(),
   getContextPreview: vi.fn(),
+  getBootstrap: vi.fn(),
+  onPiEvents: vi.fn(),
 }));
 
 vi.mock("./api", () => mocks);
@@ -121,6 +124,31 @@ function connectionRow(overrides: Partial<ModelConnection> = {}): ModelConnectio
     defaultModelId: "m1",
     createdAt: "2026-12-09T00:00:00.000Z",
     updatedAt: "2026-12-09T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function bootstrapRow(overrides: Partial<Bootstrap> = {}): Bootstrap {
+  return {
+    sessions: [],
+    templates: [],
+    mcpServers: [],
+    builtinTools: [],
+    modelConnections: [connectionRow()],
+    pi: { installed: false, mode: "blocked", detail: "" },
+    activeConnectionId: "c1",
+    activeModelId: "m1",
+    btwModelId: "",
+    truncateHeadLines: 80,
+    truncateTailLines: 120,
+    warmSpare: false,
+    userName: "",
+    userRole: "",
+    uiScale: 1,
+    projects: [],
+    skills: [],
+    globalRulesMarkdown: "",
+    dbPath: "",
     ...overrides,
   };
 }
@@ -1445,6 +1473,200 @@ describe("project profile composer defaults", () => {
       activeModelId: "m2",
       thinkingLevel: "high",
       executionMode: "auto",
+    });
+  });
+
+  it("seeds the empty composer from bootstrap project defaults in init", async () => {
+    vi.resetModules();
+    const fresh = (await import("./store")).useApp;
+    mocks.getBootstrap.mockResolvedValue(
+      bootstrapRow({
+        projects: [
+          projectRow({
+            defaultConnectionId: "c2",
+            defaultModelId: "m2",
+            defaultThinkingLevel: "high",
+            defaultExecutionMode: "auto",
+          }),
+        ],
+        modelConnections: [
+          connectionRow(),
+          connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+        ],
+      }),
+    );
+    mocks.onPiEvents.mockResolvedValue(() => {});
+
+    await fresh.getState().init();
+
+    expect(fresh.getState()).toMatchObject({
+      activeProjectId: "p1",
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
+  });
+
+  it("falls back to the global selection in init when project defaults are null", async () => {
+    vi.resetModules();
+    const fresh = (await import("./store")).useApp;
+    mocks.getBootstrap.mockResolvedValue(bootstrapRow({ projects: [projectRow()] }));
+    mocks.onPiEvents.mockResolvedValue(() => {});
+
+    await fresh.getState().init();
+
+    expect(fresh.getState()).toMatchObject({
+      activeProjectId: "p1",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "medium",
+      executionMode: "smart",
+    });
+  });
+
+  it("reseeds the empty composer when project settings switch projects", async () => {
+    const project = projectRow({
+      defaultConnectionId: "c2",
+      defaultModelId: "m2",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+    });
+    useApp.setState({
+      projects: [project],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+      ],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      activeProjectId: null,
+      activeSessionId: null,
+      servers: [],
+    });
+
+    await useApp.getState().openProjectSettings("p1");
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p1",
+      projectSettingsId: "p1",
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
+  });
+
+  it("reseeds the empty composer after project settings close", () => {
+    const project = projectRow({
+      defaultConnectionId: "c2",
+      defaultModelId: "m2",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+    });
+    useApp.setState({
+      projects: [project],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+      ],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      activeProjectId: "p1",
+      projectSettingsId: "p1",
+      activeSessionId: null,
+    });
+
+    useApp.getState().closeProjectSettings();
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p1",
+      projectSettingsId: null,
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
+  });
+
+  it("reseeds the empty composer after saving the active project profile", async () => {
+    const updated = projectRow({
+      defaultConnectionId: "c2",
+      defaultModelId: "m2",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+    });
+    useApp.setState({
+      projects: [projectRow()],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+      ],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      activeProjectId: "p1",
+      activeSessionId: null,
+    });
+    mocks.updateProject.mockResolvedValue(updated);
+
+    await useApp.getState().saveProjectProfile("p1", {
+      defaultThinkingLevel: "high",
+    });
+
+    expect(useApp.getState()).toMatchObject({
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
+  });
+
+  it("keeps the composer mirroring an active session across project transitions", async () => {
+    useApp.setState({
+      projects: [projectRow()],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+      ],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "session-connection",
+      activeModelId: "session-model",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      activeProjectId: "p1",
+      activeSessionId: "a",
+    });
+    mocks.updateProject.mockResolvedValue(
+      projectRow({
+        defaultConnectionId: "c2",
+        defaultModelId: "m2",
+        defaultThinkingLevel: "high",
+        defaultExecutionMode: "auto",
+      }),
+    );
+
+    await useApp.getState().openProjectSettings("p1");
+    await useApp.getState().saveProjectProfile("p1", { defaultThinkingLevel: "high" });
+    useApp.getState().closeProjectSettings();
+
+    expect(useApp.getState()).toMatchObject({
+      activeConnectionId: "session-connection",
+      activeModelId: "session-model",
+      thinkingLevel: "low",
+      executionMode: "manual",
     });
   });
 });

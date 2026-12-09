@@ -345,6 +345,40 @@ function slashArgument(text: string, name: string): string | null {
   return match ? (match[1] ?? "").trim() : null;
 }
 
+type ComposerState = Pick<
+  AppStore,
+  "activeConnectionId" | "activeModelId" | "thinkingLevel" | "executionMode"
+>;
+
+/**
+ * The composer fields an empty chat in `projectId` starts from. Every entry
+ * point that changes the active project without a session (bootstrap, new
+ * chat, project switch, profile edits) seeds through this one helper.
+ */
+function composerStateForProject(
+  state: Pick<
+    AppStore,
+    "projects" | "defaultConnectionId" | "defaultModelId" | "modelConnections"
+  >,
+  projectId: string | null,
+): ComposerState {
+  const project = projectId
+    ? state.projects.find((item) => item.id === projectId)
+    : undefined;
+  const defaults = composerDefaultsForProject({
+    project,
+    globalConnectionId: state.defaultConnectionId,
+    globalModelId: state.defaultModelId,
+    connections: state.modelConnections,
+  });
+  return {
+    activeConnectionId: defaults.connectionId,
+    activeModelId: defaults.modelId,
+    thinkingLevel: defaults.thinkingLevel,
+    executionMode: defaults.executionMode,
+  };
+}
+
 export const useApp = create<AppStore>()((set, get) => ({
   ready: false,
   bootError: null,
@@ -421,12 +455,8 @@ export const useApp = create<AppStore>()((set, get) => ({
         pi: data.pi,
         userName: data.userName,
         userRole: data.userRole,
-        activeConnectionId: data.activeConnectionId,
-        activeModelId: data.activeModelId,
         defaultConnectionId: data.activeConnectionId,
         defaultModelId: data.activeModelId,
-        thinkingLevel: "medium",
-        executionMode: "smart",
         btwModelId: data.btwModelId,
         truncateHeadLines: data.truncateHeadLines,
         truncateTailLines: data.truncateTailLines,
@@ -440,6 +470,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         activeProjectId,
         sessionMcp: defaultMcp,
       });
+      set(composerStateForProject(get(), activeProjectId));
 
       if (activeProjectId) {
         void get().refreshProjectContext(activeProjectId);
@@ -499,13 +530,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       get().servers.filter((server) => server.enabled).map((server) => server.id),
     );
     const projectMcp = project?.mcpIds.filter((id) => enabled.has(id)) ?? [];
-    const defaults = composerDefaultsForProject({
-      project,
-      globalConnectionId: get().defaultConnectionId,
-      globalModelId: get().defaultModelId,
-      connections: get().modelConnections,
-    });
     set({
+      ...composerStateForProject(get(), get().activeProjectId),
       activeSessionId: null,
       projectSettingsId: null,
       messages: [],
@@ -513,10 +539,6 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      activeConnectionId: defaults.connectionId,
-      activeModelId: defaults.modelId,
-      thinkingLevel: defaults.thinkingLevel,
-      executionMode: defaults.executionMode,
       sessionMcp:
         projectMcp.length > 0
           ? projectMcp
@@ -543,13 +565,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       get().servers.filter((server) => server.enabled).map((server) => server.id),
     );
     const projectMcp = project?.mcpIds.filter((mcpId) => enabled.has(mcpId)) ?? [];
-    const defaults = composerDefaultsForProject({
-      project,
-      globalConnectionId: get().defaultConnectionId,
-      globalModelId: get().defaultModelId,
-      connections: get().modelConnections,
-    });
     set({
+      ...composerStateForProject(get(), id),
       activeProjectId: id,
       projectSettingsId: null,
       activeSessionId: null,
@@ -558,10 +575,6 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      activeConnectionId: defaults.connectionId,
-      activeModelId: defaults.modelId,
-      thinkingLevel: defaults.thinkingLevel,
-      executionMode: defaults.executionMode,
       sessionMcp:
         projectMcp.length > 0
           ? projectMcp
@@ -576,11 +589,24 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   openProjectSettings: async (id) => {
-    set({ projectSettingsId: id, activeProjectId: id });
+    set({
+      projectSettingsId: id,
+      activeProjectId: id,
+      // A real session owns the composer through `selectSession`; an empty
+      // composer follows the project whose settings just became active.
+      ...(get().activeSessionId ? {} : composerStateForProject(get(), id)),
+    });
     await get().refreshProjectContext(id);
   },
 
-  closeProjectSettings: () => set({ projectSettingsId: null }),
+  closeProjectSettings: () => {
+    set({
+      projectSettingsId: null,
+      ...(get().activeSessionId
+        ? {}
+        : composerStateForProject(get(), get().activeProjectId)),
+    });
+  },
 
   toggleProjectsExpanded: () => set({ projectsExpanded: !get().projectsExpanded }),
 
@@ -835,6 +861,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         projects: get().projects.map((project) => (project.id === projectId ? updated : project)),
       });
+      if (!get().activeSessionId && get().activeProjectId === projectId) {
+        set(composerStateForProject(get(), projectId));
+      }
       await get().refreshProjectContext(projectId);
       toast.success("Профиль проекта сохранён");
     } catch (error) {
