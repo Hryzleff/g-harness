@@ -1,0 +1,384 @@
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright-core";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const BIN = join(ROOT, "src-tauri", "target", "release", "g-harness.exe");
+const MODEL = "mock-model";
+const PROJECT_RULE = "GUI learned rule marker: always name the source.";
+const SKILL_NAME = "GUI Learned Skill";
+const SKILL_DESCRIPTION = "Created by the live GUI E2E";
+
+if (!existsSync(BIN)) {
+  throw new Error(
+    `g-harness.exe is missing at ${BIN}. Run: cargo build --release --manifest-path src-tauri/Cargo.toml`,
+  );
+}
+
+const work = mkdtempSync(join(tmpdir(), "gh-gui-e2e-"));
+const configDir = join(work, "config");
+const projectDir = join(work, "project");
+const webviewDir = join(work, "webview2");
+for (const dir of [configDir, projectDir, webviewDir]) {
+  if (!existsSync(dir)) {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(dir, { recursive: true });
+  }
+}
+writeFileSync(join(projectDir, "seed.txt"), "seed", "utf8");
+
+const requests = [];
+let toolSent = false;
+
+function sse(res, delta, finish = null) {
+  res.write(
+    `data: ${JSON.stringify({
+      id: "chatcmpl-gui",
+      object: "chat.completion.chunk",
+      created: 0,
+      model: MODEL,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`,
+  );
+}
+
+function lastUser(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const user = [...messages].reverse().find((message) => message.role === "user");
+  if (!user) return "";
+  if (typeof user.content === "string") return user.content;
+  if (Array.isArray(user.content)) {
+    return user.content
+      .filter((part) => part?.type === "text")
+      .map((part) => part.text ?? "")
+      .join("\n");
+  }
+  return "";
+}
+
+function systemText(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const system = messages.find((message) => message.role === "system");
+  return typeof system?.content === "string" ? system.content : "";
+}
+
+function proposalReply() {
+  return `Review complete.\n\n\`\`\`learning-proposal\n${JSON.stringify(
+    {
+      version: 1,
+      summary: "Store the verified GUI lessons",
+      items: [
+        {
+          kind: "project_rule",
+          operation: "append",
+          content: PROJECT_RULE,
+          rationale: "the user asked for a source on every claim",
+          validation: "the next system prompt contains the rule",
+        },
+        {
+          kind: "project_skill",
+          operation: "create",
+          slug: "gui-learned-skill",
+          name: SKILL_NAME,
+          description: SKILL_DESCRIPTION,
+          content: `# ${SKILL_NAME}\n\nCreated by the live GUI E2E.`,
+          rationale: "the same check repeats",
+          validation: "the next system prompt lists the skill",
+        },
+      ],
+    },
+    null,
+    2,
+  )}\n\`\`\`\n`;
+}
+
+const mock = createServer((req, res) => {
+  let raw = "";
+  req.on("data", (chunk) => {
+    raw += chunk;
+  });
+  req.on("end", () => {
+    let body = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    requests.push(body);
+    const user = lastUser(body);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    sse(res, { role: "assistant" });
+    if (user.includes("G Harness learning reviewer")) {
+      sse(res, { content: proposalReply() });
+      sse(res, {}, "stop");
+    } else if (!toolSent && user.includes("Write")) {
+      toolSent = true;
+      sse(res, { content: "I will write the file first." });
+      sse(res, {
+        tool_calls: [
+          {
+            index: 0,
+            id: "call_gui_write",
+            type: "function",
+            function: {
+              name: "write",
+              arguments: JSON.stringify({
+                path: "e2e.txt",
+                content: "gui-e2e-content",
+              }),
+            },
+          },
+        ],
+      });
+      sse(res, {}, "tool_calls");
+    } else if (user.trim() === "verify") {
+      sse(res, { content: "verified" });
+      sse(res, {}, "stop");
+    } else {
+      sse(res, { content: "GUI write complete." });
+      sse(res, {}, "stop");
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+});
+
+await new Promise((resolve, reject) => {
+  mock.once("error", reject);
+  mock.listen(0, "127.0.0.1", resolve);
+});
+const mockPort = mock.address().port;
+const modelUrl = `http://127.0.0.1:${mockPort}/v1`;
+
+function freePort() {
+  const server = createServer();
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = server.address().port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForCdp(port, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (response.ok) return;
+    } catch {
+      // WebView2 is still starting.
+    }
+    await sleep(250);
+  }
+  throw new Error(`WebView2 CDP did not open on 127.0.0.1:${port}`);
+}
+
+async function waitForPage(browser, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pages = browser.contexts().flatMap((context) => context.pages());
+    if (pages.length > 0) return pages[0];
+    await sleep(200);
+  }
+  throw new Error("WebView2 did not expose a page");
+}
+
+function killTree(pid) {
+  if (!pid) return;
+  spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+}
+
+let child;
+let browser;
+let logs = "";
+try {
+  const debugPort = await freePort();
+  child = spawn(BIN, [], {
+    cwd: ROOT,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      G_HARNESS_CONFIG_DIR: configDir,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
+      WEBVIEW2_USER_DATA_FOLDER: webviewDir,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (chunk) => {
+    logs += chunk.toString();
+  });
+  child.stderr.on("data", (chunk) => {
+    logs += chunk.toString();
+  });
+  child.once("exit", (code) => {
+    if (code !== 0 && code !== null) logs += `\n[g-harness exited ${code}]`;
+  });
+
+  await waitForCdp(debugPort);
+  browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
+  const page = await waitForPage(browser);
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+
+  try {
+    await page.getByText("Подключите модель").first().waitFor({ timeout: 30_000 });
+  } catch (error) {
+    console.error(`[gui] url=${page.url()}`);
+    const body = await page.locator("body").innerText().catch(() => "");
+    console.error(body.slice(0, 2000));
+    if (page.url().startsWith("chrome-error://")) {
+      throw new Error(
+        "g-harness.exe opened the dev URL. Rebuild it with: cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml",
+      );
+    }
+    throw error;
+  }
+  await page.getByRole("button", { name: "Добавить подключение" }).click();
+  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByPlaceholder("Ollama Cloud").fill("Loopback E2E");
+  await page.locator("select").nth(0).selectOption("custom");
+  await page.locator("select").nth(1).selectOption("openai-completions");
+  await page.getByPlaceholder("https://ollama.com/v1").fill(modelUrl);
+  await page.getByPlaceholder(/Из pi get_state/).fill("128000");
+  await page.getByPlaceholder("sk-...").fill("test-key");
+  const modelInput = page.getByPlaceholder("Добавить ID модели вручную");
+  await modelInput.fill(MODEL);
+  await modelInput.press("Enter");
+  await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await page.getByText("Loopback E2E").first().waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Закрыть" }).first().click();
+
+  await page.getByRole("button", { name: "Создать проект" }).click();
+  const projectInput = page.getByPlaceholder("Название проекта");
+  await projectInput.fill("GUI E2E");
+  await projectInput.press("Enter");
+  await page.getByText("GUI E2E").first().waitFor({ timeout: 20_000 });
+
+  const projectId = await page.evaluate(async () => {
+    const data = await window.__TAURI_INTERNALS__.invoke("get_bootstrap");
+    const project = data.projects.find((item) => item.name === "GUI E2E");
+    if (!project) throw new Error("Project was not created");
+    return project.id;
+  });
+  await page.evaluate(
+    async ({ projectId, folder }) => {
+      await window.__TAURI_INTERNALS__.invoke("add_project_folder", {
+        projectId,
+        folderPath: folder,
+      });
+    },
+    { projectId, folder: projectDir },
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#composer-input").waitFor({ timeout: 30_000 });
+
+  await page.locator("#composer-input").fill("Write e2e.txt with GUI content");
+  await page.getByRole("button", { name: "Отправить" }).click();
+  await page.getByText("I will write the file first.").first().waitFor({ timeout: 60_000 });
+  await page.getByText("write", { exact: true }).first().waitFor({ timeout: 30_000 });
+  await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Разрешить" }).click();
+
+  const written = join(projectDir, "e2e.txt");
+  const writeDeadline = Date.now() + 30_000;
+  while (Date.now() < writeDeadline) {
+    if (existsSync(written) && readFileSync(written, "utf8") === "gui-e2e-content") break;
+    await sleep(100);
+  }
+  if (!existsSync(written) || readFileSync(written, "utf8") !== "gui-e2e-content") {
+    throw new Error("The approved write did not create the project file");
+  }
+  await page.getByText("GUI write complete.").first().waitFor({ timeout: 30_000 });
+
+  await page.locator("#composer-input").fill("/learn");
+  await page.getByRole("button", { name: "Отправить" }).click();
+  await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Применить изменения" }).click();
+  await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
+
+  await page.getByLabel("Настройки проекта GUI E2E").click();
+  await page.locator("#project-rules textarea").waitFor({ timeout: 20_000 });
+  const rules = await page.locator("#project-rules textarea").inputValue();
+  if (!rules.includes(PROJECT_RULE)) {
+    throw new Error(`Project rules do not contain the learned rule: ${rules}`);
+  }
+  await page.getByText(SKILL_NAME).first().waitFor({ timeout: 20_000 });
+
+  await page.getByRole("button", { name: "К чатам" }).click();
+  await page.locator("#composer-input").waitFor({ state: "visible", timeout: 20_000 });
+  await page.locator("#composer-input").fill("verify");
+  await page.getByRole("button", { name: "Отправить" }).click();
+  const verifyDeadline = Date.now() + 60_000;
+  while (Date.now() < verifyDeadline) {
+    if (requests.some((request) => lastUser(request).trim() === "verify")) break;
+    await sleep(100);
+  }
+  if (!requests.some((request) => lastUser(request).trim() === "verify")) {
+    throw new Error("The verify prompt never reached the loopback model");
+  }
+  await page.getByText("verified").first().waitFor({ timeout: 60_000 });
+
+  const last = requests.at(-1);
+  const system = systemText(last);
+  if (!system.includes(PROJECT_RULE)) {
+    console.error(
+      requests.map((request) => ({
+        user: lastUser(request).slice(0, 80),
+        hasRule: systemText(request).includes(PROJECT_RULE),
+        hasSkill: systemText(request).includes(SKILL_NAME),
+      })),
+    );
+    throw new Error("The next live request did not carry the learned project rule");
+  }
+  if (!system.includes(SKILL_NAME) || !system.includes(SKILL_DESCRIPTION)) {
+    throw new Error("The next live request did not carry the learned skill");
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        mockRequests: requests.length,
+        projectFile: written,
+        learnedRule: PROJECT_RULE,
+        learnedSkill: SKILL_NAME,
+      },
+      null,
+      2,
+    ),
+  );
+} catch (error) {
+  console.error(error);
+  console.error("--- g-harness log tail ---");
+  console.error(logs.split(/\r?\n/).slice(-80).join("\n"));
+  process.exitCode = 1;
+} finally {
+  try {
+    if (browser) await browser.close().catch(() => {});
+  } catch {
+    // ignore
+  }
+  if (child?.pid) {
+    killTree(child.pid);
+    await sleep(500);
+  }
+  mock.close();
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    // Best effort on Windows locks; the temp directory is unique per run.
+  }
+}

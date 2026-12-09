@@ -19,8 +19,22 @@ back to mock data.
 - **Model connections** — provider, API protocol, base URL, API key, and a list of model IDs
   stored in SQLite. Supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages,
   and Google Gemini.
+- **Real agent tools** — `read`, `grep`, `find`, `ls`, `edit`, `write`, and `bash` through the
+  installed `pi`. Four execution modes: `readonly`, `manual`, `smart` (default), and `auto`.
+  `readonly` removes `edit`/`write`/`bash` at the pi tool gate; every other mode grants them
+  and relies on the permission extension for confirmation.
+- **Hard path sandbox** — the Rust bridge computes canonical write/read allowlists for the
+  attached project folders, the session workspace, active `SKILL.md` directories, and the files
+  attached to the current turn. The permission extension resolves every path with
+  `realpathSync`, rejects symlink and parent escapes, and keeps `runtime/pi/<session>/agent`,
+  the pi session files, the SQLite database, and their parents out of every list in every mode,
+  including `auto`.
+- **Native `/learn`** — a builtin slash command reviews the session, returns a fenced
+  `learning-proposal`, and applies validated rules/skills/prompts into G Harness-owned stores
+  after the user clicks “Применить изменения”. No `~/.pi` prompt is read or written.
 - **Native thinking levels** — `off`, `minimal`, `low`, `medium`, `high`, and `xhigh`, passed
-  to `pi` as `--thinking <level>`.
+  to `pi` as `--thinking <level>`. `models.json` declares `reasoning: true` plus context/output
+  limits, so pi keeps the requested level instead of clamping it to `off`.
 - **Skills** — managed in G Harness storage with stable IDs. Global skills support create, edit,
   delete, duplicate, `SKILL.md` import, and fork-to-project; project skills can be edited,
   deleted, imported, and enabled, but not forked. Repo skills under `.g-harness` are discovered
@@ -74,6 +88,14 @@ set, and active skills reach the system prompt as metadata with the absolute pat
 Global rules are edited in Settings > Rules. Project settings edit project rules, choose whether
 to inherit the global rules, and enable or disable individual `.g-harness/rules` files.
 
+`/learn [focus]` is a builtin in the slash menu. It builds a compact inventory of the current
+global/project rules and the enabled skill/prompt metadata, asks the model for a review and a
+strict `learning-proposal`, and applies only validated items (`global_rule`, `project_rule`,
+`global_skill`, `project_skill`, `global_prompt`, `project_prompt`) into the stores listed above.
+The apply command writes an audit event, returns a per-item report, and the next turn picks up a
+new configuration revision automatically. Foreign paths (`~/.pi`, `.pi/`, `AGENTS.md`,
+`CLAUDE.md`) are rejected by the validator.
+
 Each project profile can set a default connection, model, thinking level, and execution mode.
 An empty field means "same as global"; a new chat uses an explicit choice first, then the project
 default, then the global default. Built-in tool overrides apply after the global policy; unknown
@@ -114,12 +136,28 @@ npm run tauri build
 
 ```bash
 npm run check
+npm test
 npm run build
 cd src-tauri
 cargo fmt --check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test --lib
+cd ..
+npm run verify:harness
+cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+npm run verify:gui
 ```
+
+`verify:harness` runs eight live scenarios against the installed `pi`, the real permission
+extension, the real `g-harness --mcp-memory` server, and a loopback OpenAI-compatible SSE
+server: full system prompt, memory MCP, sandbox containment, readonly/smart/auto, thinking
+levels, multi-turn reuse with intermediate text, hermetic isolation, and the `/learn`
+round-trip. A missing `pi` or binary is a hard failure, never a skip.
+
+`verify:gui` launches the release `g-harness.exe`, connects to its WebView2 through CDP, and
+drives the real UI: model connection, project + folder, a write approval, the real file, `/learn`,
+“Применить изменения”, the refreshed project settings, and the next live request carrying the
+new rule and skill. Both commands use only loopback mock models.
 
 ## How it works
 
@@ -145,10 +183,17 @@ environment reference (pi interpolates `$NAME`); the key itself is passed only i
 environment plus the protocol variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
 `GEMINI_API_KEY`).
 
-`pi` runs with its working directory set to the project folder and with write, delete, and
-arbitrary shell access disabled. An optional warm spare (`pi_warm_spare=1`, off by default) keeps
+`pi` runs with its working directory set to the project folder (or the session workspace when
+no folder is attached). The `--tools` gate follows the execution mode: `readonly` grants only
+`read,grep,find,ls`, while `manual`, `smart`, and `auto` grant read, `edit`, `write`, and `bash`
+plus `mcp__*`. The generated permission extension is the second line of defense: it enforces
+the canonical path allowlists in all four modes and asks for confirmation in `manual`/`smart`.
+An optional warm spare (`pi_warm_spare=1`, off by default) keeps
 one extra configured process ready for the newest working directory. The full RPC contract is
 documented in [`docs/pi-rpc.md`](docs/pi-rpc.md).
+
+Set `G_HARNESS_CONFIG_DIR` to a non-empty absolute path to run the app against an isolated
+configuration directory (used by the GUI E2E; the user's real database is never touched).
 
 Local data lives in the platform app-data directory (`<config_dir>`):
 

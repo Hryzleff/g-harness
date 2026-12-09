@@ -101,9 +101,10 @@ pi --mode rpc
                                                             # fresh chat: create
    --no-builtin-tools
    --thinking <off|minimal|low|medium|high|xhigh>
-   --tools read,grep,find,ls
+   --tools read,grep,find,ls[,edit,write,bash],mcp__*
    --no-extensions
    -e <agent-dir>/harness-permissions.ts                    # pooled turns only
+   [ -e builtin:mcp | --no-mcp ]                            # servers in mcp.json or not
    --no-skills
    --no-prompt-templates
    [--prompt-template <agent-dir>/prompts]                  # when prompts were copied
@@ -112,7 +113,7 @@ pi --mode rpc
    --agent-dir <agent-dir>
    --provider <provider>
    --model <model-id>
-   --system-prompt "<goal + base prompt + project context>"
+   --system-prompt <agent-dir>/system-<chat-id>.md
 ```
 
 Notes:
@@ -123,13 +124,16 @@ Notes:
   app stores, so a later cold start can reattach to it.
 - `--no-session` is valid only for the one-shot `/btw` side question. A chat process is never
   started with it.
-- `--no-builtin-tools` and `--no-extensions` leave a chat agent with only `read`, `grep`, `find`,
-  `ls`, and MCP tools: no `bash`, `edit`, or `write`, and no third-party extensions. The single
-  loaded extension is `harness-permissions.ts`, which asks the UI to confirm non-read-only MCP
-  calls in `manual` and `smart` execution modes; `auto` skips the prompt. `/btw` uses only the
-  read-only built-in tools and loads no MCP servers, so no unconfirmed MCP call is possible.
+- `--no-builtin-tools` leaves the built-in tool choice to `--tools`. `readonly` passes
+  `read,grep,find,ls`; `manual`, `smart`, and `auto` pass `read,grep,find,ls,edit,write,bash`.
+  The explicit `mcp__*` pattern keeps MCP tools declared (pi otherwise filters them when a
+  `--tools` allowlist is present). `/btw` always uses the read-only set and never loads MCP.
+- `--no-extensions` removes discovery and every other builtin. The permission extension is
+  always explicit. pi 1.8.0 implements its MCP client as `builtin:mcp`: when the owned
+  `mcp.json` contains at least one server (including `harness-memory`), the bridge adds
+  `-e builtin:mcp`; otherwise it adds `--no-mcp`. `.g-harness` MCP config is never read.
 - `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own. The
-  harness never reads them either; the composed `--system-prompt` is the only context source.
+  harness never reads them either; the composed system prompt file is the only context source.
 - `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`,
   `harness-permissions.ts`, and `system-<session>.md`. The same path is forced through
   `PI_CODING_AGENT_DIR`, so an inherited user value cannot redirect the process.
@@ -137,12 +141,15 @@ Notes:
   system prompt as metadata with the absolute path of their `SKILL.md`; the agent reads the file
   on demand with its `read` tool.
 - `--prompt-template <agent-dir>/prompts` enables only the prompt files copied from G Harness
-  storage (`/learn` and others); `--no-prompt-templates` disables everything else. The flag is
-  omitted when no prompt was copied.
-- `--thinking` receives the native `pi` level selected in the composer.
-- `--tools read,grep,find,ls` is always passed: the contour is read-only, and `read` must stay
-  available even for a chat without a project folder, because active skills are listed in the prompt
-  with the absolute path of their `SKILL.md`.
+  storage; `--no-prompt-templates` disables everything else. The flag is omitted when no prompt
+  was copied. `/learn` is a builtin in `slash.rs`, not a copied file.
+- `--thinking` receives the native `pi` level selected in the composer. `models.json` declares
+  `reasoning: true`, `contextWindow`, and `maxTokens`, so pi's `clampThinkingLevel` keeps
+  `low`/`medium`/`high` instead of collapsing them to `off`.
+- `--system-prompt` always receives the **file path** `<agent-dir>/system-<chat-id>.md`, never
+  the multiline text. pi 1.8.0 resolves an existing path by reading the file; this keeps the
+  prompt out of Windows `cmd.exe`, which would split a raw multiline argv at the first `\n`.
+  Every dynamic argv value is also rejected if it contains CR/LF/NUL or a cmd metacharacter.
 - The `/goal` text is the top layer of `system-<session>.md`, followed by the base prompt and
   the project context.
 - The process working directory is the project folder when one exists, otherwise the isolated
@@ -150,6 +157,56 @@ Notes:
 - The process is long-lived. It serves every turn of its chat until the configuration changes,
   the chat is deleted, it goes idle, or the app exits. `agent_settled` ends a *turn*, not the
   process.
+
+## Execution modes and path sandbox
+
+`EXECUTION_MODES` is `readonly`, `manual`, `smart`, and `auto`. The mode is stored per project and
+per session; changing it is part of `ConfigRevision`, so the next turn respawns pi with the new
+`--tools`.
+
+| Mode | pi `--tools` | Permission extension |
+| --- | --- | --- |
+| `readonly` | `read,grep,find,ls` | read-only built-ins and memory auto; external MCP confirms; `edit`/`write`/`bash` hard-blocked |
+| `manual` | full set | every tool call confirms |
+| `smart` (default) | full set | read-only built-ins and memory auto; `edit`/`write`/`bash` and external MCP confirm |
+| `auto` | full set | no dialogs; the path sandbox still applies |
+
+The Rust bridge writes four JSON arrays into the child environment:
+
+- `PI_HARNESS_WRITE_ROOTS` — canonical attached project folders plus
+  `<runtime>/pi/<chat>/workspace`.
+- `PI_HARNESS_READ_ROOTS` — every write root plus the directories of active `SKILL.md` files.
+- `PI_HARNESS_ALLOWED_FILES` — attachments of the current turn that live outside the roots.
+- `PI_HARNESS_DENY_ROOTS` — `<chat>/agent`, `<chat>/sessions`, `<config>/g-harness.db`.
+
+`harness-permissions.ts` resolves each `read`, `grep`, `find`, `ls`, `write`, and `edit` target
+relative to the process cwd, runs it through `realpathSync` (for a new file: the nearest existing
+parent plus the tail), normalizes `\\?\`, separators, and Windows case, and checks the deny roots
+before the allowlists. A target outside the lists returns `{ block: true, reason }`; it never
+silently falls back. `read` also accepts the exact `ALLOWED_FILES`. Bash runs with the
+project/workspace cwd, asks with the full command in `manual`/`smart`, and rejects obvious shell
+escapes (parent traversal, drive/UNC absolute paths, home variables) in every mode.
+
+## Live harness gate
+
+`npm run verify:harness` runs `src-tauri/tests/harness_e2e.rs`. The suite starts a deterministic
+OpenAI-compatible SSE server on `127.0.0.1:0`, records every request, and uses a headless Tauri app
+plus the real `PiBridge`, SQLite, permission extension, installed `pi`, and
+`g-harness --mcp-memory`. It asserts eight scenarios: full system prompt in `session.jsonl` and in
+the raw HTTP request, live `harness-memory`, sandbox containment, all four execution modes,
+`thinkingLevel` `high`/`off`, multi-turn process reuse with intermediate text in SQLite, the
+hermetic `HOME`/`.pi` canary, and `/learn` apply followed by the next live request. A missing `pi`
+or `g-harness` binary is a hard failure, never a skip.
+
+`G_HARNESS_MEMORY_BIN` is a test hook: when set, it must name the real `g-harness` binary used by
+the memory MCP config. Production leaves it unset and uses `current_exe`.
+
+`npm run verify:gui` drives the release `g-harness.exe` through WebView2 CDP. It isolates
+`G_HARNESS_CONFIG_DIR` and `WEBVIEW2_USER_DATA_FOLDER`, launches the window with
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`, and runs the real UI:
+model connection, project + folder, a write approval, the physical file, `/learn`, the apply
+button, the refreshed project settings, and the next live request. The script kills the process
+tree in `finally` and removes its temporary directory.
 
 `PI_RPC_ARGS` is **refused**: the pooled contract owns the session flags (`--session-id` +
 `--session-dir`, or `--session`) and the agent dir. A replacement argument list cannot supply
@@ -489,11 +546,14 @@ The harness reads no other harness's context. `AGENTS.md`, `CLAUDE.md`, and `.pi
 never read; `--no-context-files` additionally prevents `pi` from reading `AGENTS.md` or
 `CLAUDE.md` on its own.
 
-For a project with an existing folder, `pi` receives that folder as `current_dir`. Every chat — with
-or without a project folder — gets only the read-only tools `read`, `grep`, `find`, and `ls`:
-`--no-builtin-tools` disables `write`, `edit`, and `bash`; `--no-extensions` disables third-party
-extensions (the harness loads only its own `harness-permissions.ts`), `--no-skills` disables skill
-discovery, and `--no-context-files` keeps `pi` from reading context files.
+For a project with an existing folder, `pi` receives that folder as `current_dir`; otherwise it
+uses the isolated session workspace. The tool gate follows the execution mode (see
+“Execution modes and path sandbox”): `readonly` gets only `read`, `grep`, `find`, and `ls`, while
+`manual`, `smart`, and `auto` also get `edit`, `write`, and `bash`. `--no-builtin-tools` keeps the
+base prompt from adding tools outside `--tools`; `--no-extensions` disables third-party
+extensions (the harness loads only its own `harness-permissions.ts` and, when needed,
+`builtin:mcp`), `--no-skills` disables skill discovery, and `--no-context-files` keeps `pi` from
+reading context files.
 
 The built-in `local_tools` adapter parses CSV/TSV/JSON/SQL/MD from attachments and project
 folders and returns a tabular `ToolResult` without external MCP. Prompts and tool results pass
@@ -515,6 +575,10 @@ Skills enter the context as metadata only (name, description, and absolute `SKIL
 - `PI_RPC_ARGS` is refused: the pooled contract owns the session flags and the agent dir, so a
   replacement argument list would start a chat without a session file. Use `PI_BIN` to run a
   different `pi` binary.
+- `read`, `grep`, `find`, `ls`, `write`, and `edit` are enforced by canonical path allowlists.
+  `bash` runs with the sandbox cwd and rejects obvious escapes, but a shell is not an OS sandbox:
+  a deliberately obfuscated command can still reach the host. Use `readonly` (no bash at the pi
+  tool gate) for untrusted prompts that do not need shell execution.
 - `warmSpare` keeps at most one extra process alive and only for a chat with a real project
   folder. It is an optimisation: while it is off, or for project-less chats, a new chat pays a
   normal cold start.

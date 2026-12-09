@@ -44,7 +44,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            let data_dir = match std::env::var("G_HARNESS_CONFIG_DIR") {
+                Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
+                _ => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&data_dir)?;
             let db = Db::open(&data_dir.join("g-harness.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;

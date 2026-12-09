@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "verify:harness": "cargo test --manifest-path src-tauri/Cargo.toml --test harness_e2e",
+    "verify:gui": "node scripts/verify-gui.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -48,6 +49,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "^1.55.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9",
     "vite": "^8.4.1",
