@@ -15,6 +15,7 @@ mod pi_bridge;
 mod pi_pool;
 mod proxy_env;
 mod runtime_guard;
+mod sandbox;
 mod security;
 mod shell_env;
 mod skills;

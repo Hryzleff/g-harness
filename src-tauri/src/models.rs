@@ -22,7 +22,7 @@ pub fn normalize_api_protocol(value: &str) -> &'static str {
 
 /// Native thinking levels accepted by `pi --thinking`.
 pub const THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-pub const EXECUTION_MODES: [&str; 3] = ["manual", "smart", "auto"];
+pub const EXECUTION_MODES: [&str; 4] = ["readonly", "manual", "smart", "auto"];
 
 pub fn default_thinking_level() -> String {
     "medium".to_string()

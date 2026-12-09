@@ -9,6 +9,9 @@ pub struct ProjectContextSnapshot {
     pub breakdown: ProjectContextBreakdown,
     pub system_prompt: String,
     pub working_dir: Option<PathBuf>,
+    /// The enabled skills of this profile. Their `SKILL.md` directories join the
+    /// read allowlist so a skill outside the project folders stays readable.
+    pub active_skills: Vec<Skill>,
 }
 
 struct DiscoveredFile {
@@ -246,6 +249,7 @@ fn build_from(
         },
         system_prompt,
         working_dir,
+        active_skills: active_skills.clone(),
     })
 }
 

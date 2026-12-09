@@ -48,8 +48,9 @@ type ProfileDraft = {
   overrides: Record<string, boolean>;
 };
 
-const EXECUTION_MODES = ["manual", "smart", "auto"] as const;
+const EXECUTION_MODES = ["readonly", "manual", "smart", "auto"] as const;
 const EXECUTION_LABELS: Record<string, string> = {
+  readonly: "Только чтение",
   manual: "Ручной",
   smart: "Умный",
   auto: "Авто",

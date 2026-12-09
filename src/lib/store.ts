@@ -170,7 +170,7 @@ type AppStore = {
   defaultConnectionId: string;
   defaultModelId: string;
   thinkingLevel: ThinkingLevel;
-  executionMode: "manual" | "smart" | "auto";
+  executionMode: "readonly" | "manual" | "smart" | "auto";
   btwModelId: string;
   truncateHeadLines: number;
   truncateTailLines: number;
@@ -285,7 +285,7 @@ type AppStore = {
   toggleBuiltinTool: (id: string, enabled: boolean) => Promise<void>;
   setModel: (connectionId: string, modelId: string) => Promise<void>;
   setThinking: (level: ThinkingLevel) => Promise<void>;
-  setExecutionMode: (mode: "manual" | "smart" | "auto") => Promise<void>;
+  setExecutionMode: (mode: "readonly" | "manual" | "smart" | "auto") => Promise<void>;
 
   addAttachments: () => Promise<void>;
   removeAttachment: (path: string) => void;
@@ -324,7 +324,7 @@ async function ensureSession(
       activeConnectionId: session.connectionId,
       activeModelId: session.modelId,
       thinkingLevel: session.thinkingLevel as ThinkingLevel,
-      executionMode: session.executionMode as "manual" | "smart" | "auto",
+      executionMode: session.executionMode as "readonly" | "manual" | "smart" | "auto",
       sessionMcp: session.mcpIds,
       projects: get().projects.map((project) =>
         project.id === session.projectId
@@ -513,7 +513,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeConnectionId: session?.connectionId ?? get().defaultConnectionId,
       activeModelId: session?.modelId ?? get().defaultModelId,
       thinkingLevel: (session?.thinkingLevel as ThinkingLevel) ?? "medium",
-      executionMode: (session?.executionMode as "manual" | "smart" | "auto") ?? "smart",
+      executionMode: (session?.executionMode as "readonly" | "manual" | "smart" | "auto") ?? "smart",
     });
     if (session?.projectId) {
       void get().refreshProjectContext(session.projectId);

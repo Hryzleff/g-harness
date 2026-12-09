@@ -8,6 +8,7 @@ import {
   FileText,
   Hand,
   Image as ImageIcon,
+  LockKeyhole,
   MessageCircleQuestion,
   Paperclip,
   Plus,
@@ -531,7 +532,9 @@ export function Composer() {
                     type="button"
                     className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    {executionMode === "manual" ? (
+                    {executionMode === "readonly" ? (
+                      <LockKeyhole className="size-4 text-muted-foreground" />
+                    ) : executionMode === "manual" ? (
                       <Hand className="size-4 text-warning/70" />
                     ) : executionMode === "auto" ? (
                       <Zap className="size-4 text-success/80" />
@@ -544,6 +547,12 @@ export function Composer() {
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[280px]">
                   <DropdownMenuLabel>Режим выполнения</DropdownMenuLabel>
                   {[
+                    {
+                      id: "readonly" as const,
+                      label: "Readonly",
+                      description: "Только чтение: read, grep, find, ls. Запись и bash отключены.",
+                      icon: <LockKeyhole className="size-3.5" />,
+                    },
                     {
                       id: "manual" as const,
                       label: "Manual",

@@ -4,7 +4,7 @@ export type ComposerDefaults = {
   connectionId: string;
   modelId: string;
   thinkingLevel: ThinkingLevel;
-  executionMode: "manual" | "smart" | "auto";
+  executionMode: "readonly" | "manual" | "smart" | "auto";
 };
 
 export type ComposerDefaultsInput = {

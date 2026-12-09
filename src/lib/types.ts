@@ -71,7 +71,7 @@ export type Session = {
   connectionId: string;
   modelId: string;
   thinkingLevel: ThinkingLevel | string;
-  executionMode: "manual" | "smart" | "auto" | string;
+  executionMode: "readonly" | "manual" | "smart" | "auto" | string;
   pinned: boolean;
   preview: string;
   mcpIds: string[];
@@ -330,7 +330,7 @@ export type CreateSessionInput = {
   connectionId: string;
   modelId: string;
   thinkingLevel: ThinkingLevel;
-  executionMode: "manual" | "smart" | "auto";
+  executionMode: "readonly" | "manual" | "smart" | "auto";
   /** `[]` explicitly starts with no MCP servers; `null`/absent uses project defaults. */
   mcpIds?: string[] | null;
   projectId?: string | null;
@@ -404,7 +404,7 @@ export type ContextPreviewInput = {
   modelId: string;
   projectId?: string | null;
   mcpIds: string[];
-  executionMode: "manual" | "smart" | "auto" | string;
+  executionMode: "readonly" | "manual" | "smart" | "auto" | string;
 };
 
 export type ContextStats = {

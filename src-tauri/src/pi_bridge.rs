@@ -25,6 +25,7 @@ use crate::pi_pool::{
 };
 use crate::proxy_env;
 use crate::runtime_guard;
+use crate::sandbox;
 use crate::security;
 use crate::shell_env;
 use crate::slash;
@@ -331,13 +332,31 @@ pub struct SideQuestionContext {
     pub masking: masking::MaskingPolicy,
 }
 
-/// The harness contour is read-only: `read`, `grep`, `find` and `ls` are always
-/// granted, never `write`, `edit` or `bash`. Granted even for a chat without a
-/// project folder, because prompt-listed `SKILL.md` paths must stay readable.
+/// Read-only contour: `read`, `grep`, `find` and `ls`. Also the `/btw` contour.
 pub const READ_ONLY_TOOLS: &str = "read,grep,find,ls";
+/// Full contour for manual, smart and auto. Path containment still applies.
+pub const FULL_TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 
 pub(crate) fn apply_read_only_tools(command: &mut Command) {
     command.arg("--tools").arg(READ_ONLY_TOOLS);
+}
+
+/// The pi-level tool gate for an execution mode. A mode outside the enum is an
+/// error, never a silent full grant.
+pub(crate) fn tools_for_mode(mode: &str) -> Result<&'static str, AppError> {
+    match mode {
+        "readonly" => Ok(READ_ONLY_TOOLS),
+        "manual" | "smart" | "auto" => Ok(FULL_TOOLS),
+        other => Err(AppError::Other(format!(
+            "Unknown execution mode {other:?}; expected one of {}",
+            crate::models::EXECUTION_MODES.join(", ")
+        ))),
+    }
+}
+
+fn apply_mode_tools(command: &mut Command, mode: &str) -> Result<(), AppError> {
+    command.arg("--tools").arg(tools_for_mode(mode)?);
+    Ok(())
 }
 
 /// Raw `PI_BIN` value; an empty or whitespace-only value counts as unset.
@@ -787,6 +806,9 @@ pub struct TurnPlan {
     pub working_dir: Option<PathBuf>,
     pub project_folders: Vec<String>,
     pub goal: Option<String>,
+    /// Local files attached to this turn. They are readable even outside the
+    /// project folders; the permission extension gets their exact paths.
+    pub attachment_paths: Vec<String>,
 }
 
 impl TurnPlan {
@@ -803,6 +825,11 @@ impl TurnPlan {
             working_dir: ctx.working_dir.clone(),
             project_folders: ctx.project_folders.clone(),
             goal: ctx.goal.clone(),
+            attachment_paths: ctx
+                .attachments
+                .iter()
+                .map(|attachment| attachment.path.clone())
+                .collect(),
         }
     }
 }
@@ -831,6 +858,7 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         working_dir: snapshot.working_dir,
         project_folders: project.map(|project| project.folders).unwrap_or_default(),
         goal: session.goal.clone(),
+        attachment_paths: Vec::new(),
     })
 }
 
@@ -916,6 +944,8 @@ struct PreparedTurn {
     /// Whether the owned mcp.json declares at least one server. Empty configs
     /// start with `--no-mcp`, so the built-in MCP extension never runs.
     has_mcp: bool,
+    /// `PI_HARNESS_*_ROOTS` overlay for the permission extension.
+    sandbox_env: Vec<(String, String)>,
     /// Resolved from the plan's project (or the global setting) at spawn time.
     masking: masking::MaskingPolicy,
 }
@@ -980,6 +1010,20 @@ fn prepare_turn_for(
             .unwrap_or(&empty_overrides),
     )?;
     let context = crate::customizations::build_session(db, project.as_ref(), &plan.mcp_ids)?;
+    let state = app.state::<AppState>();
+    let skill_files: Vec<std::path::PathBuf> = context
+        .active_skills
+        .iter()
+        .filter_map(|skill| skill.path.clone())
+        .collect();
+    let sandbox_paths = sandbox::build(
+        db.config_dir(),
+        &state.runtime_dir,
+        &plan.session_id,
+        &plan.project_folders,
+        &skill_files,
+        &plan.attachment_paths,
+    )?;
     let system_text = build_system_text(
         &plan.servers,
         &context.system_prompt,
@@ -997,7 +1041,6 @@ fn prepare_turn_for(
         project.as_ref(),
         &system_text,
     )?;
-    let state = app.state::<AppState>();
     let db_path = state.config_dir.join("g-harness.db");
     let reserve_tokens = compaction_reserve_tokens(
         &prepared.agent_dir,
@@ -1067,6 +1110,7 @@ fn prepare_turn_for(
         thinking_level: plan.thinking_level.clone(),
         execution_mode: plan.execution_mode.clone(),
         has_mcp,
+        sandbox_env: sandbox_paths.env_pairs(),
         masking: db.project_masking(plan.project_id.as_deref())?,
     })
 }
@@ -1660,7 +1704,7 @@ async fn spawn_pi(
     // file out; the owned system prompt file below is the only context source.
     command.arg("--no-builtin-tools").arg("--thinking");
     push_pi_arg(&mut command, &plan.thinking_level)?;
-    apply_read_only_tools(&mut command);
+    apply_mode_tools(&mut command, &plan.execution_mode)?;
     apply_extension_args(&mut command, &permission_extension, plan.has_mcp)?;
     command.arg("--no-skills").arg("--no-prompt-templates");
     if let Some(prompts_dir) = &plan.prepared.prompts_dir {
@@ -1680,6 +1724,7 @@ async fn spawn_pi(
 
     command
         .current_dir(&plan.prepared.work_dir)
+        .envs(plan.sandbox_env.iter().map(|(key, value)| (key, value)))
         .env("PI_MODEL_ID", &plan.prepared.pi_model_id)
         .env("PI_MODEL_ENDPOINT", &plan.model.base_url)
         .env("PI_MODEL_API", plan.prepared.api)
@@ -4935,6 +4980,19 @@ mod tests {
             .collect();
         assert!(without_args.iter().any(|arg| arg == "--no-mcp"));
         assert!(!without_args.iter().any(|arg| arg == "builtin:mcp"));
+    }
+
+    #[test]
+    fn execution_modes_gate_pi_tools() {
+        assert_eq!(tools_for_mode("readonly").unwrap(), READ_ONLY_TOOLS);
+        for mode in ["manual", "smart", "auto"] {
+            assert_eq!(tools_for_mode(mode).unwrap(), FULL_TOOLS, "{mode}");
+        }
+        assert!(tools_for_mode("warp").is_err());
+        for tool in ["edit", "write", "bash"] {
+            assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));
+            assert!(FULL_TOOLS.split(',').any(|value| value == tool));
+        }
     }
 
     #[test]
