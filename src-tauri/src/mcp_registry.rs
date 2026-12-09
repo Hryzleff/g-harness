@@ -95,6 +95,14 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        let exposure = string_field(key, object, "exposure")?
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("direct")
+            .to_string();
+        if exposure != "direct" && exposure != "codemode" {
+            return Err(invalid_field(key, "exposure", "\"direct\" or \"codemode\""));
+        }
         let tools = string_array_field(key, object, "tools")?;
         let description = object
             .get("description")
@@ -118,6 +126,7 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
             description: description.to_string(),
             transport: transport.to_string(),
             endpoint,
+            exposure,
             tools,
             command: (transport == "stdio").then(|| command.to_string()),
             args,
@@ -229,10 +238,17 @@ pub fn active_servers(db: &Db, session_mcp_ids: &[String]) -> Result<Vec<McpServ
 }
 
 /// MCP config for pi: only the servers active in the session.
+///
+/// `exposure: "codemode"` is honoured only while the session's codemode switch
+/// is on. With codemode off the server is written as `direct` instead of
+/// disappearing: pi would otherwise auto-activate a codemode extension that
+/// the bridge deliberately did not load, leaving a server with no reachable
+/// tools. Direct is the only fallback that keeps the server visible.
 pub fn build_pi_mcp_config(
     servers: &[McpServer],
     db_path: &Path,
     include_memory: bool,
+    codemode_enabled: bool,
 ) -> Result<Value, AppError> {
     let mut map = Map::new();
 
@@ -269,7 +285,12 @@ pub fn build_pi_mcp_config(
 
     for server in servers {
         let mut entry = Map::new();
-        entry.insert("exposure".into(), json!("direct"));
+        let exposure = if codemode_enabled && server.exposure == "codemode" {
+            "codemode"
+        } else {
+            "direct"
+        };
+        entry.insert("exposure".into(), json!(exposure));
         entry.insert("description".into(), json!(server.description));
 
         if server.transport == "http" {
@@ -407,6 +428,7 @@ mod tests {
             .unwrap();
         assert!(local.id.starts_with("mcp-"));
         assert_eq!(local.transport, "stdio");
+        assert_eq!(local.exposure, "direct");
         assert_eq!(local.tools, vec!["lookup_page".to_string()]);
         assert_eq!(local.env["TOKEN"], "${LOCAL_TOOL_TOKEN}");
         assert_eq!(local.description, "Local tool");
@@ -416,6 +438,7 @@ mod tests {
             .find(|s| s.short_name == "remote-tool")
             .unwrap();
         assert_eq!(remote.transport, "http");
+        assert_eq!(remote.exposure, "direct");
         assert_eq!(remote.endpoint, "https://example.test/mcp");
         assert_eq!(remote.headers["Authorization"], "Bearer ${REMOTE_TOKEN}");
     }
@@ -489,6 +512,38 @@ mod tests {
     }
 
     #[test]
+    fn parse_mcp_json_reads_and_validates_exposure() {
+        let servers = parse_mcp_json(
+            r#"{"mcpServers":{
+                "heavy":{"command":"node","args":["db.js"],"exposure":"codemode"},
+                "plain":{"command":"node","args":["plain.js"]}
+            }}"#,
+        )
+        .expect("exposure config");
+        assert_eq!(
+            servers
+                .iter()
+                .find(|server| server.short_name == "heavy")
+                .expect("heavy")
+                .exposure,
+            "codemode"
+        );
+        assert_eq!(
+            servers
+                .iter()
+                .find(|server| server.short_name == "plain")
+                .expect("plain")
+                .exposure,
+            "direct"
+        );
+        let error =
+            parse_mcp_json(r#"{"mcpServers":{"bad":{"command":"node","exposure":"deferred"}}}"#)
+                .expect_err("unknown exposure");
+        assert!(error.to_string().contains("bad"), "{error}");
+        assert!(error.to_string().contains("\"exposure\""), "{error}");
+    }
+
+    #[test]
     fn parse_mcp_json_rejects_a_document_without_a_server_map() {
         let error = parse_mcp_json(r#"{"other":{}}"#).expect_err("must reject");
         assert!(error.to_string().contains("mcpServers"), "{error}");
@@ -514,11 +569,45 @@ mod tests {
     #[test]
     fn memory_tool_is_exposed_only_when_policy_allows_it() {
         let path = Path::new("/data/g-harness.db");
-        let disabled = build_pi_mcp_config(&[], path, false).unwrap();
+        let disabled = build_pi_mcp_config(&[], path, false, false).unwrap();
         assert!(disabled["mcpServers"].get("harness-memory").is_none());
-        let enabled = build_pi_mcp_config(&[], path, true).unwrap();
+        let enabled = build_pi_mcp_config(&[], path, true, false).unwrap();
         let entry = &enabled["mcpServers"]["harness-memory"];
+        assert_eq!(entry["exposure"], "direct");
         assert_eq!(entry["args"][0], "--mcp-memory");
         assert_eq!(entry["env"]["G_HARNESS_DB"], "/data/g-harness.db");
+    }
+
+    #[test]
+    fn codemode_exposure_falls_back_to_direct_when_codemode_is_off() {
+        let path = Path::new("/data/g-harness.db");
+        let server = McpServer {
+            id: "mcp-heavy".into(),
+            name: "Heavy DB".into(),
+            short_name: "heavy".into(),
+            description: "Many tools".into(),
+            transport: "stdio".into(),
+            endpoint: "node db.js".into(),
+            exposure: "codemode".into(),
+            tools: Vec::new(),
+            command: Some("node".into()),
+            args: vec!["db.js".into()],
+            headers: serde_json::json!({}),
+            env: serde_json::json!({}),
+            enabled: true,
+            requires_key: false,
+            status: "unknown".into(),
+            status_detail: None,
+            latency_ms: None,
+            last_checked_at: None,
+            badge: None,
+            category: Some("managed".into()),
+        };
+        let off = build_pi_mcp_config(std::slice::from_ref(&server), path, false, false)
+            .expect("codemode off");
+        assert_eq!(off["mcpServers"]["mcp-heavy"]["exposure"], "direct");
+        let on = build_pi_mcp_config(std::slice::from_ref(&server), path, false, true)
+            .expect("codemode on");
+        assert_eq!(on["mcpServers"]["mcp-heavy"]["exposure"], "codemode");
     }
 }

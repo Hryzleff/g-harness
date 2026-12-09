@@ -659,8 +659,13 @@ export function ProjectSettingsView() {
                           className="flex flex-col gap-2 rounded-md border border-border/50 bg-card/25 px-2.5 py-2 sm:flex-row sm:items-center"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="font-mono text-[0.8125rem] text-foreground/85">
+                            <div className="flex items-center gap-1.5 font-mono text-[0.8125rem] text-foreground/85">
                               {tool.name}
+                              {tool.badge ? (
+                                <Badge variant="warning" size="xs">
+                                  {tool.badge}
+                                </Badge>
+                              ) : null}
                             </div>
                             <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                               {tool.description}

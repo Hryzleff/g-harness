@@ -188,6 +188,10 @@ pub struct McpServer {
     pub description: String,
     pub transport: String,
     pub endpoint: String,
+    /// `direct` declares the server's tools to the model; `codemode` keeps
+    /// their schemas out of the prompt and exposes them to scripts only.
+    #[serde(default = "default_mcp_exposure")]
+    pub exposure: String,
     pub tools: Vec<String>,
     #[serde(default)]
     pub command: Option<String>,
@@ -228,10 +232,17 @@ pub struct McpServerInput {
     pub headers: serde_json::Value,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Omitted means `direct`.
+    #[serde(default)]
+    pub exposure: Option<String>,
 }
 
 fn default_enabled() -> bool {
     true
+}
+
+fn default_mcp_exposure() -> String {
+    "direct".into()
 }
 
 /// Native harness tool; it is not an MCP server and has no transport or ping.
@@ -242,6 +253,9 @@ pub struct BuiltinTool {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    /// UI hint such as `Experimental`; absent for stable switches.
+    #[serde(default)]
+    pub badge: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

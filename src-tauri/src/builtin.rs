@@ -8,28 +8,54 @@ pub const ANALYZE_FILE: &str = "analyze_file";
 pub const LIST_FILES: &str = "list_files";
 pub const GREP_PROJECT: &str = "grep_project";
 pub const SEARCH_SESSIONS: &str = "search_sessions";
+/// Experimental QuickJS batching tool. Unlike the other switches it starts
+/// disabled: it is opt-in per user or per project.
+pub const CODEMODE: &str = "codemode";
 
-const TOOLS: [(&str, &str, &str); 4] = [
-    (
-        ANALYZE_FILE,
-        "analyze_file",
-        "Read-only CSV/TSV/JSON/SQL/MD analysis before the model call",
-    ),
-    (
-        LIST_FILES,
-        "list_files",
-        "Read-only file listing inside attached project folders",
-    ),
-    (
-        GREP_PROJECT,
-        "grep_project",
-        "Read-only content search inside attached project folders",
-    ),
-    (
-        SEARCH_SESSIONS,
-        "search_sessions",
-        "Search current and past session messages to restore context",
-    ),
+struct ToolDef {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    default_enabled: bool,
+    badge: Option<&'static str>,
+}
+
+const TOOLS: [ToolDef; 5] = [
+    ToolDef {
+        id: ANALYZE_FILE,
+        name: "analyze_file",
+        description: "Read-only CSV/TSV/JSON/SQL/MD analysis before the model call",
+        default_enabled: true,
+        badge: None,
+    },
+    ToolDef {
+        id: LIST_FILES,
+        name: "list_files",
+        description: "Read-only file listing inside attached project folders",
+        default_enabled: true,
+        badge: None,
+    },
+    ToolDef {
+        id: GREP_PROJECT,
+        name: "grep_project",
+        description: "Read-only content search inside attached project folders",
+        default_enabled: true,
+        badge: None,
+    },
+    ToolDef {
+        id: SEARCH_SESSIONS,
+        name: "search_sessions",
+        description: "Search current and past session messages to restore context",
+        default_enabled: true,
+        badge: None,
+    },
+    ToolDef {
+        id: CODEMODE,
+        name: "codemode",
+        description: "Экспериментальный режим: JavaScript в песочнице QuickJS параллельно вызывает инструменты и возвращает только выжимку. Выключен по умолчанию.",
+        default_enabled: false,
+        badge: Some("Experimental"),
+    },
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -38,12 +64,12 @@ pub struct BuiltinPolicy {
 }
 
 impl BuiltinPolicy {
-    /// Every built-in enabled. Used by prompts/tests that describe the default
-    /// policy without a database.
+    /// Every built-in enabled, including the opt-in codemode switch. Tests use
+    /// it for the full tool contour; the database default is four of five.
     #[allow(dead_code)]
     pub fn all_enabled() -> Self {
         Self {
-            enabled: TOOLS.iter().map(|(id, _, _)| (*id).to_string()).collect(),
+            enabled: TOOLS.iter().map(|tool| tool.id.to_string()).collect(),
         }
     }
 
@@ -73,18 +99,19 @@ impl BuiltinPolicy {
 }
 
 pub fn is_known(id: &str) -> bool {
-    TOOLS.iter().any(|(tool_id, _, _)| *tool_id == id)
+    TOOLS.iter().any(|tool| tool.id == id)
 }
 
 pub fn list(db: &Db) -> Result<Vec<BuiltinTool>, AppError> {
     let settings = db.settings_with_prefix("builtin_tool:")?;
     Ok(TOOLS
         .iter()
-        .map(|(id, name, description)| BuiltinTool {
-            id: (*id).to_string(),
-            name: (*name).to_string(),
-            description: (*description).to_string(),
-            enabled: setting_enabled(&settings, id),
+        .map(|tool| BuiltinTool {
+            id: tool.id.to_string(),
+            name: tool.name.to_string(),
+            description: tool.description.to_string(),
+            enabled: setting_enabled(&settings, tool.id, tool.default_enabled),
+            badge: tool.badge.map(str::to_string),
         })
         .collect())
 }
@@ -131,12 +158,12 @@ pub fn set_enabled(db: &Db, id: &str, enabled: bool) -> Result<(), AppError> {
     )
 }
 
-fn setting_enabled(settings: &[(String, String)], id: &str) -> bool {
+fn setting_enabled(settings: &[(String, String)], id: &str, default_enabled: bool) -> bool {
     settings
         .iter()
         .find(|(key, _)| key == &format!("builtin_tool:{id}"))
         .map(|(_, value)| value != "0")
-        .unwrap_or(true)
+        .unwrap_or(default_enabled)
 }
 
 #[cfg(test)]
@@ -147,8 +174,15 @@ mod tests {
     fn tools_are_enabled_by_default_and_toggle_persists() {
         let db = Db::open_in_memory().expect("db");
         let tools = list(&db).expect("tools");
-        assert_eq!(tools.len(), 4);
-        assert!(tools.iter().all(|tool| tool.enabled));
+        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.iter().filter(|tool| tool.enabled).count(), 4);
+        let codemode = tools
+            .iter()
+            .find(|tool| tool.id == CODEMODE)
+            .expect("codemode tool");
+        assert!(!codemode.enabled, "codemode is opt-in");
+        assert_eq!(codemode.badge.as_deref(), Some("Experimental"));
+
         set_enabled(&db, ANALYZE_FILE, false).expect("disable");
         let tools = list(&db).expect("tools");
         assert!(
@@ -160,9 +194,23 @@ mod tests {
         );
         let builtin_policy = policy(&db).expect("policy");
         assert!(builtin_policy.enabled(SEARCH_SESSIONS));
+        assert!(!builtin_policy.enabled(CODEMODE));
         assert_eq!(
             builtin_policy.ids(),
             vec![
+                GREP_PROJECT.to_string(),
+                LIST_FILES.to_string(),
+                SEARCH_SESSIONS.to_string()
+            ]
+        );
+
+        set_enabled(&db, CODEMODE, true).expect("enable codemode");
+        let enabled = policy(&db).expect("policy");
+        assert!(enabled.enabled(CODEMODE));
+        assert_eq!(
+            enabled.ids(),
+            vec![
+                CODEMODE.to_string(),
                 GREP_PROJECT.to_string(),
                 LIST_FILES.to_string(),
                 SEARCH_SESSIONS.to_string()
@@ -178,16 +226,19 @@ mod tests {
         let mut overrides = std::collections::BTreeMap::new();
         overrides.insert(SEARCH_SESSIONS.to_string(), false);
         overrides.insert(ANALYZE_FILE.to_string(), true);
+        overrides.insert(CODEMODE.to_string(), true);
         overrides.insert("unknown_tool".to_string(), true);
 
         let policy = policy_for(&db, &overrides).expect("policy");
         assert!(!policy.enabled(SEARCH_SESSIONS));
         assert!(policy.enabled(ANALYZE_FILE));
         assert!(policy.enabled(LIST_FILES));
+        assert!(policy.enabled(CODEMODE));
         assert_eq!(
             policy.ids(),
             vec![
                 ANALYZE_FILE.to_string(),
+                CODEMODE.to_string(),
                 GREP_PROJECT.to_string(),
                 LIST_FILES.to_string()
             ]

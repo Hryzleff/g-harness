@@ -330,7 +330,16 @@ export function SettingsPanel() {
                     {builtinTools.map((tool) => (
                       <SettingRow
                         key={tool.id}
-                        label={tool.name}
+                        label={
+                          <span className="inline-flex items-center gap-1.5">
+                            {tool.name}
+                            {tool.badge ? (
+                              <Badge variant="warning" size="xs">
+                                {tool.badge}
+                              </Badge>
+                            ) : null}
+                          </span>
+                        }
                         description={tool.description}
                         control={
                           <Switch
@@ -515,7 +524,7 @@ function SettingRow({
   description,
   control,
 }: {
-  label: string;
+  label: ReactNode;
   description?: string;
   control: ReactNode;
 }) {

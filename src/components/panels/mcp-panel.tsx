@@ -32,6 +32,7 @@ type ServerForm = {
   url: string;
   env: string;
   headers: string;
+  exposure: "direct" | "codemode";
 };
 
 const EMPTY_FORM: ServerForm = {
@@ -43,6 +44,7 @@ const EMPTY_FORM: ServerForm = {
   url: "",
   env: "",
   headers: "",
+  exposure: "direct",
 };
 
 function parsePairs(text: string): Record<string, string> {
@@ -111,6 +113,7 @@ export function McpPanel() {
       url: server.transport === "http" ? server.endpoint : "",
       env: pairsToText(server.env),
       headers: pairsToText(server.headers),
+      exposure: server.exposure === "codemode" ? "codemode" : "direct",
     });
   };
 
@@ -134,6 +137,7 @@ export function McpPanel() {
       enabled: form.id
         ? (servers.find((server) => server.id === form.id)?.enabled ?? true)
         : true,
+      exposure: form.exposure,
     };
     if (!input.name) return;
     if (input.transport === "stdio" && !input.command) return;
@@ -221,6 +225,28 @@ export function McpPanel() {
                   </button>
                 ))}
               </div>
+              <div className="flex gap-1.5">
+                {(["direct", "codemode"] as const).map((exposure) => (
+                  <button
+                    key={exposure}
+                    type="button"
+                    onClick={() => setForm({ ...form, exposure })}
+                    className={cn(
+                      "h-8 flex-1 rounded border px-2 font-mono text-sm transition-colors",
+                      form.exposure === exposure
+                        ? "border-primary/35 bg-primary/10 text-foreground"
+                        : "border-border/60 text-muted-foreground hover:bg-accent/40",
+                    )}
+                  >
+                    {exposure}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                {form.exposure === "codemode"
+                  ? "Инструменты доступны только скриптам codemode; при выключенном codemode сервер отправляется как direct."
+                  : "Инструменты объявляются модели напрямую."}
+              </p>
               {form.transport === "stdio" ? (
                 <>
                   <Input
@@ -363,6 +389,11 @@ function ServerCard({
             <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
             <StatusBadge server={server} />
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {server.exposure === "codemode" ? (
+                <Badge variant="warning" size="xs">
+                  codemode
+                </Badge>
+              ) : null}
               <span className="font-mono text-xs uppercase text-muted-foreground/50">
                 {server.transport}
               </span>

@@ -3666,6 +3666,7 @@ mod tests {
                 env: serde_json::json!({}),
                 headers: serde_json::json!({}),
                 enabled: true,
+                exposure: None,
             })
             .expect("server");
         }

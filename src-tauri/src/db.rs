@@ -223,6 +223,7 @@ impl Db {
                 description     TEXT NOT NULL,
                 transport       TEXT NOT NULL,
                 endpoint        TEXT NOT NULL,
+                exposure        TEXT NOT NULL DEFAULT 'direct',
                 tools           TEXT NOT NULL DEFAULT '[]',
                 command         TEXT,
                 args            TEXT NOT NULL DEFAULT '[]',
@@ -486,6 +487,12 @@ impl Db {
         if !column_exists(&conn, "mcp_configs", "args") {
             conn.execute(
                 "ALTER TABLE mcp_configs ADD COLUMN args TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "mcp_configs", "exposure") {
+            conn.execute(
+                "ALTER TABLE mcp_configs ADD COLUMN exposure TEXT NOT NULL DEFAULT 'direct'",
                 [],
             )?;
         }
@@ -1189,7 +1196,7 @@ impl Db {
     pub fn mcp_servers(&self) -> Result<Vec<McpServer>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, short_name, description, transport, endpoint, tools, command, args,
+            "SELECT id, name, short_name, description, transport, endpoint, exposure, tools, command, args,
                     headers, env, enabled, requires_key, status, status_detail,
                     latency_ms, last_checked_at, badge, category
              FROM mcp_configs WHERE category = 'managed' ORDER BY rowid ASC",
@@ -1812,6 +1819,7 @@ impl Db {
         if transport == "http" && url.is_none() {
             return Err(AppError::Other("HTTP MCP requires a URL".into()));
         }
+        let exposure = normalize_mcp_exposure(input.exposure.as_deref())?;
         let endpoint = if transport == "http" {
             url.clone().unwrap_or_default()
         } else {
@@ -1849,9 +1857,9 @@ impl Db {
             let conn = self.conn.lock().unwrap();
             conn.execute(
                 "INSERT INTO mcp_configs
-                 (id, name, short_name, description, transport, endpoint, tools, command, args,
+                 (id, name, short_name, description, transport, endpoint, exposure, tools, command, args,
                   headers, env, enabled, requires_key, status, status_detail, badge, category)
-                 VALUES (?1, ?2, ?2, ?2, ?3, ?4, '[]', ?5, ?6, ?7, ?8, ?9, ?10,
+                 VALUES (?1, ?2, ?2, ?2, ?3, ?4, ?11, '[]', ?5, ?6, ?7, ?8, ?9, ?10,
                          'unknown', NULL, NULL, 'managed')
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
@@ -1859,6 +1867,7 @@ impl Db {
                    description = excluded.description,
                    transport = excluded.transport,
                    endpoint = excluded.endpoint,
+                   exposure = excluded.exposure,
                    command = excluded.command,
                    args = excluded.args,
                    headers = excluded.headers,
@@ -1880,7 +1889,8 @@ impl Db {
                     serde_json::to_string(&normalize_json(&input.headers))?,
                     serde_json::to_string(&normalize_json(&input.env))?,
                     input.enabled as i32,
-                    requires_key as i32
+                    requires_key as i32,
+                    exposure
                 ],
             )?;
         }
@@ -1895,12 +1905,13 @@ impl Db {
             let mut conn = self.conn.lock().unwrap();
             let tx = conn.transaction()?;
             for server in servers {
+                let exposure = normalize_mcp_exposure(Some(&server.exposure))?;
                 tx.execute(
                     "INSERT OR REPLACE INTO mcp_configs
-                     (id, name, short_name, description, transport, endpoint, tools, command, args,
+                     (id, name, short_name, description, transport, endpoint, exposure, tools, command, args,
                       headers, env, enabled, requires_key, status, status_detail, latency_ms,
                       last_checked_at, badge, category)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?19, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                              ?15, ?16, ?17, ?18, 'managed')",
                     params![
                         server.id,
@@ -1920,7 +1931,8 @@ impl Db {
                         server.status_detail,
                         server.latency_ms,
                         server.last_checked_at,
-                        server.badge
+                        server.badge,
+                        exposure
                     ],
                 )?;
             }
@@ -2128,6 +2140,18 @@ fn normalize_json(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// `direct` is the default; `codemode` defers the tool schemas to scripts.
+/// Anything else is a configuration error, never a silent reset.
+fn normalize_mcp_exposure(value: Option<&str>) -> Result<String, AppError> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None | Some("direct") => Ok("direct".into()),
+        Some("codemode") => Ok("codemode".into()),
+        Some(other) => Err(AppError::Other(format!(
+            "MCP exposure must be \"direct\" or \"codemode\", got {other:?}"
+        ))),
+    }
+}
+
 /// Rewrites one project's `enabled_skill_ids` against the owned stores.
 ///
 /// `global:` and `project:` IDs survive only while their `SKILL.md` exists,
@@ -2274,6 +2298,12 @@ fn row_to_mcp(row: &Row<'_>) -> rusqlite::Result<McpServer> {
         description: row.get("description")?,
         transport: row.get("transport")?,
         endpoint: row.get("endpoint")?,
+        exposure: row
+            .get::<_, Option<String>>("exposure")
+            .ok()
+            .flatten()
+            .filter(|value| value == "direct" || value == "codemode")
+            .unwrap_or_else(|| "direct".into()),
         tools: serde_json::from_str(&tools).unwrap_or_default(),
         command: row.get("command").ok(),
         args: serde_json::from_str(&args).unwrap_or_default(),
@@ -2748,9 +2778,11 @@ mod tests {
                 env: serde_json::json!({ "TOKEN": "secret" }),
                 headers: serde_json::json!({}),
                 enabled: true,
+                exposure: Some("codemode".into()),
             })
             .expect("server");
         assert_eq!(server.name, "Local tool");
+        assert_eq!(server.exposure, "codemode");
         assert_eq!(server.category.as_deref(), Some("managed"));
         assert_eq!(server.command.as_deref(), Some("node"));
         assert_eq!(server.args, vec!["server.js".to_string()]);
@@ -2760,6 +2792,42 @@ mod tests {
         assert!(db.projects().expect("projects").is_empty());
         assert!(db.templates().expect("templates").is_empty());
         assert!(db.list_sessions(None, None).expect("sessions").is_empty());
+    }
+
+    #[test]
+    fn mcp_exposure_defaults_to_direct_and_rejects_unknown_values() {
+        let db = Db::open_in_memory().expect("db");
+        let direct = db
+            .upsert_mcp_server(&McpServerInput {
+                id: None,
+                name: "Direct".into(),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+                exposure: None,
+            })
+            .expect("default exposure");
+        assert_eq!(direct.exposure, "direct");
+
+        let error = db
+            .upsert_mcp_server(&McpServerInput {
+                id: None,
+                name: "Bad".into(),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+                exposure: Some("deferred".into()),
+            })
+            .expect_err("unknown exposure");
+        assert!(error.to_string().contains("codemode"), "{error}");
     }
 
     #[test]
@@ -2781,8 +2849,10 @@ mod tests {
                 env: serde_json::json!({}),
                 headers: serde_json::json!({}),
                 enabled: true,
+                exposure: None,
             })
             .expect("claim");
+        assert_eq!(claimed.exposure, "direct");
         assert_eq!(claimed.category.as_deref(), Some("managed"));
         assert_eq!(db.mcp_servers().expect("servers").len(), 1);
         assert_eq!(
@@ -2804,6 +2874,7 @@ mod tests {
             description: "Imported server".into(),
             transport: "http".into(),
             endpoint: "https://example.test/mcp".into(),
+            exposure: "codemode".into(),
             tools: vec!["lookup".into()],
             command: None,
             args: Vec::new(),
@@ -2829,6 +2900,7 @@ mod tests {
         assert_eq!(stored.description, "Imported server");
         assert_eq!(stored.transport, "http");
         assert_eq!(stored.endpoint, "https://example.test/mcp");
+        assert_eq!(stored.exposure, "codemode");
         assert_eq!(stored.tools, vec!["lookup".to_string()]);
         assert_eq!(stored.headers["Authorization"], "Bearer token");
         assert!(stored.requires_key);

@@ -18,6 +18,7 @@ type FormState = {
   url: string;
   env: string;
   headers: string;
+  exposure: "direct" | "codemode";
 };
 
 const EMPTY_FORM: FormState = {
@@ -29,6 +30,7 @@ const EMPTY_FORM: FormState = {
   url: "",
   env: "",
   headers: "",
+  exposure: "direct",
 };
 
 function parsePairs(text: string): Record<string, string> {
@@ -71,6 +73,9 @@ function parseMcpServerCount(text: string): number {
 
 export function McpServersManager() {
   const servers = useApp((state) => state.servers);
+  const builtinTools = useApp((state) => state.builtinTools);
+  const codemodeEnabled =
+    builtinTools.find((tool) => tool.id === "codemode")?.enabled ?? false;
   const saveMcpServer = useApp((state) => state.saveMcpServer);
   const removeMcpServer = useApp((state) => state.removeMcpServer);
   const toggleServer = useApp((state) => state.toggleServer);
@@ -144,6 +149,7 @@ export function McpServersManager() {
       url: server.transport === "http" ? server.endpoint : "",
       env: pairsToText(server.env),
       headers: pairsToText(server.headers),
+      exposure: server.exposure === "codemode" ? "codemode" : "direct",
     });
   };
 
@@ -167,6 +173,7 @@ export function McpServersManager() {
       enabled: form.id
         ? (servers.find((server) => server.id === form.id)?.enabled ?? true)
         : true,
+      exposure: form.exposure,
     };
     if (!input.name) return;
     if (input.transport === "stdio" && !input.command) return;
@@ -292,6 +299,33 @@ export function McpServersManager() {
                 </button>
               ))}
             </div>
+            <div className="space-y-1 pt-0.5">
+              <div className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
+                Доступ к инструментам
+              </div>
+              <div className="flex gap-1.5">
+                {(["direct", "codemode"] as const).map((exposure) => (
+                  <button
+                    key={exposure}
+                    type="button"
+                    onClick={() => setForm({ ...form, exposure })}
+                    className={cn(
+                      "h-8 flex-1 rounded-md border px-2 font-mono text-sm",
+                      form.exposure === exposure
+                        ? "border-primary/35 bg-primary/10 text-foreground"
+                        : "border-border/60 text-muted-foreground hover:bg-accent/40",
+                    )}
+                  >
+                    {exposure}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                {form.exposure === "codemode"
+                  ? "Схемы инструментов не попадают в системный промпт: модель вызывает их через codemode. Пока codemode выключен, сервер отправляется в pi как direct."
+                  : "Инструменты сервера объявляются модели напрямую."}
+              </p>
+            </div>
             {form.transport === "stdio" ? (
               <>
                 <Input
@@ -368,8 +402,15 @@ export function McpServersManager() {
                         ? "ошибка"
                         : "не проверен"}
                   </Badge>
-                  <span className="ml-auto font-mono text-xs uppercase text-muted-foreground/50">
-                    {server.transport}
+                  <span className="ml-auto flex items-center gap-1.5">
+                    {server.exposure === "codemode" ? (
+                      <Badge variant="warning" size="xs">
+                        codemode
+                      </Badge>
+                    ) : null}
+                    <span className="font-mono text-xs uppercase text-muted-foreground/50">
+                      {server.transport}
+                    </span>
                   </span>
                   <Switch
                     checked={server.enabled}
@@ -380,6 +421,11 @@ export function McpServersManager() {
                 <div className="mt-1 truncate font-mono text-[0.8125rem] text-muted-foreground/55">
                   {server.endpoint}
                 </div>
+                {server.exposure === "codemode" && !codemodeEnabled ? (
+                  <div className="mt-1 text-xs text-warning/90">
+                    codemode выключен: сервер отправляется в pi как direct.
+                  </div>
+                ) : null}
               </div>
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
