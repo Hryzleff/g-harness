@@ -913,6 +913,9 @@ struct PreparedTurn {
     /// Spawn flags kept next to the prepared files they belong to.
     thinking_level: String,
     execution_mode: String,
+    /// Whether the owned mcp.json declares at least one server. Empty configs
+    /// start with `--no-mcp`, so the built-in MCP extension never runs.
+    has_mcp: bool,
     /// Resolved from the plan's project (or the global setting) at spawn time.
     masking: masking::MaskingPolicy,
 }
@@ -1022,6 +1025,7 @@ fn prepare_turn_for(
         prepared.agent_dir.join("mcp.json"),
         serde_json::to_string_pretty(&mcp)?,
     )?;
+    let has_mcp = mcp.as_object().is_some_and(|servers| !servers.is_empty());
 
     let builtin_ids = builtin_policy.ids();
     let mcp_json = serde_json::to_string(&mcp)?;
@@ -1062,6 +1066,7 @@ fn prepare_turn_for(
         tail_lines,
         thinking_level: plan.thinking_level.clone(),
         execution_mode: plan.execution_mode.clone(),
+        has_mcp,
         masking: db.project_masking(plan.project_id.as_deref())?,
     })
 }
@@ -1577,6 +1582,26 @@ fn append_masked_stderr(err: AppError, tail: &str, policy: &masking::MaskingPoli
     }
 }
 
+/// Extension contour of one spawn. `--no-extensions` removes discovery and
+/// every other builtin; the permission extension is always explicit. The MCP
+/// client is itself a builtin extension in pi 1.8.0 (`builtin:mcp`), so a
+/// non-empty owned mcp.json needs an explicit `-e builtin:mcp`; an empty one
+/// (and every `/btw`) gets `--no-mcp` instead.
+fn apply_extension_args(
+    command: &mut Command,
+    permission: &Path,
+    has_mcp: bool,
+) -> Result<(), AppError> {
+    command.arg("--no-extensions").arg("-e");
+    push_pi_arg(command, permission.as_os_str())?;
+    if has_mcp {
+        command.arg("-e").arg("builtin:mcp");
+    } else {
+        command.arg("--no-mcp");
+    }
+    Ok(())
+}
+
 /// Spawn one `pi --mode rpc` process, register it under `session_id` and start
 /// its writer and reader tasks. Session-file verification is the caller's job: a
 /// warm spare is probed but is not bound to a chat yet.
@@ -1636,8 +1661,7 @@ async fn spawn_pi(
     command.arg("--no-builtin-tools").arg("--thinking");
     push_pi_arg(&mut command, &plan.thinking_level)?;
     apply_read_only_tools(&mut command);
-    command.arg("--no-extensions").arg("-e");
-    push_pi_arg(&mut command, permission_extension.as_os_str())?;
+    apply_extension_args(&mut command, &permission_extension, plan.has_mcp)?;
     command.arg("--no-skills").arg("--no-prompt-templates");
     if let Some(prompts_dir) = &plan.prepared.prompts_dir {
         // --no-prompt-templates disables defaults, then --prompt-template enables only ours.
@@ -3023,6 +3047,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
     push_pi_arg(&mut command, &ctx.thinking_level)?;
     command
         .arg("--no-extensions")
+        .arg("--no-mcp")
         .arg("--no-skills")
         .arg("--no-prompt-templates");
     apply_read_only_tools(&mut command);
@@ -4878,6 +4903,38 @@ mod tests {
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
+    }
+
+    #[test]
+    fn mcp_extension_is_loaded_only_for_a_non_empty_owned_config() {
+        let permission = Path::new("C:/agent/harness-permissions.ts");
+        let mut with_mcp = Command::new("pi");
+        apply_extension_args(&mut with_mcp, permission, true).expect("args");
+        let with_args: Vec<String> = with_mcp
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(with_args
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == "C:/agent/harness-permissions.ts"));
+        assert!(
+            with_args
+                .windows(2)
+                .any(|pair| pair[0] == "-e" && pair[1] == "builtin:mcp"),
+            "mcp.json servers need the builtin MCP client: {with_args:?}"
+        );
+        assert!(!with_args.iter().any(|arg| arg == "--no-mcp"));
+
+        let mut without_mcp = Command::new("pi");
+        apply_extension_args(&mut without_mcp, permission, false).expect("args");
+        let without_args: Vec<String> = without_mcp
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(without_args.iter().any(|arg| arg == "--no-mcp"));
+        assert!(!without_args.iter().any(|arg| arg == "builtin:mcp"));
     }
 
     #[test]
