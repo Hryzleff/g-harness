@@ -1717,8 +1717,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn live_session_ids_reports_only_running_chats() {
+    #[tokio::test]
+    async fn live_session_ids_reports_only_running_chats() {
         let pool = PiPool::new();
         assert!(pool.live_session_ids().is_empty());
         pool.register("s1", idle_runtime("s1", ConfigRevision(1)));
