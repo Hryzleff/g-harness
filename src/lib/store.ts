@@ -13,6 +13,7 @@ import type {
   MaskingPolicy,
   ModelConnection,
   ModelConnectionInput,
+  PiCatalogModel,
   PiEvent,
   PiEventsEnvelope,
   PiStatus,
@@ -249,7 +250,8 @@ type AppStore = {
   deletePrompt: (promptId: string) => Promise<void>;
   setGoal: (goal: string | null) => Promise<void>;
   askSideQuestion: (question: string) => Promise<void>;
-  saveModelConnection: (input: ModelConnectionInput) => Promise<void>;
+  saveModelConnection: (input: ModelConnectionInput) => Promise<ModelConnection | null>;
+  discoverProviderModels: (connectionId: string) => Promise<PiCatalogModel[]>;
   deleteModelConnection: (id: string) => Promise<void>;
   fetchRemoteModels: (
     baseUrl: string,
@@ -1213,10 +1215,27 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       if (!get().activeSessionId) void get().refreshContextPreview();
       toast.success(exists ? "Подключение обновлено" : "Подключение добавлено");
+      return saved;
     } catch (error) {
       toast.error("Не удалось сохранить подключение", {
         description: error instanceof Error ? error.message : String(error),
       });
+      return null;
+    }
+  },
+
+  discoverProviderModels: async (connectionId) => {
+    try {
+      const models = await api.discoverProviderModels(connectionId);
+      const data = await api.getBootstrap();
+      set({ modelConnections: data.modelConnections });
+      toast.success(`Найдено моделей: ${models.length}`);
+      return models;
+    } catch (error) {
+      toast.error("Не удалось получить модели провайдера", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return [];
     }
   },
 

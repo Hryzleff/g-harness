@@ -1,3 +1,4 @@
+mod auth_store;
 mod builtin;
 mod commands;
 mod connections;
@@ -11,9 +12,12 @@ mod local_tools;
 mod masking;
 mod mcp_registry;
 mod memory_mcp;
+mod model_catalog;
 mod models;
+mod oauth;
 mod pi_bridge;
 mod pi_pool;
+mod provider_presets;
 mod proxy_env;
 mod runtime_guard;
 mod sandbox;
@@ -35,6 +39,7 @@ pub struct AppState {
     pub db: Arc<Db>,
     pub bridge: Arc<PiBridge>,
     pub pool: Arc<PiPool>,
+    pub oauth: Arc<oauth::OAuthManager>,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
 }
@@ -62,6 +67,7 @@ pub fn run() {
                 db: Arc::new(db),
                 bridge: Arc::new(PiBridge::default()),
                 pool: Arc::new(pool),
+                oauth: Arc::new(oauth::OAuthManager::default()),
                 config_dir: data_dir,
                 runtime_dir,
             });
@@ -126,6 +132,13 @@ pub fn run() {
             commands::upsert_model_connection,
             commands::delete_model_connection,
             commands::fetch_remote_models,
+            commands::fetch_remote_model_catalog,
+            commands::discover_provider_models,
+            commands::start_provider_oauth,
+            commands::submit_provider_oauth,
+            commands::cancel_provider_oauth,
+            commands::check_provider_auth,
+            commands::logout_provider,
             commands::get_pi_status,
             commands::list_slash_commands,
             commands::apply_learning_proposal,
@@ -168,6 +181,7 @@ pub mod test_support {
     pub use crate::models::{
         Attachment, CreateProjectInput, McpServer, ModelConnectionInput, Project, Session,
     };
+    pub use crate::oauth::OAuthManager;
     pub use crate::pi_bridge::{GenerationContext, PiBridge};
     pub use crate::pi_pool::PiPool;
     pub use crate::sandbox::{build as build_sandbox, SandboxPaths};

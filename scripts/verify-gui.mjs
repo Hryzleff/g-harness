@@ -288,12 +288,12 @@ try {
     throw error;
   }
   await page.getByRole("button", { name: "Добавить подключение" }).click();
-  await page.getByRole("button", { name: "Добавить", exact: true }).click();
+  await page.getByRole("button", { name: "Custom", exact: true }).click();
   await page.getByPlaceholder("Ollama Cloud").fill("Loopback E2E");
   await page.locator("select").nth(0).selectOption("custom");
   await page.locator("select").nth(1).selectOption("openai-completions");
   await page.getByPlaceholder("https://ollama.com/v1").fill(modelUrl);
-  await page.getByPlaceholder(/Из pi get_state/).fill("128000");
+  await page.getByPlaceholder(/Необязательно/).fill("128000");
   await page.getByPlaceholder("sk-...").fill("test-key");
   const modelInput = page.getByPlaceholder("Добавить ID модели вручную");
   await modelInput.fill(MODEL);

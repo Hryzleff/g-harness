@@ -1,13 +1,32 @@
 import { Eye, EyeOff, Pencil, Plus, RefreshCw, Star, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import * as api from "@/lib/api";
+import {
+  applyOAuthEvent,
+  emptyOAuthState,
+  oauthStatusLabel,
+  type OAuthCardState,
+} from "@/lib/oauth-events";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
+import { formatModelWindow, modelWindow } from "@/lib/model-metadata";
 import { PROTOCOLS, protocolMeta } from "@/lib/protocols";
+import {
+  API_PRESETS,
+  OAUTH_PRESETS,
+  type ProviderPreset,
+} from "@/lib/provider-presets";
 import { useApp } from "@/lib/store";
-import type { ApiProtocol, ModelConnection, ModelProvider } from "@/lib/types";
+import type {
+  ApiProtocol,
+  ModelConnection,
+  ModelProvider,
+  OAuthStatus,
+  RemoteModel,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const PROVIDERS: Array<{ id: ModelProvider; label: string }> = [
@@ -18,7 +37,7 @@ const PROVIDERS: Array<{ id: ModelProvider; label: string }> = [
   { id: "ollama", label: "Ollama" },
 ];
 
-const PRESETS: Record<ModelProvider, { baseUrl: string; protocol: ApiProtocol }> = {
+const PRESETS: Record<string, { baseUrl: string; protocol: ApiProtocol }> = {
   custom: { baseUrl: "", protocol: "openai-completions" },
   openai: { baseUrl: "https://api.openai.com/v1", protocol: "openai-responses" },
   anthropic: { baseUrl: "https://api.anthropic.com", protocol: "anthropic-messages" },
@@ -44,6 +63,13 @@ type FormState = {
   maskedKey: string;
 };
 
+type PresetDraft = {
+  preset: ProviderPreset;
+  name: string;
+  apiKey: string;
+  connectionId: string | null;
+};
+
 const EMPTY_FORM: FormState = {
   id: null,
   name: "",
@@ -63,12 +89,60 @@ export function ModelConnectionsEditor() {
   const connections = useApp((state) => state.modelConnections);
   const saveModelConnection = useApp((state) => state.saveModelConnection);
   const deleteModelConnection = useApp((state) => state.deleteModelConnection);
-  const fetchRemoteModels = useApp((state) => state.fetchRemoteModels);
+  const discoverProviderModels = useApp((state) => state.discoverProviderModels);
   const [form, setForm] = useState<FormState | null>(null);
+  const [presetDraft, setPresetDraft] = useState<PresetDraft | null>(null);
+  const [presetBusy, setPresetBusy] = useState(false);
+  const [oauth, setOauth] = useState<OAuthCardState | null>(null);
+  const [oauthValue, setOauthValue] = useState("");
+  const [oauthStatuses, setOauthStatuses] = useState<Record<string, OAuthStatus>>({});
+
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    void api.onProviderOAuth((event) => {
+      setOauth((current) =>
+        current && current.provider === event.provider
+          ? applyOAuthEvent(current, event)
+          : current,
+      );
+      if (event.done) {
+        setOauthStatuses((current) => ({
+          ...current,
+          [event.provider]: {
+            status: event.success ? "ready" : "not_ready",
+            provider: event.provider,
+            reason: event.message ?? null,
+          },
+        }));
+        if (event.success) {
+          void api.getBootstrap().then((data) => {
+            useApp.setState({
+              modelConnections: data.modelConnections,
+              activeConnectionId: data.activeConnectionId,
+              activeModelId: data.activeModelId,
+              defaultConnectionId: data.activeConnectionId,
+              defaultModelId: data.activeModelId,
+            });
+          });
+        }
+      }
+    }).then((unsubscribe) => {
+      dispose = unsubscribe;
+    });
+    for (const preset of OAUTH_PRESETS) {
+      void api
+        .checkProviderAuth(preset.id)
+        .then((status) =>
+          setOauthStatuses((current) => ({ ...current, [preset.id]: status })),
+        )
+        .catch(() => undefined);
+    }
+    return () => dispose?.();
+  }, []);
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [remoteModels, setRemoteModels] = useState<RemoteModel[]>([]);
   const [modelSearch, setModelSearch] = useState("");
 
   const startAdd = () => {
@@ -98,14 +172,113 @@ export function ModelConnectionsEditor() {
     setShowKey(false);
   };
 
+  const startOauth = async (preset: ProviderPreset) => {
+    setPresetDraft(null);
+    setOauth(emptyOAuthState(preset.id));
+    setOauthValue("");
+    try {
+      const initial = await api.startProviderOAuth(preset.id);
+      setOauth((current) =>
+        current ? applyOAuthEvent(current, initial) : current,
+      );
+    } catch (error) {
+      setOauth((current) =>
+        current
+          ? {
+              ...current,
+              status: "error",
+              message: error instanceof Error ? error.message : String(error),
+            }
+          : current,
+      );
+    }
+  };
+
+  const submitOauth = async () => {
+    if (!oauth || !oauthValue.trim()) return;
+    try {
+      await api.submitProviderOAuth(oauth.provider, oauthValue.trim());
+      setOauthValue("");
+    } catch (error) {
+      toast.error("Не удалось отправить код", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const cancelOauth = async () => {
+    if (!oauth) return;
+    try {
+      await api.cancelProviderOAuth(oauth.provider);
+    } catch {
+      // The child may already have exited.
+    }
+    setOauth(null);
+  };
+
+  const logout = async (provider: string) => {
+    try {
+      await api.logoutProvider(provider);
+      setOauthStatuses((current) => ({
+        ...current,
+        [provider]: { status: "not_ready", provider, reason: "logged_out" },
+      }));
+      setOauth(null);
+    } catch (error) {
+      toast.error("Не удалось выйти", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const openPreset = (preset: ProviderPreset) => {
+    const existing = connections.find(
+      (connection) =>
+        connection.provider === preset.id && connection.protocol === preset.protocol,
+    );
+    setForm(null);
+    setPresetDraft({
+      preset,
+      name: existing?.name ?? preset.label,
+      apiKey: "",
+      connectionId: existing?.id ?? null,
+    });
+  };
+
+  const submitPreset = async () => {
+    if (!presetDraft) return;
+    const existing = presetDraft.connectionId
+      ? connections.find((connection) => connection.id === presetDraft.connectionId)
+      : null;
+    setPresetBusy(true);
+    try {
+      const saved = await saveModelConnection({
+        id: presetDraft.connectionId,
+        name: presetDraft.name.trim() || presetDraft.preset.label,
+        provider: presetDraft.preset.id,
+        protocol: presetDraft.preset.protocol,
+        baseUrl: presetDraft.preset.baseUrl,
+        apiKey: presetDraft.apiKey.trim() ? presetDraft.apiKey.trim() : null,
+        models: existing?.models ?? [],
+        defaultModelId: existing?.defaultModelId ?? null,
+        contextWindow: existing?.contextWindow ?? null,
+      });
+      if (!saved) return;
+      await discoverProviderModels(saved.id);
+      setPresetDraft(null);
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+
   const updateProvider = (provider: ModelProvider) => {
     if (!form) return;
     const preset = PRESETS[provider];
     setForm({
       ...form,
       provider,
-      baseUrl: provider === "custom" ? form.baseUrl : preset.baseUrl,
-      protocol: provider === "custom" ? form.protocol : preset.protocol,
+      baseUrl: provider === "custom" || !preset ? form.baseUrl : preset.baseUrl,
+      protocol: provider === "custom" || !preset ? form.protocol : preset.protocol,
     });
   };
 
@@ -157,13 +330,14 @@ export function ModelConnectionsEditor() {
     if (!form) return;
     setLoadingModels(true);
     try {
-      const ids = await fetchRemoteModels(
+      const catalog = await api.fetchRemoteModelCatalog(
         form.baseUrl.trim(),
         form.apiKey.trim(),
         form.protocol,
+        form.provider,
         form.id,
       );
-      setRemoteModels(ids);
+      setRemoteModels(catalog);
     } catch (error) {
       toast.error("Не удалось загрузить модели", {
         description: error instanceof Error ? error.message : String(error),
@@ -203,20 +377,315 @@ export function ModelConnectionsEditor() {
   };
 
   const filteredRemoteModels = remoteModels.filter((model) =>
-    model.toLowerCase().includes(modelSearch.trim().toLowerCase()),
+    model.id.toLowerCase().includes(modelSearch.trim().toLowerCase()),
   );
+  const editingConnection = form?.id
+    ? connections.find((connection) => connection.id === form.id) ?? null
+    : null;
+  const formWindow = (model: string) => {
+    if (editingConnection) return modelWindow(editingConnection, model);
+    const manual = Number(form?.contextWindow.replace(/\s/g, "") ?? "");
+    if (Number.isFinite(manual) && manual > 0) {
+      return { tokens: manual, source: "override" as const };
+    }
+    return { tokens: null, source: "default" as const };
+  };
+
+  const connectedPreset = (preset: ProviderPreset) =>
+    connections.find(
+      (connection) =>
+        connection.provider === preset.id && connection.protocol === preset.protocol,
+    );
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/75">
-          Подключение объединяет провайдера, протокол, Base URL, ключ и ID модели.
-        </p>
-        <Button size="sm" className="h-8 px-2.5 text-sm" onClick={startAdd}>
-          <Plus className="size-3.5" />
-          Добавить
-        </Button>
-      </div>
+    <div className="space-y-4">
+      <section className="space-y-1.5">
+        <div>
+          <h3 className="text-sm font-medium text-foreground">Аккаунты и подписки</h3>
+          <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
+            OAuth через `pi auth`. Креды хранятся только в auth.json G Harness.
+          </p>
+        </div>
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {OAUTH_PRESETS.map((preset) => {
+            const checked = oauthStatuses[preset.id]?.status;
+            const connected =
+              checked === "ready" ||
+              (checked === undefined && Boolean(connectedPreset(preset)));
+            const running =
+              oauth?.provider === preset.id && oauth.status === "running";
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => void startOauth(preset)}
+                className="flex items-center gap-2 rounded-md border border-border/60 bg-card/30 px-2.5 py-2 text-left hover:border-border"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-foreground/90">
+                    {preset.label}
+                  </span>
+                  <span className="block truncate font-mono text-[0.8125rem] text-muted-foreground/50">
+                    {preset.id}
+                  </span>
+                </span>
+                <Badge
+                  variant={connected ? "success" : running ? "info" : "outline"}
+                  size="xs"
+                >
+                  {connected
+                    ? "подключено"
+                    : running
+                      ? "вход…"
+                      : oauthStatuses[preset.id]?.status === "not_ready"
+                        ? "войти"
+                        : "OAuth"}
+                </Badge>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {oauth ? (
+        <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <span className="text-sm font-medium text-foreground">
+                {OAUTH_PRESETS.find((preset) => preset.id === oauth.provider)?.label ??
+                  oauth.provider}
+              </span>
+              <Badge
+                variant={
+                  oauth.status === "ready"
+                    ? "success"
+                    : oauth.status === "error"
+                      ? "destructive"
+                      : "info"
+                }
+                size="xs"
+              >
+                {oauthStatusLabel(oauth.status)}
+              </Badge>
+            </div>
+            <button
+              type="button"
+              onClick={() => void cancelOauth()}
+              className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="Закрыть OAuth"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+          {oauth.url ? (
+            <a
+              href={oauth.url}
+              target="_blank"
+              rel="noreferrer"
+              className="block break-all rounded border border-border/60 bg-background/30 px-2 py-1.5 font-mono text-[0.8125rem] text-info hover:underline"
+            >
+              {oauth.url}
+            </a>
+          ) : null}
+          {oauth.userCode ? (
+            <div className="mt-1.5 flex items-center gap-2">
+              <span className="text-[0.8125rem] text-muted-foreground/70">
+                Код устройства:
+              </span>
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-foreground">
+                {oauth.userCode}
+              </code>
+            </div>
+          ) : null}
+          {oauth.status === "running" ? (
+            <div className="mt-1.5 flex gap-1.5">
+              <Input
+                value={oauthValue}
+                onChange={(event) => setOauthValue(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submitOauth();
+                  }
+                }}
+                placeholder="Вставьте redirect URL или код"
+                className="h-8 flex-1 font-mono text-[0.8125rem]"
+              />
+              <Button
+                size="sm"
+                className="h-8"
+                onClick={() => void submitOauth()}
+                disabled={!oauthValue.trim()}
+              >
+                Отправить
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8"
+                onClick={() => void cancelOauth()}
+              >
+                Отмена
+              </Button>
+            </div>
+          ) : null}
+          {oauth.message ? (
+            <p className="mt-1.5 text-[0.8125rem] leading-relaxed text-muted-foreground/70">
+              {oauth.message}
+            </p>
+          ) : null}
+          {oauth.log.length > 0 ? (
+            <div className="mt-1.5 max-h-24 overflow-y-auto rounded border border-border/50 bg-background/30 px-2 py-1 font-mono text-[0.75rem] leading-relaxed text-muted-foreground/60">
+              {oauth.log.slice(-8).map((line, index) => (
+                <div key={`${index}-${line}`} className="truncate">
+                  {line}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {oauth.status === "ready" ? (
+            <div className="mt-2 flex justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void logout(oauth.provider)}
+              >
+                Выйти
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <section className="space-y-1.5">
+        <div>
+          <h3 className="text-sm font-medium text-foreground">AI-провайдеры</h3>
+          <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
+            Один ключ. Base URL и протокол принадлежат pi; каталог моделей и окна
+            приходят от провайдера.
+          </p>
+        </div>
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {API_PRESETS.filter((preset) => preset.kind !== "custom").map((preset) => {
+            const existing = connectedPreset(preset);
+            const connected = Boolean(existing && existing.models.length > 0);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => openPreset(preset)}
+                className="flex items-center gap-2 rounded-md border border-border/60 bg-card/30 px-2.5 py-2 text-left hover:border-border"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-foreground/90">
+                    {preset.label}
+                  </span>
+                  <span className="block truncate font-mono text-[0.8125rem] text-muted-foreground/50">
+                    {preset.kind === "ollama"
+                      ? "127.0.0.1:11434 · без ключа"
+                      : preset.kind === "ollama-cloud"
+                        ? "ollama.com/v1"
+                        : preset.envVar}
+                  </span>
+                </span>
+                <Badge variant={connected ? "success" : "outline"} size="xs">
+                  {connected ? "подключено" : preset.needsKey ? "ключ" : "локально"}
+                </Badge>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {presetDraft ? (
+        <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-sm font-medium text-foreground">
+              {presetDraft.preset.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPresetDraft(null)}
+              className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="Закрыть"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1.5">
+            <Input
+              value={presetDraft.name}
+              onChange={(event) =>
+                setPresetDraft({ ...presetDraft, name: event.target.value })
+              }
+              placeholder="Название"
+              className="h-8 text-sm"
+            />
+            {presetDraft.preset.needsKey ? (
+              <Input
+                type="password"
+                value={presetDraft.apiKey}
+                onChange={(event) =>
+                  setPresetDraft({ ...presetDraft, apiKey: event.target.value })
+                }
+                placeholder={
+                  presetDraft.preset.kind === "ollama-cloud"
+                    ? "Ollama API key"
+                    : `${presetDraft.preset.envVar ?? "API key"}`
+                }
+                className="h-8 font-mono text-[0.8125rem]"
+                autoComplete="new-password"
+              />
+            ) : (
+              <p className="text-[0.8125rem] text-muted-foreground/60">
+                Локальному Ollama ключ не нужен. После подключения нажмите
+                «Обновить модели».
+              </p>
+            )}
+            <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/50">
+              {presetDraft.preset.kind === "native"
+                ? "pi сам сходит в каталог провайдера; окна моделей будут реальными."
+                : presetDraft.preset.kind === "oauth"
+                  ? "После входа модели подтянутся из каталога pi."
+                  : "Модели и окна подтянутся с эндпоинта автоматически."}
+            </p>
+          </div>
+          <div className="mt-2 flex justify-end gap-1.5">
+            <Button variant="ghost" size="sm" onClick={() => setPresetDraft(null)}>
+              Отмена
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => void submitPreset()}
+              disabled={
+                presetBusy ||
+                (presetDraft.preset.needsKey &&
+                  !presetDraft.apiKey.trim() &&
+                  !presetDraft.connectionId)
+              }
+            >
+              {presetBusy ? "Подключаю…" : "Подключить"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-medium text-foreground">
+              Custom / корпоративный шлюз
+            </h3>
+            <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
+              Base URL, протокол, ключ, ручной override окна и обнаружение моделей.
+            </p>
+          </div>
+          <Button size="sm" className="h-8 px-2.5 text-sm" onClick={startAdd}>
+            <Plus className="size-3.5" />
+            Custom
+          </Button>
+        </div>
+      </section>
 
       {form ? (
         <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
@@ -298,7 +767,7 @@ export function ModelConnectionsEditor() {
             <Input
               value={form.contextWindow}
               onChange={(event) => setForm({ ...form, contextWindow: event.target.value })}
-              placeholder="Из pi get_state; можно задать вручную, например 1000000"
+              placeholder="Необязательно. Пусто = окно провайдера, иначе pi использует 128k по умолчанию"
               inputMode="numeric"
               className="h-8 font-mono text-[0.8125rem]"
             />
@@ -396,6 +865,30 @@ export function ModelConnectionsEditor() {
                   <span className="min-w-0 flex-1 truncate font-mono text-[0.8125rem] text-foreground/85">
                     {model}
                   </span>
+                  {(() => {
+                    const window = formWindow(model);
+                    return (
+                      <Badge
+                        variant={window.source === "default" ? "outline" : "secondary"}
+                        size="xs"
+                        className={cn(
+                          "shrink-0 font-mono",
+                          window.source === "default" && "text-muted-foreground/55",
+                        )}
+                        title={
+                          window.source === "default"
+                            ? "Провайдер не сообщил окно; pi использует 128k по умолчанию"
+                            : window.source === "override"
+                              ? "Ручной override"
+                              : "Окно от провайдера"
+                        }
+                      >
+                        {window.source === "default"
+                          ? "128k default"
+                          : formatModelWindow(window.tokens)}
+                      </Badge>
+                    );
+                  })()}
                   {form.defaultModelId === model ? (
                     <Badge variant="outline" size="xs">default</Badge>
                   ) : null}
@@ -426,12 +919,12 @@ export function ModelConnectionsEditor() {
                 />
                 <div className="max-h-[8.25rem] space-y-0.5 overflow-y-auto">
                   {filteredRemoteModels.map((model) => {
-                    const checked = form.models.includes(model);
+                    const checked = form.models.includes(model.id);
                     return (
                       <button
-                        key={model}
+                        key={model.id}
                         type="button"
-                        onClick={() => toggleModel(model)}
+                        onClick={() => toggleModel(model.id)}
                         className={cn(
                           "flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left font-mono text-sm",
                           checked ? "bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent/40",
@@ -445,7 +938,10 @@ export function ModelConnectionsEditor() {
                         >
                           {checked ? <span className="size-1.5 rounded-sm bg-primary" /> : null}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{model}</span>
+                        <span className="min-w-0 flex-1 truncate">{model.id}</span>
+                        <Badge variant="outline" size="xs" className="shrink-0 font-mono">
+                          {formatModelWindow(model.metadata.contextWindow)}
+                        </Badge>
                       </button>
                     );
                   })}
@@ -495,12 +991,24 @@ export function ModelConnectionsEditor() {
               <div className="ml-auto flex shrink-0 items-center gap-0.5">
                 <button
                   type="button"
-                  onClick={() => startEdit(connection)}
+                  onClick={() => void discoverProviderModels(connection.id)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
-                  aria-label={`Редактировать ${connection.name}`}
+                  aria-label={`Обновить модели ${connection.name}`}
+                  title="Обновить модели и окна"
                 >
-                  <Pencil className="size-4" />
+                  <RefreshCw className="size-4" />
                 </button>
+                {connection.protocol === "pi-native" ||
+                connection.protocol === "pi-oauth" ? null : (
+                  <button
+                    type="button"
+                    onClick={() => startEdit(connection)}
+                    className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
+                    aria-label={`Редактировать ${connection.name}`}
+                  >
+                    <Pencil className="size-4" />
+                  </button>
+                )}
                 <InlineConfirmButton
                   onConfirm={() => void deleteModelConnection(connection.id)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-destructive/10 hover:text-destructive"
@@ -517,7 +1025,36 @@ export function ModelConnectionsEditor() {
               <span className="text-border">·</span>
               <span className="shrink-0">{connection.models.length} моделей</span>
               <span className="text-border">·</span>
-              <span className="truncate">{connection.baseUrl}</span>
+              {(() => {
+                const defaultModel =
+                  connection.defaultModelId ?? connection.models[0] ?? "";
+                const window = modelWindow(connection, defaultModel);
+                return (
+                  <Badge
+                    variant={window.source === "default" ? "outline" : "secondary"}
+                    size="xs"
+                    className={cn(
+                      "shrink-0 font-mono",
+                      window.source === "default" && "text-muted-foreground/55",
+                    )}
+                    title={
+                      window.source === "default"
+                        ? "Окно не сообщено провайдером; 128k — только fallback pi"
+                        : window.source === "override"
+                          ? "Ручной override"
+                          : "Окно от провайдера"
+                    }
+                  >
+                    {window.source === "default"
+                      ? "128k default"
+                      : formatModelWindow(window.tokens)}
+                  </Badge>
+                );
+              })()}
+              <span className="text-border">·</span>
+              <span className="truncate">
+                {connection.baseUrl || connection.provider}
+              </span>
               {connection.apiKeySet ? (
                 <>
                   <span className="text-border">·</span>

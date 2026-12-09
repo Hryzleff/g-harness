@@ -195,7 +195,7 @@ export function SettingsPanel() {
                 active={section === "connections"}
                 onClick={() => setSection("connections")}
                 icon={<Cpu className="size-3.5" />}
-                label="Подключения LLM"
+                label="Интеграции и модели"
                 badge={String(modelConnections.length)}
               />
               <NavItem

@@ -391,6 +391,10 @@ fn binary_path() -> Option<std::path::PathBuf> {
     RESOLVED.get_or_init(resolve_binary).clone()
 }
 
+pub(crate) fn resolve_pi_binary() -> Option<std::path::PathBuf> {
+    binary_path()
+}
+
 fn resolve_binary() -> Option<std::path::PathBuf> {
     if let Some(raw) = pi_bin() {
         // `is_file`, not `exists`: a directory or a dangling symlink would only
@@ -429,9 +433,14 @@ fn spawn_overlay() -> (Vec<(String, String)>, String) {
 
 /// Applies the overlay to a tokio child. Every pi this module spawns — pooled
 /// turns, warm spares, `/btw` — must start from the same environment.
-fn apply_spawn_env(command: &mut Command) {
+pub(crate) fn apply_spawn_env(command: &mut Command) {
     let (vars, path) = spawn_overlay();
     command.envs(vars).env("PATH", path);
+}
+
+/// [`spawn_overlay`] for non-tokio children (the OAuth PTY and blocking probes).
+pub(crate) fn spawn_env_pairs() -> (Vec<(String, String)>, String) {
+    spawn_overlay()
 }
 
 /// [`apply_spawn_env`] for the blocking `--version` probe.
@@ -540,7 +549,7 @@ fn is_shim(binary: &Path) -> bool {
 }
 
 /// Windows npm shims (`pi.cmd`/`pi.bat`) cannot be spawned directly by CreateProcess.
-fn pi_command(binary: &Path) -> Command {
+pub(crate) fn pi_command(binary: &Path) -> Command {
     #[allow(unused_mut)]
     let mut command = {
         #[cfg(windows)]
@@ -628,6 +637,23 @@ fn validate_connection(connection: &ModelConnection, model_id: &str) -> Result<(
             "Model \"{model_id}\" is not part of connection \"{}\".",
             connection.name
         )));
+    }
+    let preset = crate::provider_presets::preset(&connection.provider)
+        .ok_or_else(|| AppError::Other(format!("Unknown provider: {}", connection.provider)))?;
+    if connection.protocol == crate::provider_presets::OAUTH_PROTOCOL {
+        // The managed auth.json is the credential; `check_provider_auth` reports
+        // readiness in the UI, and pi fails on spawn if the token is missing.
+        return Ok(());
+    }
+    if connection.protocol == crate::provider_presets::NATIVE_PROTOCOL {
+        if connection.api_key.trim().is_empty() {
+            return Err(AppError::Other(format!(
+                "No API key configured for connection \"{}\". Open Integrations and save the key.",
+                connection.name
+            )));
+        }
+        let _ = preset;
+        return Ok(());
     }
     if !API_PROTOCOLS.contains(&connection.protocol.as_str()) {
         return Err(AppError::Other(format!(
@@ -956,6 +982,8 @@ struct PreparedTurn {
     bootstrap: Bootstrap,
     head_lines: usize,
     tail_lines: usize,
+    /// Manual override or provider metadata; `None` means pi's 128k fallback.
+    effective_context_window: Option<u64>,
     /// Spawn flags kept next to the prepared files they belong to.
     thinking_level: String,
     execution_mode: String,
@@ -1056,10 +1084,13 @@ fn prepare_turn_for(
         &tools,
         Some(&sandbox_paths),
     );
+    let metadata = effective_metadata(&model, &plan.model_id);
+    let effective_context_window = metadata.context_window;
     let prepared = prepare_agent(
         app,
         agent_key,
         &model,
+        &metadata,
         &plan.model_id,
         plan.working_dir.as_deref(),
         db.config_dir(),
@@ -1085,7 +1116,7 @@ fn prepare_turn_for(
         estimate_prompt_components(&system_text, &context.system_prompt);
     db.update_usage_context(
         &plan.session_id,
-        model.context_window,
+        effective_context_window,
         reserve_tokens,
         system_tokens,
         skills_tokens,
@@ -1144,6 +1175,7 @@ fn prepare_turn_for(
         bootstrap,
         head_lines,
         tail_lines,
+        effective_context_window,
         thinking_level: plan.thinking_level.clone(),
         execution_mode: plan.execution_mode.clone(),
         has_mcp,
@@ -1508,6 +1540,24 @@ fn normalize_base_url(api: &str, base_url: &str) -> String {
     base.to_string()
 }
 
+/// The metadata a turn must use: a manual connection override wins, then the
+/// model's cached provider entry. Nothing here invents a window.
+pub(crate) fn effective_metadata(
+    connection: &ModelConnection,
+    model_id: &str,
+) -> crate::models::ModelMetadata {
+    let mut metadata = connection
+        .model_metadata
+        .get(model_id)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(window) = connection.context_window {
+        metadata.context_window = Some(window);
+        metadata.source = Some("manual".into());
+    }
+    metadata
+}
+
 /// Builds the pi `models.json` payload. The secret never lands on disk: for remote
 /// providers `apiKey` holds an env reference, not the key. `pi` interpolates
 /// `$NAME` / `${NAME}` from its environment (`resolve-config-value.js`) and treats
@@ -1520,7 +1570,7 @@ fn models_json(
     model_name: &str,
     pi_model_id: &str,
     api_key: &str,
-    context_window: Option<u64>,
+    metadata: &crate::models::ModelMetadata,
 ) -> Value {
     let api_key_ref = if api_key.is_empty() || api_key == "ollama" {
         "ollama"
@@ -1529,9 +1579,20 @@ fn models_json(
     };
     // pi clamps `--thinking` against the model entry: without `reasoning: true`
     // every level collapses to `off`. Context/max tokens are also model-entry
-    // fields; the defaults match pi's schema and the user override wins.
-    let context_window = context_window.unwrap_or(128_000).max(1_024);
-    let max_tokens = 16_384.min(context_window);
+    // fields; 128k is pi's last-resort default, not a provider claim.
+    let context_window = metadata.context_window.unwrap_or(128_000).max(1_024);
+    let max_tokens = metadata
+        .max_tokens
+        .unwrap_or(16_384)
+        .min(context_window)
+        .max(1);
+    let input = if metadata.vision == Some(false) {
+        json!(["text"])
+    } else {
+        // Without `image` here pi refuses the attachment before the request
+        // leaves. Unknown capability keeps the previous image-enabled behavior.
+        json!(["text", "image"])
+    };
     let mut providers = serde_json::Map::new();
     providers.insert(
         provider.to_string(),
@@ -1543,12 +1604,10 @@ fn models_json(
                 "id": pi_model_id,
                 "name": model_name,
                 "api": api,
-                "reasoning": true,
+                "reasoning": metadata.reasoning.unwrap_or(true),
                 "contextWindow": context_window,
                 "maxTokens": max_tokens,
-                // Without `image` here pi refuses the attachment before the
-                // request leaves, so the S5 image path would be inert.
-                "input": ["text", "image"]
+                "input": input
             }]
         }),
     );
@@ -1572,10 +1631,67 @@ pub(crate) fn new_spare_id() -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The API label reported to the harness permission extension for a native
+/// provider. pi itself owns the real wire protocol; this value is informational.
+fn native_api(provider: &str) -> &'static str {
+    match provider {
+        "anthropic" => "anthropic-messages",
+        "google" => "google-generative-ai",
+        "openai" | "openai-codex" => "openai-responses",
+        _ => "openai-completions",
+    }
+}
+
+/// Provider ID, api label, base URL and key env for one spawn. A native or OAuth
+/// connection keeps pi's provider ID and lets pi own the endpoint; a custom
+/// connection keeps the generated provider and its models.json.
+fn spawn_identity(model: &ModelConnection) -> (String, &'static str, String, Option<String>) {
+    let native = crate::provider_presets::is_native_protocol(&model.protocol);
+    let oauth = model.protocol == crate::provider_presets::OAUTH_PROTOCOL;
+    let preset = crate::provider_presets::preset(&model.provider);
+    let provider = if native {
+        model.provider.clone()
+    } else {
+        format!(
+            "{}_{}",
+            model.provider,
+            model
+                .id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>()
+        )
+    };
+    let api = if oauth {
+        "openai-responses"
+    } else if native {
+        native_api(&model.provider)
+    } else {
+        normalize_api_protocol(&model.protocol)
+    };
+    let base_url = if native {
+        String::new()
+    } else {
+        normalize_base_url(api, &model.base_url)
+    };
+    let api_key_env = if native {
+        if oauth {
+            None
+        } else {
+            preset.and_then(|preset| preset.env_var).map(str::to_string)
+        }
+    } else {
+        Some(security::protocol_key_env(api).to_string())
+    };
+    (provider, api, base_url, api_key_env)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_agent(
     app: &AppHandle,
     session_key: &str,
     model: &ModelConnection,
+    metadata: &crate::models::ModelMetadata,
     model_id: &str,
     working_dir: Option<&std::path::Path>,
     config_dir: &Path,
@@ -1597,21 +1713,20 @@ fn prepare_agent(
         .map(std::path::Path::to_path_buf)
         .unwrap_or(fallback_dir);
 
-    let provider = format!(
-        "{}_{}",
-        model.provider,
-        model
-            .id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect::<String>()
-    );
+    let native = crate::provider_presets::is_native_protocol(&model.protocol);
+    let agent_auth = agent_dir.join("auth.json");
+    if model.protocol == crate::provider_presets::OAUTH_PROTOCOL {
+        crate::auth_store::copy_managed_to(&agent_dir, config_dir)?;
+    } else {
+        // A previous OAuth connection on the same chat must not keep steering a
+        // native key or a custom endpoint through a stale stored credential.
+        let _ = std::fs::remove_file(&agent_auth);
+    }
+    let (provider, api, base_url, api_key_env) = spawn_identity(model);
     let pi_model_id = model_id.to_string();
-    let api = normalize_api_protocol(&model.protocol);
-    let base_url = normalize_base_url(api, &model.base_url);
 
     let raw_key = model.api_key.trim();
-    if raw_key.is_empty() && !security::is_local_url(&model.base_url) {
+    if !native && raw_key.is_empty() && !security::is_local_url(&model.base_url) {
         return Err(AppError::Other(format!(
             "No API key configured for connection \"{}\". Open Settings → Model connections and save the key.",
             model.name
@@ -1622,21 +1737,23 @@ fn prepare_agent(
     } else {
         raw_key.to_string()
     };
-    let api_key_env = Some(security::protocol_key_env(api).to_string());
 
-    let models_config = models_json(
-        &provider,
-        &base_url,
-        api,
-        &model.name,
-        &pi_model_id,
-        &api_key,
-        model.context_window,
-    );
-    std::fs::write(
-        agent_dir.join("models.json"),
-        serde_json::to_string_pretty(&models_config)?,
-    )?;
+    // A stale custom catalog must never shadow a native provider after switching
+    // the same chat to one.
+    let models_path = agent_dir.join("models.json");
+    let _ = std::fs::remove_file(&models_path);
+    if !native {
+        let models_config = models_json(
+            &provider,
+            &base_url,
+            api,
+            &model.name,
+            &pi_model_id,
+            &api_key,
+            metadata,
+        );
+        std::fs::write(&models_path, serde_json::to_string_pretty(&models_config)?)?;
+    }
 
     // Global pi prompts win over project prompts; copies never overwrite each other.
     let prompts_dir = agent_dir.join("prompts");
@@ -2328,6 +2445,19 @@ fn settle_pool(pool: &PiPool, runtime: &Arc<PiRuntime>, assistant_message_id: &s
     }
 }
 
+/// A refreshed OAuth token is written by pi into the private agent dir. Merge it
+/// back into the managed file; a custom connection has no agent auth.json, so
+/// this is a cheap no-op there.
+fn sync_agent_auth(db: &Db, runtime: &PiRuntime) {
+    let Some(agent_dir) = runtime.session_dir.parent().map(|root| root.join("agent")) else {
+        return;
+    };
+    let _guard = crate::auth_store::AUTH_LOCK.lock().unwrap();
+    if let Err(error) = crate::auth_store::merge_agent_auth_back(&agent_dir, db.config_dir()) {
+        eprintln!("[g-harness] oauth token was not synchronized: {error}");
+    }
+}
+
 fn stderr_since(tail: &Arc<Mutex<Vec<String>>>, mark: usize) -> String {
     let tail = lock(tail);
     tail.iter()
@@ -2985,6 +3115,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
     );
     context.bridge.clear_if(&session_id, &turn.cancel);
     settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
+    sync_agent_auth(&context.db, &runtime);
 
     // The turn is closed; a warm spare may now be started for the next chat.
     maybe_warm_spare(&context, &session_id).await;
@@ -3044,6 +3175,7 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
     );
     context.bridge.clear_if(&session_id, &turn.cancel);
     settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
+    sync_agent_auth(&context.db, &runtime);
 }
 
 impl PiBridge {
@@ -3080,10 +3212,16 @@ impl PiBridge {
             .filter(|attachment| image_mime(&attachment.name).is_none())
             .cloned()
             .collect();
+        if let Err(error) =
+            crate::connections::ensure_model_metadata(&db, &plan.connection_id, &plan.model_id)
+                .await
+        {
+            eprintln!("[g-harness] model metadata was not checked: {error}");
+        }
         let prepared = prepare_turn(&app, &db, &plan)?;
         let head_lines = prepared.head_lines;
         let tail_lines = prepared.tail_lines;
-        let context_window = prepared.model.context_window;
+        let context_window = prepared.effective_context_window;
         let masking = prepared.masking;
         let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
 
@@ -3141,6 +3279,11 @@ impl PiBridge {
         let _setup = setup.lock().await;
         let pool = app.state::<AppState>().pool.clone();
         let plan = session_turn_plan(db, session_id)?;
+        if let Err(error) =
+            crate::connections::ensure_model_metadata(db, &plan.connection_id, &plan.model_id).await
+        {
+            eprintln!("[g-harness] model metadata was not checked: {error}");
+        }
         let prepared = prepare_turn(app, db, &plan)?;
         let runtime = ensure_runtime(app, db, session_id, prepared).await?;
         // The process belongs to the compaction from here on: the request may
@@ -3254,10 +3397,12 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
+    let metadata = effective_metadata(&model, &ctx.model_id);
     let prepared = prepare_agent(
         &ctx.app,
         &format!("{}-btw", ctx.session_id),
         &model,
+        &metadata,
         &ctx.model_id,
         working_dir.as_deref(),
         db.config_dir(),
@@ -4984,6 +5129,7 @@ mod tests {
             models: vec!["test-model".into()],
             default_model_id: Some("test-model".into()),
             context_window: None,
+            model_metadata: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -5003,6 +5149,7 @@ mod tests {
             models: vec!["local-model".into()],
             default_model_id: Some("local-model".into()),
             context_window: None,
+            model_metadata: Default::default(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -5020,7 +5167,7 @@ mod tests {
             "OpenAI",
             "gpt-4.1-mini",
             "sk-live-secret",
-            None,
+            &crate::models::ModelMetadata::default(),
         );
         let provider = &value["providers"]["openai_m"];
         // pi interpolates `$NAME` from its environment; a bare name would be
@@ -5061,7 +5208,10 @@ mod tests {
             "Local",
             "qwen",
             "ollama",
-            Some(64_000),
+            &crate::models::ModelMetadata {
+                context_window: Some(64_000),
+                ..crate::models::ModelMetadata::default()
+            },
         );
         let model = &value["providers"]["local_m"]["models"][0];
         assert_eq!(model["reasoning"], true);
@@ -5075,11 +5225,133 @@ mod tests {
             "Local",
             "qwen",
             "ollama",
-            None,
+            &crate::models::ModelMetadata::default(),
         );
         let model = &value["providers"]["local_m"]["models"][0];
         assert_eq!(model["contextWindow"], 128_000);
         assert_eq!(model["maxTokens"], 16_384);
+    }
+
+    #[test]
+    fn models_json_respects_explicit_capabilities() {
+        let value = models_json(
+            "local_m",
+            "http://127.0.0.1:11434/v1",
+            "openai-completions",
+            "Local",
+            "qwen",
+            "ollama",
+            &crate::models::ModelMetadata {
+                context_window: Some(1_048_576),
+                max_tokens: Some(65_536),
+                reasoning: Some(false),
+                vision: Some(false),
+                ..crate::models::ModelMetadata::default()
+            },
+        );
+        let model = &value["providers"]["local_m"]["models"][0];
+        assert_eq!(model["reasoning"], false);
+        assert_eq!(model["contextWindow"], 1_048_576);
+        assert_eq!(model["maxTokens"], 65_536);
+        assert_eq!(model["input"], json!(["text"]));
+    }
+
+    #[test]
+    fn oauth_spawn_copies_only_the_managed_auth_file() {
+        let source = include_str!("pi_bridge.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        assert_eq!(
+            production.matches("auth_store::copy_managed_to").count(),
+            1,
+            "the OAuth spawn must copy the managed file exactly once"
+        );
+        assert!(!production.contains(".pi/agent/auth.json"));
+        assert!(!production.contains("UserProfile"));
+    }
+
+    #[test]
+    fn native_spawn_uses_pi_provider_and_env_instead_of_a_shadow_model() {
+        let native = ModelConnection {
+            id: "conn-native".into(),
+            name: "DeepSeek".into(),
+            provider: "deepseek".into(),
+            protocol: crate::provider_presets::NATIVE_PROTOCOL.into(),
+            base_url: String::new(),
+            api_key: "sk-test".into(),
+            api_key_set: true,
+            models: vec!["deepseek-chat".into()],
+            default_model_id: Some("deepseek-chat".into()),
+            context_window: None,
+            model_metadata: Default::default(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let (provider, api, base_url, env) = spawn_identity(&native);
+        assert_eq!(provider, "deepseek");
+        assert_eq!(api, "openai-completions");
+        assert!(base_url.is_empty());
+        assert_eq!(env.as_deref(), Some("DEEPSEEK_API_KEY"));
+
+        let oauth = ModelConnection {
+            protocol: crate::provider_presets::OAUTH_PROTOCOL.into(),
+            provider: "openai-codex".into(),
+            api_key: String::new(),
+            api_key_set: false,
+            ..native.clone()
+        };
+        let (provider, _, base_url, env) = spawn_identity(&oauth);
+        assert_eq!(provider, "openai-codex");
+        assert!(base_url.is_empty());
+        assert!(env.is_none());
+
+        let custom = ModelConnection {
+            protocol: "openai-completions".into(),
+            provider: "custom".into(),
+            base_url: "https://example.test/v1".into(),
+            ..native
+        };
+        let (provider, _, base_url, env) = spawn_identity(&custom);
+        assert!(provider.starts_with("custom_"));
+        assert_eq!(base_url, "https://example.test/v1");
+        assert_eq!(env.as_deref(), Some("OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn effective_metadata_prefers_manual_override_then_provider() {
+        let mut connection = ModelConnection {
+            id: "conn".into(),
+            name: "Local".into(),
+            provider: "ollama".into(),
+            protocol: "openai-completions".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            api_key: String::new(),
+            api_key_set: false,
+            models: vec!["m".into()],
+            default_model_id: Some("m".into()),
+            context_window: None,
+            model_metadata: Default::default(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        assert_eq!(effective_metadata(&connection, "m").context_window, None);
+        connection.model_metadata.insert(
+            "m".into(),
+            crate::models::ModelMetadata {
+                context_window: Some(200_000),
+                ..crate::models::ModelMetadata::default()
+            },
+        );
+        assert_eq!(
+            effective_metadata(&connection, "m").context_window,
+            Some(200_000)
+        );
+        connection.context_window = Some(1_048_576);
+        let effective = effective_metadata(&connection, "m");
+        assert_eq!(effective.context_window, Some(1_048_576));
+        assert_eq!(effective.source.as_deref(), Some("manual"));
     }
 
     #[test]
@@ -5091,7 +5363,7 @@ mod tests {
             "Local",
             "qwen",
             "ollama",
-            None,
+            &crate::models::ModelMetadata::default(),
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
@@ -5243,7 +5515,7 @@ mod tests {
             "Local",
             "qwen",
             "",
-            None,
+            &crate::models::ModelMetadata::default(),
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");

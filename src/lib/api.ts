@@ -16,6 +16,10 @@ import type {
   McpServerInput,
   ModelConnection,
   ModelConnectionInput,
+  OAuthEvent,
+  OAuthStatus,
+  PiCatalogModel,
+  RemoteModel,
   MaskingPolicy,
   PiEventsEnvelope,
   PiStatus,
@@ -381,6 +385,58 @@ export async function fetchRemoteModels(
   connectionId?: string | null,
 ): Promise<string[]> {
   return call<string[]>("fetch_remote_models", { baseUrl, apiKey, protocol, connectionId });
+}
+
+export async function fetchRemoteModelCatalog(
+  baseUrl: string,
+  apiKey: string,
+  protocol: string,
+  provider: string,
+  connectionId?: string | null,
+): Promise<RemoteModel[]> {
+  return call<RemoteModel[]>("fetch_remote_model_catalog", {
+    baseUrl,
+    apiKey,
+    protocol,
+    provider,
+    connectionId,
+  });
+}
+
+export async function discoverProviderModels(
+  connectionId: string,
+): Promise<PiCatalogModel[]> {
+  return call<PiCatalogModel[]>("discover_provider_models", { connectionId });
+}
+
+export async function startProviderOAuth(provider: string): Promise<OAuthEvent> {
+  return call<OAuthEvent>("start_provider_oauth", { provider });
+}
+
+export async function submitProviderOAuth(
+  provider: string,
+  value: string,
+): Promise<void> {
+  await call<void>("submit_provider_oauth", { provider, value });
+}
+
+export async function cancelProviderOAuth(provider: string): Promise<void> {
+  await call<void>("cancel_provider_oauth", { provider });
+}
+
+export async function checkProviderAuth(provider: string): Promise<OAuthStatus> {
+  return call<OAuthStatus>("check_provider_auth", { provider });
+}
+
+export async function logoutProvider(provider: string): Promise<void> {
+  await call<void>("logout_provider", { provider });
+}
+
+export async function onProviderOAuth(
+  handler: (event: OAuthEvent) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<OAuthEvent>("provider://oauth", (event) => handler(event.payload));
 }
 
 export async function listSlashCommands(projectId: string | null): Promise<SlashCommand[]> {

@@ -54,6 +54,27 @@ pub fn default_execution_mode() -> String {
     "smart".to_string()
 }
 
+/// What a provider or `pi` says about one model. Every field is optional:
+/// `None` means "not reported", never a guessed value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    /// Which endpoint shape produced this entry (`openrouter`, `ollama-api-show`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Presence means the discovery was attempted, even when every field is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConnection {
@@ -71,6 +92,9 @@ pub struct ModelConnection {
     /// Optional override when the provider does not report a context window.
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// Provider-reported metadata keyed by model ID.
+    #[serde(default)]
+    pub model_metadata: BTreeMap<String, ModelMetadata>,
     pub created_at: String,
     pub updated_at: String,
 }

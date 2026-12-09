@@ -91,7 +91,14 @@ struct MockServer {
 
 impl MockServer {
     fn start(handler: impl Fn(usize, &Value) -> MockReply + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock model");
+        Self::start_on(0, handler)
+    }
+
+    fn start_on(
+        port: u16,
+        handler: impl Fn(usize, &Value) -> MockReply + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind mock model");
         listener
             .set_nonblocking(true)
             .expect("nonblocking mock model");
@@ -112,6 +119,31 @@ impl MockServer {
                         std::thread::spawn(move || {
                             let mut connection = HttpConnection::new(stream);
                             while let Some(body) = connection.read_request() {
+                                if connection.path == "/api/show" && connection.method == "POST" {
+                                    write_json(
+                                        &mut connection.stream,
+                                        &json!({
+                                            "model_info": {
+                                                "general.architecture": "deepseek_v41",
+                                                "deepseek_v41.context_length": 1_048_576
+                                            },
+                                            "capabilities": ["completion", "thinking", "vision"]
+                                        }),
+                                    );
+                                    continue;
+                                }
+                                if connection.path.ends_with("/models") {
+                                    write_json(
+                                        &mut connection.stream,
+                                        &json!({
+                                            "data": [{
+                                                "id": "deepseek-v41",
+                                                "context_length": 1_048_576
+                                            }]
+                                        }),
+                                    );
+                                    continue;
+                                }
                                 let index = counter.fetch_add(1, Ordering::SeqCst);
                                 requests.lock().unwrap().push(body.clone());
                                 let reply = handler(index, &body);
@@ -162,6 +194,8 @@ fn header_end(bytes: &[u8]) -> Option<usize> {
 struct HttpConnection {
     stream: TcpStream,
     buffer: Vec<u8>,
+    method: String,
+    path: String,
 }
 
 impl HttpConnection {
@@ -173,6 +207,8 @@ impl HttpConnection {
         Self {
             stream,
             buffer: Vec::new(),
+            method: String::new(),
+            path: String::new(),
         }
     }
 
@@ -199,7 +235,13 @@ impl HttpConnection {
             }
             self.buffer.extend_from_slice(&chunk[..read]);
         };
-        let headers = String::from_utf8_lossy(&self.buffer[..end]).to_lowercase();
+        let request_head = String::from_utf8_lossy(&self.buffer[..end]).to_string();
+        if let Some(first) = request_head.lines().next() {
+            let mut parts = first.split_whitespace();
+            self.method = parts.next().unwrap_or_default().to_string();
+            self.path = parts.next().unwrap_or_default().to_string();
+        }
+        let headers = request_head.to_lowercase();
         let length = headers
             .lines()
             .find_map(|line| line.strip_prefix("content-length:"))
@@ -266,6 +308,16 @@ fn sse_chunk(stream: &mut TcpStream, model: &str, delta: Value, finish: Option<&
         "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }]
     });
     write_chunk(stream, format!("data: {chunk}\n\n").as_bytes());
+}
+
+fn write_json(stream: &mut TcpStream, body: &Value) {
+    let encoded = body.to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+        encoded.len(),
+        encoded
+    );
+    let _ = stream.write_all(response.as_bytes());
 }
 
 fn write_sse(stream: &mut TcpStream, request: &Value, reply: MockReply, request_index: usize) {
@@ -362,6 +414,7 @@ impl TestEnv {
             db: db.clone(),
             bridge: Arc::new(PiBridge::default()),
             pool,
+            oauth: Arc::new(g_harness_lib::test_support::OAuthManager::default()),
             config_dir: config_dir.clone(),
             runtime_dir: runtime_dir.clone(),
         });
@@ -659,6 +712,78 @@ fn full_system_prompt_on_windows() {
         );
     }
     assert!(!system.trim().eq("# G Harness system contract"));
+}
+
+#[test]
+fn loopback_metadata_fills_the_context_window() {
+    let _guard = e2e_lock();
+    // The local Ollama endpoint is fixed at 11434; this test owns that port so
+    // the real `/api/show` branch is exercised instead of a custom URL.
+    let server = MockServer::start_on(11_434, |_, _| MockReply::text("metadata-ok"));
+    let env = TestEnv::new("metadata", &server);
+    env.db
+        .upsert_model_connection(&ModelConnectionInput {
+            id: Some(env.connection_id.clone()),
+            name: "Loopback Ollama".into(),
+            provider: "ollama".into(),
+            protocol: "openai-completions".into(),
+            base_url: server.base_url(),
+            api_key: None,
+            models: vec!["deepseek-v41".into()],
+            default_model_id: Some("deepseek-v41".into()),
+            context_window: None,
+        })
+        .expect("ollama connection");
+    let session = env
+        .db
+        .insert_session(&NewSession {
+            title: "Metadata",
+            connection_id: &env.connection_id,
+            model_id: "deepseek-v41",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id: None,
+        })
+        .expect("session");
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "hello", Vec::new()))
+    };
+    assert_eq!(content.trim(), "metadata-ok");
+
+    let connection = env
+        .db
+        .model_connection(&env.connection_id)
+        .expect("connection");
+    let metadata = connection
+        .model_metadata
+        .get("deepseek-v41")
+        .expect("cached metadata");
+    assert_eq!(metadata.context_window, Some(1_048_576));
+    assert_eq!(metadata.reasoning, Some(true));
+    assert_eq!(metadata.vision, Some(true));
+
+    let models_path = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("agent")
+        .join("models.json");
+    let models: Value =
+        serde_json::from_str(&std::fs::read_to_string(&models_path).expect("models.json"))
+            .expect("models json");
+    let provider = models["providers"]
+        .as_object()
+        .and_then(|providers| providers.values().next())
+        .expect("provider entry");
+    assert_eq!(provider["models"][0]["contextWindow"], 1_048_576);
+    assert_eq!(provider["models"][0]["reasoning"], true);
+    assert_eq!(provider["models"][0]["input"], json!(["text", "image"]));
+
+    let usage = env.db.session_usage(&session.id).expect("usage");
+    assert_eq!(usage.context_window, Some(1_048_576));
 }
 
 #[test]

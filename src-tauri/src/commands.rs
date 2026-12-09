@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::builtin;
 use crate::customizations;
@@ -1602,6 +1602,70 @@ pub async fn fetch_remote_models(
     crate::connections::fetch_remote_models(&base_url, &key, &protocol).await
 }
 
+#[tauri::command]
+pub fn start_provider_oauth(
+    app: AppHandle,
+    provider: String,
+) -> Result<crate::oauth::OAuthEvent, AppError> {
+    let config_dir = app.state::<AppState>().db.config_dir().to_path_buf();
+    crate::oauth::start(&app, &config_dir, &provider)
+}
+
+#[tauri::command]
+pub fn submit_provider_oauth(
+    app: AppHandle,
+    provider: String,
+    value: String,
+) -> Result<(), AppError> {
+    crate::oauth::submit_value(&app, &provider, &value)
+}
+
+#[tauri::command]
+pub fn cancel_provider_oauth(app: AppHandle, provider: String) -> Result<(), AppError> {
+    crate::oauth::cancel(&app, &provider)
+}
+
+#[tauri::command]
+pub async fn check_provider_auth(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<crate::oauth::OAuthStatus, AppError> {
+    crate::oauth::check_provider_auth(state.db.config_dir(), &provider).await
+}
+
+#[tauri::command]
+pub fn logout_provider(state: State<'_, AppState>, provider: String) -> Result<(), AppError> {
+    crate::oauth::logout(state.db.config_dir(), &provider)
+}
+
+#[tauri::command]
+pub async fn discover_provider_models(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<crate::model_catalog::PiCatalogModel>, AppError> {
+    crate::model_catalog::discover_and_save(&state.db, state.db.config_dir(), &connection_id).await
+}
+
+#[tauri::command]
+pub async fn fetch_remote_model_catalog(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: String,
+    protocol: String,
+    provider: String,
+    connection_id: Option<String>,
+) -> Result<Vec<crate::connections::RemoteModel>, AppError> {
+    let key = if api_key.trim().is_empty() {
+        connection_id
+            .and_then(|id| state.db.model_connection_with_key(&id).ok())
+            .map(|connection| connection.api_key)
+            .unwrap_or_default()
+    } else {
+        api_key
+    };
+    crate::connections::fetch_model_catalog(&base_url, &key, &protocol, &provider).await
+}
+
 /// `/learn [focus]` is a builtin prompt, not a user prompt template.
 fn learn_focus(text: &str) -> Option<String> {
     let rest = text.trim().strip_prefix("/learn")?;
@@ -2711,6 +2775,7 @@ mod tests {
             db: Arc::new(db),
             bridge: Arc::new(PiBridge::default()),
             pool: Arc::new(pi_pool::PiPool::new()),
+            oauth: Arc::new(crate::oauth::OAuthManager::default()),
             config_dir: config_dir.clone(),
             runtime_dir: config_dir,
         }

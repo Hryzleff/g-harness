@@ -2,9 +2,27 @@ export type ApiProtocol =
   | "openai-completions"
   | "openai-responses"
   | "anthropic-messages"
-  | "google-generative-ai";
+  | "google-generative-ai"
+  | "pi-native"
+  | "pi-oauth";
 
-export type ModelProvider = "custom" | "openai" | "anthropic" | "google" | "ollama";
+export type ModelProvider =
+  | "custom"
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "ollama"
+  | "ollama-cloud"
+  | "openrouter"
+  | "deepseek"
+  | "mistral"
+  | "groq"
+  | "xai"
+  | "zai"
+  | "kimi-coding"
+  | "openai-codex"
+  | "github-copilot"
+  | "qwen-token-plan-individual";
 
 /** Native levels accepted by `pi --thinking`. */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -38,6 +56,47 @@ export function stepUiScale(scale: number, delta: number): number {
   return Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, next));
 }
 
+export type ModelMetadata = {
+  contextWindow?: number | null;
+  maxTokens?: number | null;
+  reasoning?: boolean | null;
+  vision?: boolean | null;
+  source?: string | null;
+  fetchedAt?: string | null;
+};
+
+export type RemoteModel = {
+  id: string;
+  metadata: ModelMetadata;
+};
+
+export type OAuthEvent = {
+  provider: string;
+  kind: "status" | "output" | "url" | "device_code" | "done";
+  text?: string | null;
+  url?: string | null;
+  userCode?: string | null;
+  done: boolean;
+  success: boolean;
+  message?: string | null;
+};
+
+export type OAuthStatus = {
+  status: "ready" | "not_ready" | "invalid" | string;
+  provider: string;
+  authType?: string | null;
+  reason?: string | null;
+};
+
+export type PiCatalogModel = {
+  provider: string;
+  id: string;
+  contextWindow?: number | null;
+  maxTokens?: number | null;
+  reasoning: boolean;
+  vision: boolean;
+};
+
 export type ModelConnection = {
   id: string;
   name: string;
@@ -49,6 +108,7 @@ export type ModelConnection = {
   models: string[];
   defaultModelId?: string | null;
   contextWindow?: number | null;
+  modelMetadata: Record<string, ModelMetadata>;
   createdAt: string;
   updatedAt: string;
 };
@@ -56,7 +116,7 @@ export type ModelConnection = {
 export type ModelConnectionInput = {
   id?: string | null;
   name: string;
-  provider: ModelProvider;
+  provider: ModelProvider | string;
   protocol: ApiProtocol;
   baseUrl: string;
   apiKey?: string | null;

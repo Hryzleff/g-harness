@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -251,6 +251,7 @@ impl Db {
                 models_json TEXT NOT NULL DEFAULT '[]',
                 default_model_id TEXT,
                 context_window INTEGER,
+                model_metadata_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -424,6 +425,12 @@ impl Db {
                 [],
             )?;
         }
+        if !column_exists(&conn, "model_connections", "model_metadata_json") {
+            conn.execute(
+                "ALTER TABLE model_connections ADD COLUMN model_metadata_json TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
         // Legacy rows stored the connection id in sessions.model_id and one model in model_connections.model_id.
         conn.execute(
             "UPDATE sessions SET connection_id = model_id WHERE connection_id = ''",
@@ -441,6 +448,7 @@ impl Db {
                      models_json      TEXT NOT NULL DEFAULT '[]',
                      default_model_id TEXT,
                      context_window   INTEGER,
+                     model_metadata_json TEXT NOT NULL DEFAULT '{}',
                      created_at       TEXT NOT NULL,
                      updated_at       TEXT NOT NULL
                  );
@@ -1941,7 +1949,7 @@ impl Db {
     pub fn model_connections(&self) -> Result<Vec<ModelConnection>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, created_at, updated_at
+            "SELECT id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, model_metadata_json, created_at, updated_at
              FROM model_connections ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_model_connection)?;
@@ -1976,32 +1984,63 @@ impl Db {
         &self,
         input: &ModelConnectionInput,
     ) -> Result<ModelConnection, AppError> {
-        const PROVIDERS: [&str; 5] = ["custom", "openai", "anthropic", "google", "ollama"];
         let name = input.name.trim();
         if name.is_empty() {
             return Err(AppError::Other("Connection name cannot be empty".into()));
         }
-        if !PROVIDERS.contains(&input.provider.as_str()) {
-            return Err(AppError::Other(format!(
-                "Unknown provider: {}",
-                input.provider
-            )));
-        }
-        if !API_PROTOCOLS.contains(&input.protocol.as_str()) {
+        let preset = crate::provider_presets::preset_for(&input.provider, &input.protocol)
+            .ok_or_else(|| AppError::Other(format!("Unknown provider: {}", input.provider)))?;
+        let native = crate::provider_presets::is_native_protocol(&input.protocol);
+        if native {
+            let expected = if input.protocol == crate::provider_presets::NATIVE_PROTOCOL {
+                crate::provider_presets::ProviderKind::Native
+            } else {
+                crate::provider_presets::ProviderKind::OAuth
+            };
+            if input.provider == "custom" || preset.kind != expected {
+                return Err(AppError::Other(
+                    "This provider does not match the selected auth mode".into(),
+                ));
+            }
+        } else if !API_PROTOCOLS.contains(&input.protocol.as_str()) {
             return Err(AppError::Other(format!(
                 "Unknown protocol: {}",
                 input.protocol
             )));
         }
-        let base_url = input.base_url.trim().trim_end_matches('/');
-        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
-            return Err(AppError::Other(
-                "Base URL must start with http:// or https://".into(),
-            ));
+        // Fixed endpoints cannot be changed by a client, and native providers
+        // own their URL inside pi.
+        let fixed_base = match preset.kind {
+            crate::provider_presets::ProviderKind::Native
+            | crate::provider_presets::ProviderKind::OAuth => "",
+            crate::provider_presets::ProviderKind::Ollama
+            | crate::provider_presets::ProviderKind::OllamaCloud => preset.base_url,
+            crate::provider_presets::ProviderKind::Custom => "",
+        };
+        let base_url = if native || !fixed_base.is_empty() {
+            fixed_base
+        } else {
+            input.base_url.trim().trim_end_matches('/')
+        };
+        if !native && !fixed_base.is_empty() {
+            // Ollama endpoints are fixed; the protocol is fixed too.
+        } else if !native {
+            if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+                return Err(AppError::Other(
+                    "Base URL must start with http:// or https://".into(),
+                ));
+            }
+            if url::Url::parse(base_url).is_err() {
+                return Err(AppError::Other("Base URL is invalid".into()));
+            }
         }
-        if url::Url::parse(base_url).is_err() {
-            return Err(AppError::Other("Base URL is invalid".into()));
-        }
+        let protocol = if native {
+            input.protocol.as_str()
+        } else if !fixed_base.is_empty() {
+            preset.protocol
+        } else {
+            input.protocol.as_str()
+        };
         let mut models: Vec<String> = Vec::new();
         for model in &input.models {
             let model = model.trim();
@@ -2009,7 +2048,13 @@ impl Db {
                 models.push(model.to_string());
             }
         }
-        if models.is_empty() {
+        let discover_first = native
+            || matches!(
+                preset.kind,
+                crate::provider_presets::ProviderKind::Ollama
+                    | crate::provider_presets::ProviderKind::OllamaCloud
+            );
+        if models.is_empty() && !discover_first {
             return Err(AppError::Other(
                 "A connection must contain at least one model".into(),
             ));
@@ -2020,7 +2065,7 @@ impl Db {
             .map(str::trim)
             .filter(|value| models.iter().any(|model| model == value))
             .map(str::to_string)
-            .unwrap_or_else(|| models[0].clone());
+            .or_else(|| models.first().cloned());
         let id = input
             .id
             .as_deref()
@@ -2029,15 +2074,15 @@ impl Db {
             .map(str::to_string)
             .unwrap_or_else(|| format!("model-{}", uuid::Uuid::new_v4()));
 
-        let (created_at, existing_key): (String, String) = {
+        let (created_at, existing_key, existing_metadata): (String, String, String) = {
             let conn = self.conn.lock().unwrap();
             conn.query_row(
-                "SELECT created_at, api_key FROM model_connections WHERE id = ?1",
+                "SELECT created_at, api_key, model_metadata_json FROM model_connections WHERE id = ?1",
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
-            .unwrap_or_else(|| (now_iso(), String::new()))
+            .unwrap_or_else(|| (now_iso(), String::new(), "{}".to_string()))
         };
         let supplied_key = input
             .api_key
@@ -2046,13 +2091,17 @@ impl Db {
             .filter(|value| !value.is_empty());
         let api_key = supplied_key.map(str::to_string).unwrap_or(existing_key);
         let models_json = serde_json::to_string(&models)?;
+        let mut metadata: BTreeMap<String, ModelMetadata> =
+            serde_json::from_str(&existing_metadata).unwrap_or_default();
+        metadata.retain(|id, _| models.iter().any(|model| model == id));
+        let metadata_json = serde_json::to_string(&metadata)?;
 
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
                 "INSERT INTO model_connections
-                 (id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 (id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, model_metadata_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    provider = excluded.provider,
@@ -2062,17 +2111,19 @@ impl Db {
                    models_json = excluded.models_json,
                    default_model_id = excluded.default_model_id,
                    context_window = excluded.context_window,
+                   model_metadata_json = excluded.model_metadata_json,
                    updated_at = excluded.updated_at",
                 params![
                     id,
                     name,
                     input.provider,
-                    input.protocol,
+                    protocol,
                     base_url,
                     api_key,
                     models_json,
                     default_model_id,
                     input.context_window.map(|value| value as i64),
+                    metadata_json,
                     created_at,
                     now_iso()
                 ],
@@ -2104,6 +2155,37 @@ impl Db {
                 params![next.unwrap_or_default()],
             )?;
         }
+        Ok(())
+    }
+
+    /// Stores one model's discovered metadata. Entries for models no longer in
+    /// the connection are pruned so a removed ID cannot inherit stale limits.
+    pub fn save_model_metadata(
+        &self,
+        connection_id: &str,
+        model_id: &str,
+        metadata: &ModelMetadata,
+    ) -> Result<(), AppError> {
+        let mut connection = self.model_connection(connection_id)?;
+        if !connection.models.iter().any(|model| model == model_id) {
+            return Err(AppError::Other(format!(
+                "Model \"{model_id}\" is not part of connection \"{connection_id}\"."
+            )));
+        }
+        connection
+            .model_metadata
+            .insert(model_id.to_string(), metadata.clone());
+        connection
+            .model_metadata
+            .retain(|id, _| connection.models.iter().any(|model| model == id));
+        let encoded = serde_json::to_string(&connection.model_metadata)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE model_connections
+             SET model_metadata_json = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![encoded, now_iso(), connection_id],
+        )?;
         Ok(())
     }
 
@@ -2345,6 +2427,11 @@ fn row_to_model_connection(row: &Row<'_>) -> rusqlite::Result<ModelConnection> {
             .flatten()
             .filter(|value| *value > 0)
             .map(|value| value as u64),
+        model_metadata: row
+            .get::<_, String>("model_metadata_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -2892,6 +2979,138 @@ mod tests {
 
         db.delete_model_connection(&saved.id).expect("delete");
         assert!(db.model_connection(&saved.id).is_err());
+    }
+
+    #[test]
+    fn native_connections_save_without_a_url_or_models_yet() {
+        let db = Db::open_in_memory().expect("db");
+        let saved = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "DeepSeek".into(),
+                provider: "deepseek".into(),
+                protocol: "pi-native".into(),
+                base_url: String::new(),
+                api_key: Some("sk-test".into()),
+                models: Vec::new(),
+                default_model_id: None,
+                context_window: None,
+            })
+            .expect("native connection");
+        assert_eq!(saved.protocol, "pi-native");
+        assert!(saved.base_url.is_empty());
+        assert!(saved.models.is_empty());
+        assert_eq!(saved.default_model_id, None);
+
+        let cloud = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Ollama Cloud".into(),
+                provider: "ollama-cloud".into(),
+                protocol: "openai-completions".into(),
+                base_url: "https://ignored.example".into(),
+                api_key: Some("key".into()),
+                models: vec!["deepseek-v41".into()],
+                default_model_id: None,
+                context_window: None,
+            })
+            .expect("cloud connection");
+        assert_eq!(cloud.base_url, "https://ollama.com/v1");
+
+        let error = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Bad".into(),
+                provider: "custom".into(),
+                protocol: "openai-completions".into(),
+                base_url: "not-a-url".into(),
+                api_key: None,
+                models: vec!["m".into()],
+                default_model_id: None,
+                context_window: None,
+            })
+            .expect_err("custom URL is required");
+        assert!(error.to_string().contains("Base URL"));
+
+        let error = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Bad mode".into(),
+                provider: "openai-codex".into(),
+                protocol: "pi-native".into(),
+                base_url: String::new(),
+                api_key: Some("key".into()),
+                models: Vec::new(),
+                default_model_id: None,
+                context_window: None,
+            })
+            .expect_err("protocol must match the provider");
+        assert!(error.to_string().contains("Unknown provider"));
+    }
+
+    #[test]
+    fn model_metadata_round_trips_and_prunes_removed_models() {
+        let db = Db::open_in_memory().expect("db");
+        let saved = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Local".into(),
+                provider: "ollama".into(),
+                protocol: "openai-completions".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_key: None,
+                models: vec!["model-a".into(), "model-b".into()],
+                default_model_id: Some("model-a".into()),
+                context_window: None,
+            })
+            .expect("connection");
+        db.save_model_metadata(
+            &saved.id,
+            "model-a",
+            &ModelMetadata {
+                context_window: Some(1_048_576),
+                max_tokens: Some(65_536),
+                reasoning: Some(true),
+                vision: Some(true),
+                source: Some("ollama-api-show".into()),
+                fetched_at: Some("2026-12-10T00:00:00Z".into()),
+            },
+        )
+        .expect("metadata a");
+        db.save_model_metadata(
+            &saved.id,
+            "model-b",
+            &ModelMetadata {
+                context_window: None,
+                ..ModelMetadata::default()
+            },
+        )
+        .expect("metadata b");
+
+        let reloaded = db.model_connection(&saved.id).expect("reloaded");
+        let metadata = reloaded.model_metadata.get("model-a").expect("model-a");
+        assert_eq!(metadata.context_window, Some(1_048_576));
+        assert_eq!(metadata.max_tokens, Some(65_536));
+        assert_eq!(metadata.reasoning, Some(true));
+        assert_eq!(metadata.vision, Some(true));
+        assert_eq!(metadata.source.as_deref(), Some("ollama-api-show"));
+        assert!(reloaded.model_metadata.contains_key("model-b"));
+
+        db.upsert_model_connection(&ModelConnectionInput {
+            id: Some(saved.id.clone()),
+            name: "Local".into(),
+            provider: "ollama".into(),
+            protocol: "openai-completions".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            api_key: None,
+            models: vec!["model-a".into()],
+            default_model_id: Some("model-a".into()),
+            context_window: None,
+        })
+        .expect("prune");
+        let pruned = db.model_connection(&saved.id).expect("pruned");
+        assert!(pruned.model_metadata.contains_key("model-a"));
+        assert!(!pruned.model_metadata.contains_key("model-b"));
     }
 
     #[test]

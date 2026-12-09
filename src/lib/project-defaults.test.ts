@@ -39,6 +39,7 @@ function connectionRow(overrides: Partial<ModelConnection> = {}): ModelConnectio
     apiKeySet: false,
     models: ["global-model"],
     defaultModelId: "global-model",
+    modelMetadata: {},
     createdAt: "2026-12-09T00:00:00.000Z",
     updatedAt: "2026-12-09T00:00:00.000Z",
     ...overrides,
