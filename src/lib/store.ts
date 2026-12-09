@@ -638,6 +638,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   deleteProject: async (id) => {
     try {
+      const wasActive = get().activeProjectId === id;
       await api.deleteProject(id);
       set({
         projects: get().projects.filter((project) => project.id !== id),
@@ -655,6 +656,23 @@ export const useApp = create<AppStore>()((set, get) => ({
           Object.entries(get().maskingPolicies).filter(([projectId]) => projectId !== id),
         ),
       });
+      if (wasActive) {
+        const enabled = new Set(
+          get().servers.filter((server) => server.enabled).map((server) => server.id),
+        );
+        set({
+          ...composerStateForProject(get(), null),
+          projectSettingsId: null,
+          activeSessionId: null,
+          messages: [],
+          draft: "",
+          attachments: [],
+          loadingMessages: false,
+          pendingSideQuestion: null,
+          sessionMcp: Array.from(enabled),
+        });
+        await get().refreshSlashCommands();
+      }
     } catch (error) {
       toast.error("Не удалось удалить проект", {
         description: error instanceof Error ? error.message : String(error),

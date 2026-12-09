@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   updatePrompt: vi.fn(),
   deletePrompt: vi.fn(),
   importMcpJson: vi.fn(),
+  deleteProject: vi.fn(),
   getProjectCustomizations: vi.fn(),
   toggleGlobalSkill: vi.fn(),
   toggleProjectSkill: vi.fn(),
@@ -1668,6 +1669,89 @@ describe("project profile composer defaults", () => {
       thinkingLevel: "low",
       executionMode: "manual",
     });
+  });
+});
+
+describe("deleting a project resets the empty composer", () => {
+  it("resets the composer to global no-project state when the active project is deleted", async () => {
+    const project = projectRow({
+      defaultConnectionId: "c2",
+      defaultModelId: "m2",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+      mcpIds: ["mcp-project"],
+    });
+    useApp.setState({
+      projects: [project],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({ id: "c2", name: "Project", models: ["m2"], defaultModelId: "m2" }),
+      ],
+      servers: [mcpRow({ id: "mcp-global", enabled: true })],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+      activeProjectId: "p1",
+      activeSessionId: null,
+      sessionMcp: ["mcp-project"],
+      draft: "half-written",
+      attachments: [{ name: "notes.md", path: "C:/notes.md", size: 10, kind: "file" }],
+      messages: [message("m1", "a")],
+    });
+    mocks.deleteProject.mockResolvedValue(undefined);
+
+    await useApp.getState().deleteProject("p1");
+
+    expect(mocks.deleteProject).toHaveBeenCalledWith("p1");
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: null,
+      activeSessionId: null,
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "medium",
+      executionMode: "smart",
+      sessionMcp: ["mcp-global"],
+      draft: "",
+      attachments: [],
+      messages: [],
+    });
+    expect(mocks.listSlashCommands).toHaveBeenCalledWith(null);
+  });
+
+  it("leaves the composer untouched when a non-active project is deleted", async () => {
+    useApp.setState({
+      projects: [projectRow({ id: "p1" }), projectRow({ id: "p2" })],
+      activeProjectId: "p2",
+      activeSessionId: null,
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      sessionMcp: ["mcp-keep"],
+      draft: "keep me",
+      attachments: [{ name: "notes.md", path: "C:/notes.md", size: 10, kind: "file" }],
+      messages: [message("m1", "a")],
+    });
+    mocks.deleteProject.mockResolvedValue(undefined);
+
+    await useApp.getState().deleteProject("p1");
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p2",
+      activeSessionId: null,
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      sessionMcp: ["mcp-keep"],
+      draft: "keep me",
+    });
+    expect(useApp.getState().attachments).toHaveLength(1);
+    expect(useApp.getState().messages).toHaveLength(1);
+    expect(mocks.listSlashCommands).not.toHaveBeenCalled();
   });
 });
 
