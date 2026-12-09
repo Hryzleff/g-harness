@@ -453,6 +453,48 @@ fn pi_failure(binary: &Path, agent_dir: &Path) -> String {
     }
 }
 
+/// The on-disk system prompt of one spawned process. pi 1.8.0 resolves
+/// `--system-prompt` as a file path when the value names an existing file, so
+/// the multiline text never travels through argv (and never through cmd.exe).
+pub(crate) fn system_prompt_path(agent_dir: &Path, session_key: &str) -> PathBuf {
+    let safe_session: String = session_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    agent_dir.join(format!("system-{safe_session}.md"))
+}
+
+/// One dynamic argv value on its way to `cmd /C pi.cmd`. cmd.exe parses the
+/// joined command line again, so no value may carry a newline or a cmd
+/// metacharacter that can start a second command or expand a variable. Fixed
+/// flags stay literal; every user- or paths-derived value goes through here.
+fn checked_pi_arg(value: &std::ffi::OsStr) -> Result<&std::ffi::OsStr, AppError> {
+    let text = value.to_string_lossy();
+    let dangerous = |ch: char| {
+        matches!(
+            ch,
+            '\r' | '\n' | '\0' | '"' | '%' | '!' | '&' | '|' | '<' | '>' | '^'
+        )
+    };
+    if let Some(ch) = text.chars().find(|ch| dangerous(*ch)) {
+        return Err(AppError::Other(format!(
+            "Unsafe pi argument {text:?}: character {ch:?} cannot be passed through cmd.exe"
+        )));
+    }
+    Ok(value)
+}
+
+fn push_pi_arg(command: &mut Command, value: impl AsRef<std::ffi::OsStr>) -> Result<(), AppError> {
+    command.arg(checked_pi_arg(value.as_ref())?);
+    Ok(())
+}
+
 /// Whether `binary` is an npm shim that CreateProcess cannot start directly.
 #[cfg(windows)]
 fn is_shim(binary: &Path) -> bool {
@@ -864,7 +906,6 @@ fn skill_fingerprint_item(skill: &Skill) -> String {
 struct PreparedTurn {
     model: ModelConnection,
     prepared: PreparedAgent,
-    system_text: String,
     revision: ConfigRevision,
     bootstrap: Bootstrap,
     head_lines: usize,
@@ -1015,7 +1056,6 @@ fn prepare_turn_for(
     Ok(PreparedTurn {
         model,
         prepared,
-        system_text,
         revision,
         bootstrap,
         head_lines,
@@ -1086,6 +1126,7 @@ struct PreparedAgent {
     api_key: String,
     api_key_env: Option<String>,
     prompts_dir: Option<std::path::PathBuf>,
+    system_prompt: std::path::PathBuf,
 }
 
 /// Session goal sits above project rules so it survives context changes.
@@ -1387,20 +1428,8 @@ fn prepare_agent(
     let prompts_dir = agent_dir.join("prompts");
     let copied = slash::copy_prompts(&prompts_dir, config_dir, project);
 
-    let safe_session: String = session_key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    std::fs::write(
-        agent_dir.join(format!("system-{safe_session}.md")),
-        system_text,
-    )?;
+    let system_prompt = system_prompt_path(&agent_dir, session_key);
+    std::fs::write(&system_prompt, system_text)?;
 
     Ok(PreparedAgent {
         agent_dir,
@@ -1411,6 +1440,7 @@ fn prepare_agent(
         api_key,
         api_key_env,
         prompts_dir: (copied > 0).then_some(prompts_dir),
+        system_prompt,
     })
 }
 
@@ -1590,42 +1620,39 @@ async fn spawn_pi(
             session_dir,
         } => {
             std::fs::create_dir_all(session_dir)?;
-            command.arg("--session-id").arg(session_id);
-            command.arg("--session-dir").arg(session_dir);
+            command.arg("--session-id");
+            push_pi_arg(&mut command, session_id)?;
+            command.arg("--session-dir");
+            push_pi_arg(&mut command, session_dir.as_os_str())?;
         }
         Bootstrap::Attach { path } => {
-            command.arg("--session").arg(path);
+            command.arg("--session");
+            push_pi_arg(&mut command, path.as_os_str())?;
         }
     }
     // Only RPC + MCP: --no-builtin-tools and --no-extensions remove bash/edit/write
     // and third-party extensions. --no-context-files keeps every external context
-    // file out; the owned --system-prompt below is the only context source.
-    command
-        .arg("--no-builtin-tools")
-        .arg("--thinking")
-        .arg(&plan.thinking_level);
+    // file out; the owned system prompt file below is the only context source.
+    command.arg("--no-builtin-tools").arg("--thinking");
+    push_pi_arg(&mut command, &plan.thinking_level)?;
     apply_read_only_tools(&mut command);
-    command
-        .arg("--no-extensions")
-        .arg("-e")
-        .arg(&permission_extension)
-        .arg("--no-skills")
-        .arg("--no-prompt-templates");
+    command.arg("--no-extensions").arg("-e");
+    push_pi_arg(&mut command, permission_extension.as_os_str())?;
+    command.arg("--no-skills").arg("--no-prompt-templates");
     if let Some(prompts_dir) = &plan.prepared.prompts_dir {
         // --no-prompt-templates disables defaults, then --prompt-template enables only ours.
-        command.arg("--prompt-template").arg(prompts_dir);
+        command.arg("--prompt-template");
+        push_pi_arg(&mut command, prompts_dir.as_os_str())?;
     }
-    command
-        .arg("--no-context-files")
-        .arg("--no-approve")
-        .arg("--agent-dir")
-        .arg(&plan.prepared.agent_dir)
-        .arg("--provider")
-        .arg(&plan.prepared.provider)
-        .arg("--model")
-        .arg(&plan.prepared.pi_model_id)
-        .arg("--system-prompt")
-        .arg(&plan.system_text);
+    command.arg("--no-context-files").arg("--no-approve");
+    command.arg("--agent-dir");
+    push_pi_arg(&mut command, plan.prepared.agent_dir.as_os_str())?;
+    command.arg("--provider");
+    push_pi_arg(&mut command, &plan.prepared.provider)?;
+    command.arg("--model");
+    push_pi_arg(&mut command, &plan.prepared.pi_model_id)?;
+    command.arg("--system-prompt");
+    push_pi_arg(&mut command, plan.prepared.system_prompt.as_os_str())?;
 
     command
         .current_dir(&plan.prepared.work_dir)
@@ -2992,26 +3019,27 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
         .arg("rpc")
         .arg("--no-session")
         .arg("--no-builtin-tools")
-        .arg("--thinking")
-        .arg(&ctx.thinking_level)
+        .arg("--thinking");
+    push_pi_arg(&mut command, &ctx.thinking_level)?;
+    command
         .arg("--no-extensions")
         .arg("--no-skills")
         .arg("--no-prompt-templates");
     apply_read_only_tools(&mut command);
     if let Some(prompts_dir) = &prepared.prompts_dir {
-        command.arg("--prompt-template").arg(prompts_dir);
+        command.arg("--prompt-template");
+        push_pi_arg(&mut command, prompts_dir.as_os_str())?;
     }
+    command.arg("--no-context-files").arg("--no-approve");
+    command.arg("--agent-dir");
+    push_pi_arg(&mut command, prepared.agent_dir.as_os_str())?;
+    command.arg("--provider");
+    push_pi_arg(&mut command, &prepared.provider)?;
+    command.arg("--model");
+    push_pi_arg(&mut command, &prepared.pi_model_id)?;
+    command.arg("--system-prompt");
+    push_pi_arg(&mut command, prepared.system_prompt.as_os_str())?;
     command
-        .arg("--no-context-files")
-        .arg("--no-approve")
-        .arg("--agent-dir")
-        .arg(&prepared.agent_dir)
-        .arg("--provider")
-        .arg(&prepared.provider)
-        .arg("--model")
-        .arg(&prepared.pi_model_id)
-        .arg("--system-prompt")
-        .arg(&system_text)
         .current_dir(&prepared.work_dir)
         .env("PI_MODEL_ID", &prepared.pi_model_id)
         .env("PI_MODEL_ENDPOINT", &model.base_url)
@@ -4850,6 +4878,50 @@ mod tests {
         );
         let provider = &value["providers"]["local_m"];
         assert_eq!(provider["apiKey"], "ollama");
+    }
+
+    #[test]
+    fn system_prompt_is_a_file_path_not_multiline_text() {
+        let agent_dir = Path::new("C:/config/runtime/pi/sess/agent");
+        let prompt = system_prompt_path(agent_dir, "sess-1");
+        assert_eq!(
+            prompt,
+            agent_dir.join("system-sess-1.md"),
+            "pi resolves an existing --system-prompt value as a file"
+        );
+        let command = {
+            let mut command = Command::new("pi");
+            command.arg("--system-prompt").arg(&prompt);
+            command
+        };
+        for arg in command.as_std().get_args() {
+            assert!(
+                !arg.to_string_lossy().contains('\n'),
+                "no argv value may contain a newline: {arg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_pi_arguments_reject_cmd_reparsing() {
+        for unsafe_value in [
+            "line\nbreak",
+            "line\rbreak",
+            "nul\0byte",
+            "quote\"value",
+            "percent%PATH%",
+            "chain&whoami",
+            "pipe|whoami",
+            "redirect>out",
+            "caret^escape",
+            "bang!value",
+        ] {
+            assert!(
+                checked_pi_arg(std::ffi::OsStr::new(unsafe_value)).is_err(),
+                "{unsafe_value:?} must not reach cmd.exe"
+            );
+        }
+        assert!(checked_pi_arg(std::ffi::OsStr::new("C:\\work\\ok-file.md")).is_ok());
     }
 
     /// Skills reach the prompt as absolute `SKILL.md` paths, so `read` must be
