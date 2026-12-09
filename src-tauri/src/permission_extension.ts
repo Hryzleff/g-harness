@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 // G Harness permission contour. The Rust bridge owns the allowlists and the
@@ -12,17 +12,38 @@ const MEMORY_TOOLS = new Set([
   "mcp__harness_memory__search_sessions",
 ]);
 const VALID_MODES = new Set(["readonly", "manual", "smart", "auto"]);
+const SANDBOX_FILE_ENV = "PI_HARNESS_SANDBOX_FILE";
 const pathImpl = process.platform === "win32" ? path.win32 : path.posix;
 
-function readPathList(name: string): string[] {
-  const raw = process.env[name];
-  if (!raw) return [];
+type SandboxConfig = {
+  writeRoots: string[];
+  readRoots: string[];
+  allowedFiles: string[];
+  denyRoots: string[];
+};
+
+function stringList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = value.filter(
+    (item): item is string => typeof item === "string" && item.length > 0,
+  );
+  return list.length === value.length ? list : null;
+}
+
+/** Re-read on every tool call: the Rust bridge rewrites it before each turn. */
+function readSandbox(): SandboxConfig | null {
+  const file = process.env[SANDBOX_FILE_ENV];
+  if (!file) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((value): value is string => typeof value === "string" && value.length > 0);
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const writeRoots = stringList(parsed.writeRoots);
+    const readRoots = stringList(parsed.readRoots);
+    const allowedFiles = stringList(parsed.allowedFiles);
+    const denyRoots = stringList(parsed.denyRoots);
+    if (!writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
+    return { writeRoots, readRoots, allowedFiles, denyRoots };
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -99,9 +120,9 @@ function preview(toolName: string, input: Record<string, unknown>): string {
   return `Path: ${String(target)}\nArguments: ${bounded}`;
 }
 
-function looksLikeShellEscape(command: string): string | null {
-  if (/(^|[\\/])\.\.([\\/]|$)/.test(command)) return "parent-directory traversal";
-  if (/[A-Za-z]:[\\/]/.test(command)) return "absolute drive path";
+export function looksLikeShellEscape(command: string): string | null {
+  if (/(^|[\s"'\\/])\.\.([\\/\s"']|$)/.test(command)) return "parent-directory traversal";
+  if (/(^|[\s"'=(;])[A-Za-z]:[\\/]/.test(command)) return "absolute drive path";
   if (/\\\\[^\\]/.test(command)) return "UNC path";
   if (/(^|\s)~([\\/]|\s|$)/.test(command)) return "home-directory shorthand";
   if (/\$(HOME|USERPROFILE)|\$\{(HOME|USERPROFILE)\}/i.test(command)) return "home environment variable";
@@ -111,12 +132,12 @@ function looksLikeShellEscape(command: string): string | null {
 
 export default function (pi: ExtensionAPI) {
   const mode = process.env.PI_HARNESS_EXECUTION_MODE ?? "smart";
-  const writeRoots = readPathList("PI_HARNESS_WRITE_ROOTS");
-  const readRoots = readPathList("PI_HARNESS_READ_ROOTS");
-  const allowedFiles = readPathList("PI_HARNESS_ALLOWED_FILES");
-  const denyRoots = readPathList("PI_HARNESS_DENY_ROOTS");
 
-  function checkPaths(toolName: string, input: Record<string, unknown>) {
+  function checkPaths(
+    toolName: string,
+    input: Record<string, unknown>,
+    sandbox: SandboxConfig,
+  ) {
     const targets = toolPathInputs(toolName, input);
     if (targets === null) {
       return blocked(`Sandbox: ${toolName} requires an explicit path`);
@@ -124,15 +145,15 @@ export default function (pi: ExtensionAPI) {
     const writable = WRITE_TOOLS.has(toolName);
     for (const raw of targets) {
       const target = canonicalTarget(process.cwd(), raw);
-      if (denyRoots.some((root) => within(root, target))) {
+      if (sandbox.denyRoots.some((root) => within(root, target))) {
         return blocked(`Sandbox denies runtime path: ${raw}`);
       }
       if (writable) {
-        if (!writeRoots.some((root) => within(root, target))) {
+        if (!sandbox.writeRoots.some((root) => within(root, target))) {
           return blocked(`Sandbox denies write outside the project/workspace: ${raw}`);
         }
-      } else if (!allowedFiles.some((file) => pathKey(file) === pathKey(target))) {
-        if (!readRoots.some((root) => within(root, target))) {
+      } else if (!sandbox.allowedFiles.some((file) => pathKey(file) === pathKey(target))) {
+        if (!sandbox.readRoots.some((root) => within(root, target))) {
           return blocked(`Sandbox denies read outside the project/workspace: ${raw}`);
         }
       }
@@ -147,6 +168,12 @@ export default function (pi: ExtensionAPI) {
     if (!VALID_MODES.has(mode)) {
       return blocked(`Unknown PI_HARNESS_EXECUTION_MODE: ${mode}`);
     }
+    const sandbox = readSandbox();
+    if (!sandbox) {
+      return blocked(
+        `Sandbox configuration unavailable: ${SANDBOX_FILE_ENV} must name a readable sandbox.json`,
+      );
+    }
 
     if (BASH_TOOLS.has(toolName)) {
       const command = String(input.command ?? "");
@@ -155,7 +182,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     // Path containment runs before every mode check, including auto.
-    const pathBlock = checkPaths(toolName, input);
+    const pathBlock = checkPaths(toolName, input, sandbox);
     if (pathBlock) return pathBlock;
 
     if (WRITE_TOOLS.has(toolName) || BASH_TOOLS.has(toolName)) {

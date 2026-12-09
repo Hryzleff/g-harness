@@ -579,6 +579,15 @@ impl PiRuntime {
         }
     }
 
+    /// The sandbox document this process reads. It lives beside the runtime's
+    /// agent dir and survives adoption of a warm spare by another chat.
+    pub fn sandbox_file(&self) -> PathBuf {
+        self.session_dir
+            .parent()
+            .map(|root| root.join("agent").join("sandbox.json"))
+            .unwrap_or_else(|| self.session_dir.join("sandbox.json"))
+    }
+
     /// The chat this process serves right now.
     pub fn chat_id(&self) -> String {
         lock(&self.chat).clone()

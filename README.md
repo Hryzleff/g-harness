@@ -148,11 +148,12 @@ cargo build --release --features tauri/custom-protocol --manifest-path src-tauri
 npm run verify:gui
 ```
 
-`verify:harness` runs eight live scenarios against the installed `pi`, the real permission
+`verify:harness` runs nine live scenarios against the installed `pi`, the real permission
 extension, the real `g-harness --mcp-memory` server, and a loopback OpenAI-compatible SSE
 server: full system prompt, memory MCP, sandbox containment, readonly/smart/auto, thinking
-levels, multi-turn reuse with intermediate text, hermetic isolation, and the `/learn`
-round-trip. A missing `pi` or binary is a hard failure, never a skip.
+levels, multi-turn reuse with intermediate text, a late-turn attachment on the same live
+process, hermetic isolation, and the `/learn` round-trip. A missing `pi` or binary is a hard
+failure, never a skip.
 
 `verify:gui` launches the release `g-harness.exe`, connects to its WebView2 through CDP, and
 drives the real UI: model connection, project + folder, a write approval, the real file, `/learn`,

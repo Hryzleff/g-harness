@@ -965,8 +965,9 @@ struct PreparedTurn {
     /// Comma-separated `--tools` allowlist derived from the mode and the
     /// effective builtin policy.
     tools: String,
-    /// `PI_HARNESS_*_ROOTS` overlay for the permission extension.
+    /// `PI_HARNESS_*` overlay for the permission extension.
     sandbox_env: Vec<(String, String)>,
+    sandbox_paths: sandbox::SandboxPaths,
     /// Resolved from the plan's project (or the global setting) at spawn time.
     masking: masking::MaskingPolicy,
 }
@@ -1065,6 +1066,15 @@ fn prepare_turn_for(
         project.as_ref(),
         &system_text,
     )?;
+    // The sandbox document is keyed by this process's agent directory. A warm
+    // spare keeps reading its own file when another chat adopts it; every turn
+    // rewrites that same path from `ensure_runtime`.
+    let sandbox_file = agent_dir_for(&state.runtime_dir, agent_key).join(sandbox::SANDBOX_FILE);
+    if let Some(parent) = sandbox_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    sandbox_paths.write_file(&sandbox_file)?;
+    let sandbox_env = sandbox_paths.env_pairs(&sandbox_file);
     let db_path = state.config_dir.join("g-harness.db");
     let reserve_tokens = compaction_reserve_tokens(
         &prepared.agent_dir,
@@ -1138,7 +1148,8 @@ fn prepare_turn_for(
         execution_mode: plan.execution_mode.clone(),
         has_mcp,
         tools,
-        sandbox_env: sandbox_paths.env_pairs(),
+        sandbox_env,
+        sandbox_paths,
         masking: db.project_masking(plan.project_id.as_deref())?,
     })
 }
@@ -1661,6 +1672,7 @@ async fn ensure_runtime(
     let state = app.state::<AppState>();
     let pool = state.pool.clone();
     let bridge = state.bridge.clone();
+    let sandbox_paths = plan.sandbox_paths.clone();
 
     let warm_spare = db.pi_warm_spare_enabled()?;
     if !warm_spare {
@@ -1671,6 +1683,7 @@ async fn ensure_runtime(
     match pool.decide(session_id, plan.revision, pool.is_alive(session_id)) {
         Reuse::Keep => {
             if let Some(runtime) = pool.get(session_id) {
+                sandbox_paths.write_file(&runtime.sandbox_file())?;
                 return Ok(runtime);
             }
             // `is_alive` was true, so the entry vanished underneath us.
@@ -1699,12 +1712,14 @@ async fn ensure_runtime(
 
     if warm_spare {
         if let Some(runtime) = adopt_spare(app, db, session_id, &plan).await? {
+            sandbox_paths.write_file(&runtime.sandbox_file())?;
             return Ok(runtime);
         }
     }
 
     let attach = attach_path(&plan.bootstrap);
     let runtime = spawn_pi(app, session_id, plan).await?;
+    sandbox_paths.write_file(&runtime.sandbox_file())?;
     // Binding drops the runtime itself when the session file or leaf check fails.
     bind_reported_session(db, &pool, session_id, &runtime, attach.as_deref()).await?;
     Ok(runtime)

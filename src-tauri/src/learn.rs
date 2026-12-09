@@ -297,14 +297,14 @@ pub fn build_prompt(db: &Db, session: &Session, focus: Option<&str>) -> Result<S
         .unwrap_or_default();
     let skill_rows = skills::discover(db.config_dir(), project.as_ref())
         .into_iter()
-        .filter(|skill| skill.enabled)
         .map(|skill| {
             format!(
-                "- {:?} slug={} scope={} project={} — {}",
+                "- {:?} slug={} scope={} project={} enabled={} — {}",
                 skill.name,
                 skill.slug,
                 skill.scope,
                 skill.project_id.as_deref().unwrap_or("-"),
+                skill.enabled,
                 skill.description
             )
         })
@@ -893,6 +893,26 @@ mod tests {
         ]);
         assert!(apply(&db, &session, &json).is_err());
         assert_eq!(db.global_rules_markdown().unwrap(), "");
+    }
+
+    #[test]
+    fn prompt_lists_all_skills_with_enabled_status() {
+        let db = Db::open_in_memory().expect("db");
+        let skill = skills::create(
+            db.config_dir(),
+            "global",
+            None,
+            "disabled-skill",
+            "Disabled Skill",
+            "Not enabled",
+            "Body.",
+        )
+        .expect("skill");
+        assert!(!skill.enabled, "a new global skill starts disabled");
+        let session = session(&db, None);
+        let prompt = build_prompt(&db, &session, None).unwrap();
+        assert!(prompt.contains("disabled-skill"), "{prompt}");
+        assert!(prompt.contains("enabled=false"), "{prompt}");
     }
 
     #[test]

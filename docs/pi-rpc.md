@@ -171,32 +171,37 @@ per session; changing it is part of `ConfigRevision`, so the next turn respawns 
 | `smart` (default) | full set | read-only built-ins and memory auto; `edit`/`write`/`bash` and external MCP confirm |
 | `auto` | full set | no dialogs; the path sandbox still applies |
 
-The Rust bridge writes four JSON arrays into the child environment:
+The Rust bridge writes `<agent-dir>/sandbox.json` atomically before every turn and passes its
+path as `PI_HARNESS_SANDBOX_FILE`. The permission extension re-reads that document on every
+`tool_call`, so a file attached on a later turn is allowed without respawning a live pi process.
+The document contains:
 
-- `PI_HARNESS_WRITE_ROOTS` — canonical attached project folders plus
-  `<runtime>/pi/<chat>/workspace`.
-- `PI_HARNESS_READ_ROOTS` — every write root plus the directories of active `SKILL.md` files.
-- `PI_HARNESS_ALLOWED_FILES` — attachments of the current turn that live outside the roots.
-- `PI_HARNESS_DENY_ROOTS` — `<chat>/agent`, `<chat>/sessions`, `<config>/g-harness.db`.
+- `writeRoots` — canonical attached project folders plus `<runtime>/pi/<chat>/workspace`.
+- `readRoots` — every write root plus the directories of all discovered `SKILL.md` files.
+- `allowedFiles` — attachments of the current turn that live outside the roots.
+- `denyRoots` — `<chat>/agent`, `<chat>/sessions`, `<config>/g-harness.db`, and its `-wal`/`-shm`
+  sidecars.
 
 `harness-permissions.ts` resolves each `read`, `grep`, `find`, `ls`, `write`, and `edit` target
 relative to the process cwd, runs it through `realpathSync` (for a new file: the nearest existing
 parent plus the tail), normalizes `\\?\`, separators, and Windows case, and checks the deny roots
 before the allowlists. A target outside the lists returns `{ block: true, reason }`; it never
-silently falls back. `read` also accepts the exact `ALLOWED_FILES`. Bash runs with the
+silently falls back. `read` also accepts the exact `allowedFiles`. Bash runs with the
 project/workspace cwd, asks with the full command in `manual`/`smart`, and rejects obvious shell
-escapes (parent traversal, drive/UNC absolute paths, home variables) in every mode.
+escapes (parent traversal, drive/UNC absolute paths, home variables) in every mode. URL schemes
+such as `http://` and `https://` are not treated as drive paths.
 
 ## Live harness gate
 
 `npm run verify:harness` runs `src-tauri/tests/harness_e2e.rs`. The suite starts a deterministic
 OpenAI-compatible SSE server on `127.0.0.1:0`, records every request, and uses a headless Tauri app
 plus the real `PiBridge`, SQLite, permission extension, installed `pi`, and
-`g-harness --mcp-memory`. It asserts eight scenarios: full system prompt in `session.jsonl` and in
+`g-harness --mcp-memory`. It asserts nine scenarios: full system prompt in `session.jsonl` and in
 the raw HTTP request, live `harness-memory`, sandbox containment, all four execution modes,
-`thinkingLevel` `high`/`off`, multi-turn process reuse with intermediate text in SQLite, the
-hermetic `HOME`/`.pi` canary, and `/learn` apply followed by the next live request. A missing `pi`
-or `g-harness` binary is a hard failure, never a skip.
+`thinkingLevel` `high`/`off`, multi-turn process reuse with intermediate text in SQLite, an
+attachment added on a later turn being readable without respawn, the hermetic `HOME`/`.pi`
+canary, and `/learn` apply followed by the next live request. A missing `pi` or `g-harness`
+binary is a hard failure, never a skip.
 
 `G_HARNESS_MEMORY_BIN` is a test hook: when set, it must name the real `g-harness` binary used by
 the memory MCP config. Production leaves it unset and uses `current_exe`.

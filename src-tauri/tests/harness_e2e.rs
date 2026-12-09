@@ -981,6 +981,73 @@ fn execution_modes_readonly_smart_auto() {
 }
 
 #[test]
+fn live_pool_refreshes_turn_attachments_without_respawn() {
+    let _guard = e2e_lock();
+    let attachment =
+        std::env::temp_dir().join(format!("gh-attachment-{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&attachment, "ATTACHMENT-LIVE-OK").unwrap();
+    let attachment_path = attachment.display().to_string();
+    let handler_path = attachment_path.clone();
+    let server = MockServer::start(move |index, _| match index {
+        0 => MockReply::text("first-ok"),
+        1 => MockReply::tool("read", json!({ "path": handler_path })),
+        _ => MockReply::text("attachment-ok"),
+    });
+    let env = TestEnv::new("attachment", &server);
+    let session = env.session("smart", "medium", None);
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "first", Vec::new()));
+    }
+    let first_owner = env
+        .app
+        .state::<AppState>()
+        .pool
+        .get(&session.id)
+        .expect("live process")
+        .owner_id();
+
+    let answer = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(
+            &session.id,
+            "second",
+            vec![Attachment {
+                name: "outside.txt".into(),
+                path: attachment_path.clone(),
+                size: std::fs::metadata(&attachment).unwrap().len(),
+                kind: "file".into(),
+            }],
+        ))
+    };
+    assert_eq!(answer.trim(), "attachment-ok");
+
+    let second_owner = env
+        .app
+        .state::<AppState>()
+        .pool
+        .get(&session.id)
+        .expect("live process")
+        .owner_id();
+    assert_eq!(
+        first_owner, second_owner,
+        "the attachment turn must reuse the live process"
+    );
+    let results = tool_results(&env.session_jsonl(&session.id));
+    assert_eq!(results.len(), 1, "{results:#?}");
+    assert_eq!(
+        results[0].get("isError").and_then(Value::as_bool),
+        Some(false),
+        "{results:#?}"
+    );
+    assert!(
+        results[0].to_string().contains("ATTACHMENT-LIVE-OK"),
+        "{results:#?}"
+    );
+    let _ = std::fs::remove_file(attachment);
+}
+
+#[test]
 fn thinking_level_propagation() {
     let _guard = e2e_lock();
     for level in ["high", "off"] {

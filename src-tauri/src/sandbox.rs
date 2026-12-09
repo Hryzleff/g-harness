@@ -9,14 +9,15 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::error::AppError;
 
-pub const WRITE_ROOTS_ENV: &str = "PI_HARNESS_WRITE_ROOTS";
-pub const READ_ROOTS_ENV: &str = "PI_HARNESS_READ_ROOTS";
-pub const ALLOWED_FILES_ENV: &str = "PI_HARNESS_ALLOWED_FILES";
-pub const DENY_ROOTS_ENV: &str = "PI_HARNESS_DENY_ROOTS";
+pub const SANDBOX_FILE: &str = "sandbox.json";
+pub const SANDBOX_FILE_ENV: &str = "PI_HARNESS_SANDBOX_FILE";
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SandboxPaths {
     pub write_roots: Vec<PathBuf>,
     pub read_roots: Vec<PathBuf>,
@@ -25,24 +26,22 @@ pub struct SandboxPaths {
 }
 
 impl SandboxPaths {
-    /// Environment overlay for one pi process. Every value is a JSON array of
-    /// absolute strings; the extension parses them at startup.
-    pub fn env_pairs(&self) -> Vec<(String, String)> {
-        let encode = |paths: &[PathBuf]| {
-            serde_json::to_string(
-                &paths
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap_or_else(|_| "[]".to_string())
-        };
-        vec![
-            (WRITE_ROOTS_ENV.to_string(), encode(&self.write_roots)),
-            (READ_ROOTS_ENV.to_string(), encode(&self.read_roots)),
-            (ALLOWED_FILES_ENV.to_string(), encode(&self.allowed_files)),
-            (DENY_ROOTS_ENV.to_string(), encode(&self.deny_roots)),
-        ]
+    /// Atomically replaces the per-turn sandbox document the permission
+    /// extension reads before every tool call. The live process keeps its env
+    /// pointing at this file, so attachments added on a later turn need no
+    /// respawn.
+    pub fn write_file(&self, path: &Path) -> Result<(), AppError> {
+        let json = serde_json::to_string(self)?;
+        crate::skills::atomic_write(path, &json)
+    }
+
+    /// Environment overlay for one pi process: only the stable sandbox file
+    /// path. The lists themselves are re-read from that file on every tool call.
+    pub fn env_pairs(&self, sandbox_file: &Path) -> Vec<(String, String)> {
+        vec![(
+            SANDBOX_FILE_ENV.to_string(),
+            sandbox_file.display().to_string(),
+        )]
     }
 }
 
@@ -64,6 +63,8 @@ pub fn forbidden_roots(config_dir: &Path, runtime_dir: &Path, session_id: &str) 
         session_root.join("agent"),
         session_root.join("sessions"),
         config_root.join("g-harness.db"),
+        config_root.join("g-harness.db-wal"),
+        config_root.join("g-harness.db-shm"),
     ]
 }
 
@@ -243,17 +244,38 @@ mod tests {
     }
 
     #[test]
-    fn env_pairs_are_json_arrays() {
+    fn sandbox_file_round_trips_and_env_points_to_it() {
         let paths = SandboxPaths {
             write_roots: vec![PathBuf::from("C:/work")],
             read_roots: vec![PathBuf::from("C:/work"), PathBuf::from("C:/skills/x")],
             allowed_files: vec![PathBuf::from("C:/tmp/a.csv")],
             deny_roots: vec![PathBuf::from("C:/cfg/runtime/pi/s/agent")],
         };
-        let env: std::collections::HashMap<_, _> = paths.env_pairs().into_iter().collect();
-        assert_eq!(env[WRITE_ROOTS_ENV], "[\"C:/work\"]");
-        assert_eq!(env[READ_ROOTS_ENV], "[\"C:/work\",\"C:/skills/x\"]");
-        assert_eq!(env[ALLOWED_FILES_ENV], "[\"C:/tmp/a.csv\"]");
-        assert_eq!(env[DENY_ROOTS_ENV], "[\"C:/cfg/runtime/pi/s/agent\"]");
+        let file = temp_root("file").join("agent/sandbox.json");
+        paths.write_file(&file).expect("sandbox file");
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(value["writeRoots"][0], "C:/work");
+        assert_eq!(value["readRoots"][1], "C:/skills/x");
+        assert_eq!(value["allowedFiles"][0], "C:/tmp/a.csv");
+        assert_eq!(value["denyRoots"][0], "C:/cfg/runtime/pi/s/agent");
+
+        let env: std::collections::HashMap<_, _> = paths.env_pairs(&file).into_iter().collect();
+        assert_eq!(env[SANDBOX_FILE_ENV], file.display().to_string());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_sidecars_are_forbidden_too() {
+        let config = temp_root("cfg");
+        let runtime = temp_root("rt");
+        let forbidden = forbidden_roots(&config, &runtime, "sess");
+        let names: Vec<String> = forbidden
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().any(|name| name == "g-harness.db"));
+        assert!(names.iter().any(|name| name == "g-harness.db-wal"));
+        assert!(names.iter().any(|name| name == "g-harness.db-shm"));
     }
 }
