@@ -35,12 +35,16 @@ pub fn project_prompts_dirs(config_dir: &Path, project: &Project) -> Vec<PathBuf
 }
 
 pub fn scan_dir(dir: &Path) -> Vec<PromptFile> {
+    let Ok(root) = std::fs::canonicalize(dir) else {
+        return Vec::new();
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
+        .filter(|path| crate::security::canonical_within(&root, path).is_some())
         .filter(|path| {
             path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md")
         })
@@ -260,12 +264,16 @@ fn collect_prompt_records(
     project_id: Option<&str>,
     result: &mut Vec<PromptRecord>,
 ) {
+    let Ok(root) = std::fs::canonicalize(dir) else {
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
+        .filter(|path| crate::security::canonical_within(&root, path).is_some())
         .filter(|path| {
             path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md")
         })
@@ -528,6 +536,25 @@ mod tests {
         assert_eq!(files[0].name, "learn");
         assert_eq!(files[0].description, "Persist reusable behaviors");
         assert_eq!(files[0].argument_hint.as_deref(), Some("[focus]"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_dir_skips_prompts_that_escape_the_owned_root() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("scan-symlink");
+        let outside = temp_dir("scan-symlink-outside");
+        std::fs::write(outside.join("secret.md"), "secret").unwrap();
+        symlink(outside.join("secret.md"), dir.join("leak.md")).unwrap();
+        std::fs::write(dir.join("owned.md"), "owned").unwrap();
+
+        let files = scan_dir(&dir);
+        assert_eq!(files.len(), 1, "{files:#?}");
+        assert_eq!(files[0].name, "owned");
+
+        let _ = std::fs::remove_dir_all(outside);
         let _ = std::fs::remove_dir_all(dir);
     }
 

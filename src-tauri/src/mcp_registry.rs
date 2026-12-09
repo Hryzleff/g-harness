@@ -9,8 +9,56 @@ use crate::db::Db;
 use crate::error::AppError;
 use crate::models::McpServer;
 
+fn invalid_field(key: &str, field: &str, expected: &str) -> AppError {
+    AppError::Other(format!(
+        "MCP server {key} has an invalid \"{field}\" field: expected {expected}"
+    ))
+}
+
+fn string_field<'a>(
+    key: &str,
+    object: &'a Map<String, Value>,
+    field: &str,
+) -> Result<Option<&'a str>, AppError> {
+    match object.get(field) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(invalid_field(key, field, "a string")),
+    }
+}
+
+fn string_array_field(
+    key: &str,
+    object: &Map<String, Value>,
+    field: &str,
+) -> Result<Vec<String>, AppError> {
+    let Some(value) = object.get(field) else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return Err(invalid_field(key, field, "an array of strings"));
+    };
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(value) = item else {
+            return Err(invalid_field(key, field, "an array of strings"));
+        };
+        result.push(value.clone());
+    }
+    Ok(result)
+}
+
+fn object_field(key: &str, object: &Map<String, Value>, field: &str) -> Result<Value, AppError> {
+    match object.get(field) {
+        None => Ok(json!({})),
+        Some(value @ Value::Object(_)) => Ok(value.clone()),
+        Some(_) => Err(invalid_field(key, field, "a JSON object")),
+    }
+}
+
 /// Parses a caller-supplied MCP JSON document. Import is explicit: nothing is
-/// read from disk, and every parsed server is owned by G Harness.
+/// read from disk, and every parsed server is owned by G Harness. Wrongly
+/// typed fields are rejected by name instead of being silently emptied.
 pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
     let value = serde_json::from_str::<Value>(text)
         .map_err(|error| AppError::Other(format!("Invalid MCP JSON: {error}")))?;
@@ -24,15 +72,11 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
 
     let mut result = Vec::new();
     for (key, entry) in map {
-        let object = entry.as_object();
-        let url = object
-            .and_then(|object| object.get("url"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let command = object
-            .and_then(|object| object.get("command"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let object = entry
+            .as_object()
+            .ok_or_else(|| AppError::Other(format!("MCP server {key} must be a JSON object")))?;
+        let url = string_field(key, object, "url")?.unwrap_or_default();
+        let command = string_field(key, object, "command")?.unwrap_or_default();
         let transport = if !url.is_empty() {
             "http"
         } else if !command.is_empty() {
@@ -42,17 +86,7 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
                 "MCP server {key} has neither url nor command"
             )));
         };
-        let args: Vec<String> = object
-            .and_then(|object| object.get("args"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let args = string_array_field(key, object, "args")?;
         let endpoint = if transport == "http" {
             url.to_string()
         } else {
@@ -61,34 +95,14 @@ pub fn parse_mcp_json(text: &str) -> Result<Vec<McpServer>, AppError> {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let tools = object
-            .and_then(|object| object.get("tools"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let tools = string_array_field(key, object, "tools")?;
         let description = object
-            .and_then(|object| object.get("description"))
+            .get("description")
             .and_then(Value::as_str)
-            .or_else(|| {
-                object
-                    .and_then(|object| object.get("name"))
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| object.get("name").and_then(Value::as_str))
             .unwrap_or(key);
-        let headers = object
-            .and_then(|object| object.get("headers"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let env = object
-            .and_then(|object| object.get("env"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let headers = object_field(key, object, "headers")?;
+        let env = object_field(key, object, "env")?;
         let requires_key = headers
             .as_object()
             .is_some_and(|headers| !headers.is_empty())
@@ -402,6 +416,74 @@ mod tests {
         assert_eq!(remote.transport, "http");
         assert_eq!(remote.endpoint, "https://example.test/mcp");
         assert_eq!(remote.headers["Authorization"], "Bearer ${REMOTE_TOKEN}");
+    }
+
+    #[test]
+    fn parse_mcp_json_rejects_wrongly_typed_fields_by_server_and_field() {
+        let cases = [
+            (r#"{"command":"node","args":"--flag"}"#, "args"),
+            (r#"{"command":"node","args":["ok",3]}"#, "args"),
+            (r#"{"command":"node","tools":{"lookup":true}}"#, "tools"),
+            (r#"{"command":"node","tools":["ok",3]}"#, "tools"),
+            (
+                r#"{"url":"https://example.test/mcp","headers":["a"]}"#,
+                "headers",
+            ),
+            (r#"{"command":"node","env":"TOKEN=x"}"#, "env"),
+            (r#"{"url":42,"command":"node"}"#, "url"),
+            (
+                r#"{"url":"https://example.test/mcp","command":true}"#,
+                "command",
+            ),
+            (r#"{"command":"node","args":null}"#, "args"),
+        ];
+        for (entry, field) in cases {
+            let document = format!(r#"{{"mcpServers":{{"bad-server":{entry}}}}}"#);
+            let error = parse_mcp_json(&document).expect_err(field).to_string();
+            assert!(error.contains("bad-server"), "{field}: {error}");
+            assert!(
+                error.contains(&format!("\"{field}\"")),
+                "{field} must be named: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_mcp_json_accepts_a_valid_mixed_config() {
+        let servers = parse_mcp_json(
+            r#"{
+              "mcpServers": {
+                "stdio-one": {
+                  "command": "npx",
+                  "args": ["-y", "pkg"],
+                  "tools": ["lookup", "write"],
+                  "env": { "TOKEN": "${TOKEN}" }
+                },
+                "http-one": {
+                  "url": "https://example.test/mcp",
+                  "headers": { "Authorization": "Bearer x" },
+                  "tools": []
+                }
+              }
+            }"#,
+        )
+        .expect("valid mixed config");
+        assert_eq!(servers.len(), 2);
+        let stdio = servers
+            .iter()
+            .find(|server| server.short_name == "stdio-one")
+            .expect("stdio");
+        assert_eq!(stdio.transport, "stdio");
+        assert_eq!(stdio.args, vec!["-y".to_string(), "pkg".to_string()]);
+        assert_eq!(stdio.tools, vec!["lookup".to_string(), "write".to_string()]);
+        assert_eq!(stdio.env["TOKEN"], "${TOKEN}");
+        let http = servers
+            .iter()
+            .find(|server| server.short_name == "http-one")
+            .expect("http");
+        assert_eq!(http.transport, "http");
+        assert!(http.tools.is_empty());
+        assert_eq!(http.headers["Authorization"], "Bearer x");
     }
 
     #[test]

@@ -91,18 +91,23 @@ fn collect_dir(
     result: &mut Vec<Skill>,
     seen: &mut HashSet<String>,
 ) {
+    let Ok(root) = std::fs::canonicalize(dir) else {
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     // Only `<slug>/SKILL.md` counts; a loose Markdown file is not a skill.
+    // Entries that cannot be resolved inside the owned root are skipped.
     let mut skill_dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
+        .filter(|path| crate::security::canonical_within(&root, path).is_some())
         .filter(|path| path.is_dir())
         .collect();
     skill_dirs.sort();
     for skill_dir in skill_dirs {
-        let Some(skill) = read_skill(&skill_dir, scope, project_id, project) else {
+        let Some(skill) = read_skill(&skill_dir, scope, project_id, project, &root) else {
             continue;
         };
         if seen.insert(skill.id.clone()) {
@@ -116,8 +121,12 @@ fn read_skill(
     scope: &str,
     project_id: Option<&str>,
     project: Option<&Project>,
+    root: &Path,
 ) -> Option<Skill> {
     let path = skill_dir.join("SKILL.md");
+    // The directory may be inside the root while its SKILL.md is a symlink
+    // elsewhere; only a file whose target stays inside the root is readable.
+    crate::security::canonical_within(root, &path)?;
     if !path.is_file() {
         return None;
     }
@@ -470,7 +479,7 @@ pub fn create(
         )));
     }
     atomic_write(&path, &serialize_skill(name, description, instructions))?;
-    read_skill(&dir, scope, project_id, None)
+    read_skill(&dir, scope, project_id, None, &root)
         .ok_or_else(|| AppError::Other("Could not read the created SKILL.md".into()))
 }
 
@@ -502,7 +511,7 @@ pub fn update(
         &dir.join("SKILL.md"),
         &serialize_skill(name, description, instructions),
     )?;
-    let mut updated = read_skill(&dir, &skill.scope, skill.project_id.as_deref(), None)
+    let mut updated = read_skill(&dir, &skill.scope, skill.project_id.as_deref(), None, &root)
         .ok_or_else(|| AppError::Other("Could not read the updated SKILL.md".into()))?;
     updated.enabled = skill.enabled;
     Ok(updated)
@@ -553,8 +562,14 @@ pub fn duplicate(
     }
     let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
     atomic_write(&target_path, &content)?;
-    read_skill(&target_dir, &skill.scope, skill.project_id.as_deref(), None)
-        .ok_or_else(|| AppError::Other("Could not read the duplicated SKILL.md".into()))
+    read_skill(
+        &target_dir,
+        &skill.scope,
+        skill.project_id.as_deref(),
+        None,
+        &root,
+    )
+    .ok_or_else(|| AppError::Other("Could not read the duplicated SKILL.md".into()))
 }
 
 /// Imports exactly one user-selected Markdown file. Its frontmatter supplies
@@ -649,8 +664,14 @@ pub fn fork_to_project(
     }
     let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
     atomic_write(&target_path, &content)?;
-    read_skill(&target_dir, "project", Some(&project.id), Some(project))
-        .ok_or_else(|| AppError::Other("Could not read the forked SKILL.md".into()))
+    read_skill(
+        &target_dir,
+        "project",
+        Some(&project.id),
+        Some(project),
+        &root,
+    )
+    .ok_or_else(|| AppError::Other("Could not read the forked SKILL.md".into()))
 }
 
 /// Splits YAML frontmatter from the Markdown body. An unclosed block is not
@@ -846,6 +867,38 @@ mod tests {
         assert_eq!(skills[0].scope, "project");
         assert_eq!(skills[0].project_id.as_deref(), Some("prj-hermetic"));
 
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hermetic_discovery_skips_symlinks_that_escape_the_owned_root() {
+        use std::os::unix::fs::symlink;
+
+        let config = temp_dir("gh-cfg");
+        let folder = temp_dir("gh-repo");
+        let outside = temp_dir("gh-outside");
+        let project = temp_project("prj-symlink", &folder);
+        write_skill(&outside.join("escaped"), "name: escaped\n", "Secret.\n");
+        let skills_root = folder.join(".g-harness/skills");
+        std::fs::create_dir_all(&skills_root).unwrap();
+        symlink(outside.join("escaped"), skills_root.join("escaped")).unwrap();
+        write_skill(&skills_root.join("owned"), "name: owned\n", "Owned.\n");
+
+        let skills = discover(&config, Some(&project));
+        assert_eq!(skills.len(), 1, "{skills:#?}");
+        assert_eq!(skills[0].name, "owned");
+
+        // An owned directory with a symlinked SKILL.md must be skipped too.
+        let leaky_dir = skills_root.join("leaky");
+        std::fs::create_dir_all(&leaky_dir).unwrap();
+        symlink(outside.join("escaped/SKILL.md"), leaky_dir.join("SKILL.md")).unwrap();
+        let skills = discover(&config, Some(&project));
+        assert_eq!(skills.len(), 1, "{skills:#?}");
+        assert_eq!(skills[0].name, "owned");
+
+        let _ = std::fs::remove_dir_all(outside);
         let _ = std::fs::remove_dir_all(folder);
         let _ = std::fs::remove_dir_all(config);
     }

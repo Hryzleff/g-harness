@@ -447,11 +447,17 @@ fn scan_folders(folders: &[String]) -> Vec<DiscoveredFile> {
 }
 
 fn collect_dir(dir: &Path, kind: &'static str, result: &mut Vec<DiscoveredFile>) {
+    let Ok(root) = std::fs::canonicalize(dir) else {
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
+        if crate::security::canonical_within(&root, &path).is_none() {
+            continue;
+        }
         if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
             if let Some(file) = read_rule(&path, kind) {
                 result.push(file);
@@ -532,6 +538,57 @@ mod tests {
             .iter()
             .any(|item| item.source == "rules-file"));
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hermetic_rule_scan_skips_symlinks_that_escape_the_owned_root() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("g-harness-project-{}", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("g-harness-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".g-harness").join("rules")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "Secret rule").unwrap();
+        symlink(
+            outside.join("secret.md"),
+            root.join(".g-harness").join("rules").join("leak.md"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".g-harness").join("rules").join("owned.md"),
+            "Owned rule",
+        )
+        .unwrap();
+
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "Test project".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project");
+        db.add_project_folder(&project.id, &root.display().to_string())
+            .expect("folder");
+        let context = build(&db, &project.id).expect("context");
+
+        assert!(context.system_prompt.contains("Owned rule"));
+        assert!(!context.system_prompt.contains("Secret rule"));
+        assert_eq!(
+            context.breakdown.discovered_files,
+            vec![root
+                .join(".g-harness")
+                .join("rules")
+                .join("owned.md")
+                .display()
+                .to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(outside);
         let _ = std::fs::remove_dir_all(root);
     }
 

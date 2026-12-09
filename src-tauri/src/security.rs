@@ -1,3 +1,14 @@
+use std::path::{Path, PathBuf};
+
+/// Resolves `candidate` only when its canonical target stays inside the
+/// canonical `root`. Scans call this before reading any discovered file so a
+/// symlink cannot pull rules, skills, or prompts from outside the owned tree.
+pub fn canonical_within(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let candidate = std::fs::canonicalize(candidate).ok()?;
+    candidate.starts_with(&root).then_some(candidate)
+}
+
 /// Env var used by the native SDKs selected through the connection protocol.
 pub fn protocol_key_env(protocol: &str) -> &'static str {
     match protocol {
@@ -40,6 +51,36 @@ pub fn mask_secret(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn canonical_within_accepts_inside_paths_and_rejects_outside_paths() {
+        let root = temp_dir("gh-security-root");
+        let inside = root.join("inside.txt");
+        std::fs::write(&inside, "ok").unwrap();
+        let outside = temp_dir("gh-security-outside");
+        let outside_file = outside.join("outside.txt");
+        std::fs::write(&outside_file, "no").unwrap();
+
+        assert_eq!(
+            canonical_within(&root, &inside),
+            Some(std::fs::canonicalize(&inside).unwrap())
+        );
+        assert!(canonical_within(&root, &root).is_some());
+        assert!(canonical_within(&root, &outside_file).is_none());
+        assert!(
+            canonical_within(&root, &root.join("missing.txt")).is_none(),
+            "a path that cannot be resolved is not a readable scan entry"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
 
     #[test]
     fn masks_secrets_without_leaking_the_middle() {
