@@ -294,7 +294,9 @@ pub struct CreateSessionInput {
     pub thinking_level: String,
     #[serde(default)]
     pub execution_mode: String,
-    pub mcp_ids: Vec<String>,
+    /// `None` inherits the project defaults; `Some([])` means zero servers.
+    #[serde(default)]
+    pub mcp_ids: Option<Vec<String>>,
     #[serde(default)]
     pub project_id: Option<String>,
 }
@@ -819,5 +821,22 @@ mod tests {
         assert!(input.model_id.is_empty());
         assert!(input.thinking_level.is_empty());
         assert!(input.execution_mode.is_empty());
+    }
+
+    #[test]
+    fn create_session_input_distinguishes_absent_and_empty_mcp_selection() {
+        let absent: CreateSessionInput = serde_json::from_str("{}").expect("absent selection");
+        assert_eq!(
+            absent.mcp_ids, None,
+            "an omitted mcpIds must mean the project defaults"
+        );
+
+        let empty: CreateSessionInput =
+            serde_json::from_str(r#"{"mcpIds":[]}"#).expect("explicit empty selection");
+        assert_eq!(
+            empty.mcp_ids,
+            Some(Vec::new()),
+            "an explicit empty array must mean zero MCP servers"
+        );
     }
 }

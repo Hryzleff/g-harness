@@ -1,5 +1,18 @@
 import type { Skill } from "./types";
 
+export type ProjectSkillFilter = "all" | "active" | "global" | "project" | "repo";
+
+/** A scoped list filter. Repo rows get their own chip instead of vanishing. */
+export function skillMatchesFilter(
+  skill: Skill,
+  filter: ProjectSkillFilter,
+  enabledIds: ReadonlySet<string>,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return enabledIds.has(skill.id);
+  return skill.scope === filter;
+}
+
 /**
  * The skills a chat profile can use. A project chat takes the whole project
  * list: global rows plus project and repo rows belonging to that project. A

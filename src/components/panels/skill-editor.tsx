@@ -28,6 +28,7 @@ export function SkillEditor({
   onSaved: (skill: Skill) => void | Promise<void>;
 }) {
   const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
+  const toggleProjectSkill = useApp((state) => state.toggleProjectSkill);
   const updateProjectSkill = useApp((state) => state.updateProjectSkill);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -106,16 +107,23 @@ export function SkillEditor({
                 instructions,
               },
         );
-        if (scope === "global" && defaultEnabled) {
+        if (defaultEnabled) {
           // Created skills start disabled; the checkbox is the only path that
-          // opts the new global skill into no-project chats. A failed toggle
-          // must keep the editor open and surface the created row instead of
-          // closing silently.
-          const toggled = await toggleGlobalSkill(created.id, true);
+          // opts the new skill into no-project chats or into its project. A
+          // failed toggle must keep the editor open and surface the created row
+          // instead of closing silently.
+          const toggled =
+            scope === "global"
+              ? await toggleGlobalSkill(created.id, true)
+              : projectId
+                ? await toggleProjectSkill(projectId, created.id, true)
+                : true;
           if (!toggled) {
             await onSaved(created);
             setError(
-              "Скилл создан, но включить его по умолчанию не удалось. Включите его в списке.",
+              scope === "global"
+                ? "Скилл создан, но включить его по умолчанию не удалось. Включите его в списке."
+                : "Скилл создан, но включить его в проекте не удалось. Включите его в списке.",
             );
             return;
           }
@@ -204,14 +212,16 @@ export function SkillEditor({
           />
         </div>
 
-        {!editing && scope === "global" ? (
+        {!editing ? (
           <div className="flex items-center gap-2">
             <Switch
               checked={defaultEnabled}
               onCheckedChange={setDefaultEnabled}
-              aria-label="Включён по умолчанию"
+              aria-label={scope === "global" ? "Включён по умолчанию" : "Включить в проекте"}
             />
-            <span className="text-xs text-muted-foreground">Включён по умолчанию</span>
+            <span className="text-xs text-muted-foreground">
+              {scope === "global" ? "Включён по умолчанию" : "Включить в проекте"}
+            </span>
           </div>
         ) : null}
 

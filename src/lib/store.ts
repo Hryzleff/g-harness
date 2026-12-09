@@ -325,6 +325,7 @@ async function ensureSession(
       activeModelId: session.modelId,
       thinkingLevel: session.thinkingLevel as ThinkingLevel,
       executionMode: session.executionMode as "manual" | "smart" | "auto",
+      sessionMcp: session.mcpIds,
       projects: get().projects.map((project) =>
         project.id === session.projectId
           ? { ...project, chatCount: project.chatCount + 1 }
@@ -1020,6 +1021,9 @@ export const useApp = create<AppStore>()((set, get) => ({
           ...get().skills.filter((skill) => skill.scope !== "global"),
         ],
       });
+      // Outside a chat the composer preview is the only visible context
+      // estimate, so a global toggle must refresh it immediately.
+      if (!get().activeSessionId) void get().refreshContextPreview();
     } catch {
       // Skills are optional; a transient read failure must not break chat.
     }

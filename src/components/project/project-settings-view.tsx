@@ -23,6 +23,8 @@ import { Input } from "@/components/ui/input";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
+import { skillMatchesFilter } from "@/lib/chat-skills";
+import type { ProjectSkillFilter } from "@/lib/chat-skills";
 import { useApp } from "@/lib/store";
 import { defaultMaskingPolicy, THINKING_LEVELS } from "@/lib/types";
 import type {
@@ -35,7 +37,7 @@ import type {
 import { cn, formatNumber } from "@/lib/utils";
 
 type DetailTab = "rules" | "skills" | "mcp";
-type SkillFilter = "all" | "active" | "global" | "project";
+type SkillFilter = ProjectSkillFilter;
 type BuiltinOverrideMode = "inherit" | "on" | "off";
 
 type ProfileDraft = {
@@ -65,6 +67,7 @@ const SKILL_FILTERS: Array<{ id: SkillFilter; label: string }> = [
   { id: "active", label: "Активные" },
   { id: "global", label: "Global" },
   { id: "project", label: "Project" },
+  { id: "repo", label: "Repo" },
 ];
 
 const MASKING_ROWS: Array<{
@@ -115,6 +118,8 @@ export function ProjectSettingsView() {
   const forkProjectSkill = useApp((state) => state.forkProjectSkill);
   const importProjectSkill = useApp((state) => state.importProjectSkill);
   const deleteProjectSkill = useApp((state) => state.deleteProjectSkill);
+  const refreshProjectContext = useApp((state) => state.refreshProjectContext);
+  const refreshSlashCommands = useApp((state) => state.refreshSlashCommands);
   const setProjectRuleFileEnabled = useApp((state) => state.setProjectRuleFileEnabled);
   const setProjectInheritGlobalRules = useApp(
     (state) => state.setProjectInheritGlobalRules,
@@ -191,9 +196,7 @@ export function ProjectSettingsView() {
   const filteredSkills = useMemo(() => {
     const query = skillSearch.trim().toLowerCase();
     return projectSkills.filter((skill) => {
-      if (skillFilter === "active" && !enabledSkills.has(skill.id)) return false;
-      if (skillFilter === "global" && skill.scope !== "global") return false;
-      if (skillFilter === "project" && skill.scope !== "project") return false;
+      if (!skillMatchesFilter(skill, skillFilter, enabledSkills)) return false;
       return (
         !query ||
         skill.name.toLowerCase().includes(query) ||
@@ -338,6 +341,12 @@ export function ProjectSettingsView() {
         return;
       }
     }
+  };
+
+  const startCreateSkill = () => {
+    setEditingSkill(null);
+    setSkillEditorOpen(true);
+    setSkillsError(null);
   };
 
   const editSkill = (skill: Skill) => {
@@ -952,6 +961,10 @@ export function ProjectSettingsView() {
                     <Badge variant="outline" size="xs" className="font-mono">
                       {activeSkillCount}/{projectSkills.length}
                     </Badge>
+                    <Button size="sm" onClick={startCreateSkill}>
+                      <Plus className="size-3.5" />
+                      Новый скилл
+                    </Button>
                     <Button variant="outline" size="sm" onClick={() => void importSkill()}>
                       <Plus className="size-3.5" />
                       Импортировать SKILL.md
@@ -1013,6 +1026,8 @@ export function ProjectSettingsView() {
                 onSaved={async () => {
                   setSkillEditorOpen(false);
                   setEditingSkill(null);
+                  await refreshProjectContext(project.id);
+                  await refreshSlashCommands();
                 }}
               />
 

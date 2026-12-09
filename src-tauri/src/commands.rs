@@ -446,12 +446,15 @@ fn create_session_for(db: &Db, input: CreateSessionInput) -> Result<Session, App
         return Err(AppError::Other("Unknown execution mode".into()));
     }
 
-    let mut mcp_ids = input.mcp_ids;
-    if mcp_ids.is_empty() {
-        if let Some(project) = &project {
-            mcp_ids = project.mcp_ids.clone();
-        }
-    }
+    // `None` is the only value that inherits project defaults. An explicit
+    // empty list means the user turned every MCP pill off and must stay empty.
+    let mcp_ids = match input.mcp_ids {
+        Some(mcp_ids) => mcp_ids,
+        None => project
+            .as_ref()
+            .map(|project| project.mcp_ids.clone())
+            .unwrap_or_default(),
+    };
 
     let title = input
         .title
@@ -817,6 +820,29 @@ pub fn set_project_inherit_global_rules(
     Ok(())
 }
 
+/// Removes the owned storage tree for a deleted project. Best-effort: the
+/// SQLite row is already gone, so a leftover directory must not fail the
+/// command. The id is validated first so a hostile value cannot escape
+/// `<config_dir>/projects`.
+fn remove_project_storage(config_dir: &Path, project_id: &str) {
+    let project_id = match crate::skills::validate_project_segment(project_id) {
+        Ok(project_id) => project_id,
+        Err(error) => {
+            eprintln!("[g-harness] project storage was not removed: {error}");
+            return;
+        }
+    };
+    let dir = config_dir.join("projects").join(project_id);
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!(
+                "[g-harness] project storage {} was not removed: {err}",
+                dir.display()
+            );
+        }
+    }
+}
+
 #[tauri::command]
 pub fn delete_project(
     app: AppHandle,
@@ -832,6 +858,9 @@ pub fn delete_project(
         Some(&project_id),
     );
     state.db.delete_project(&project_id)?;
+    // Project skills and prompts live outside SQLite; remove them only after
+    // the row is gone, so a failed delete leaves the history recoverable.
+    remove_project_storage(&state.config_dir, &project_id);
     invalidate_then_audit(
         || invalidate_session_ids(&app, &state, affected),
         || {
@@ -3165,6 +3194,35 @@ mod tests {
     }
 
     #[test]
+    fn project_delete_storage_removes_only_the_owned_project_tree() {
+        let db = Db::open_in_memory().expect("db");
+        let project = insert_test_project(&db, Path::new("."));
+        let config = db.config_dir().to_path_buf();
+        let project_dir = config.join("projects").join(&project.id);
+        std::fs::create_dir_all(project_dir.join("skills/review")).expect("project skill dir");
+        std::fs::write(project_dir.join("skills/review/SKILL.md"), "# Review").expect("skill");
+        std::fs::create_dir_all(project_dir.join("prompts")).expect("prompt dir");
+        std::fs::write(project_dir.join("prompts/deploy.md"), "# Deploy").expect("prompt");
+        let sibling = config.join("projects").join("keep-me");
+        std::fs::create_dir_all(&sibling).expect("sibling");
+
+        remove_project_storage(&config, &project.id);
+
+        assert!(
+            !project_dir.exists(),
+            "the deleted project's skills and prompts must not survive on disk"
+        );
+        assert!(sibling.exists(), "unrelated project storage must stay");
+
+        remove_project_storage(&config, "..");
+        assert!(
+            sibling.exists(),
+            "an invalid id must not escape the projects root"
+        );
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
     fn create_session_resolves_project_defaults_then_global_defaults() {
         let db = Db::open_in_memory().expect("db");
         let connection =
@@ -3194,7 +3252,7 @@ mod tests {
                 model_id: String::new(),
                 thinking_level: String::new(),
                 execution_mode: String::new(),
-                mcp_ids: Vec::new(),
+                mcp_ids: None,
                 project_id: Some(project.id.clone()),
             },
         )
@@ -3212,7 +3270,7 @@ mod tests {
                 model_id: String::new(),
                 thinking_level: String::new(),
                 execution_mode: String::new(),
-                mcp_ids: Vec::new(),
+                mcp_ids: None,
                 project_id: None,
             },
         )
@@ -3233,7 +3291,7 @@ mod tests {
                 model_id: "global-model".into(),
                 thinking_level: "low".into(),
                 execution_mode: "manual".into(),
-                mcp_ids: Vec::new(),
+                mcp_ids: None,
                 project_id: Some(project.id),
             },
         )
@@ -3244,7 +3302,7 @@ mod tests {
     }
 
     #[test]
-    fn create_session_copies_project_mcp_defaults_only_for_empty_input() {
+    fn create_session_copies_project_mcp_defaults_only_for_omitted_input() {
         let db = Db::open_in_memory().expect("db");
         let connection = profile_connection(&db, &["only-model"], "only-model");
         let project = db
@@ -3255,7 +3313,7 @@ mod tests {
                 mcp_ids: vec!["mcp-one".into(), "mcp-two".into()],
             })
             .expect("project");
-        let input = |mcp_ids: Vec<String>| CreateSessionInput {
+        let input = |mcp_ids: Option<Vec<String>>| CreateSessionInput {
             title: None,
             connection_id: connection.id.clone(),
             model_id: "only-model".into(),
@@ -3265,14 +3323,22 @@ mod tests {
             project_id: Some(project.id.clone()),
         };
 
-        let defaulted = create_session_for(&db, input(Vec::new())).expect("defaults");
+        let defaulted = create_session_for(&db, input(None)).expect("defaults");
         assert_eq!(
             defaulted.mcp_ids,
             vec!["mcp-one".to_string(), "mcp-two".to_string()],
-            "a new chat with an empty initial selection inherits the project MCP defaults"
+            "a new chat with no initial selection inherits the project MCP defaults"
         );
 
-        let explicit = create_session_for(&db, input(vec!["mcp-two".into()])).expect("explicit");
+        let explicit_empty =
+            create_session_for(&db, input(Some(Vec::new()))).expect("explicit empty");
+        assert!(
+            explicit_empty.mcp_ids.is_empty(),
+            "an explicit empty selection must not fall back to the project MCP defaults"
+        );
+
+        let explicit =
+            create_session_for(&db, input(Some(vec!["mcp-two".into()]))).expect("explicit");
         assert_eq!(
             explicit.mcp_ids,
             vec!["mcp-two".to_string()],
@@ -3378,7 +3444,7 @@ mod tests {
                 model_id: String::new(),
                 thinking_level: String::new(),
                 execution_mode: String::new(),
-                mcp_ids: Vec::new(),
+                mcp_ids: None,
                 project_id: None,
             },
         )
@@ -3450,7 +3516,7 @@ mod tests {
                 model_id: "only-model".into(),
                 thinking_level: "low".into(),
                 execution_mode: "manual".into(),
-                mcp_ids: Vec::new(),
+                mcp_ids: None,
                 project_id: Some(project.id),
             },
         )
@@ -3466,7 +3532,7 @@ mod tests {
             model_id: String::new(),
             thinking_level: String::new(),
             execution_mode: String::new(),
-            mcp_ids: Vec::new(),
+            mcp_ids: None,
             project_id: Some(project_id.to_string()),
         }
     }

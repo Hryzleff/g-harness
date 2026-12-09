@@ -15,6 +15,7 @@ import { handlePiEvent, handlePiEvents, useApp } from "./store";
 
 const mocks = vi.hoisted(() => ({
   sendPrompt: vi.fn(),
+  createSession: vi.fn(),
   respondToolApproval: vi.fn(),
   getMessages: vi.fn(),
   listSideQuestions: vi.fn(),
@@ -976,6 +977,16 @@ describe("hermetic skill, rules, and prompt state", () => {
     expect(useApp.getState().skills).toEqual([{ ...review, enabled: true }, notes]);
   });
 
+  it("refreshes the draft context when a global skill is toggled outside a chat", async () => {
+    useApp.setState({ activeSessionId: null, activeProjectId: null, skills: [] });
+    mocks.listSkills.mockResolvedValue([]);
+
+    await useApp.getState().refreshGlobalSkills();
+
+    expect(mocks.listSkills).toHaveBeenCalledWith(undefined);
+    expect(mocks.getContextPreview).toHaveBeenCalledTimes(1);
+  });
+
   it("returns false when a global toggle fails and leaves the list intact", async () => {
     const review = skillRow();
     useApp.setState({ skills: [review] });
@@ -1752,6 +1763,75 @@ describe("deleting a project resets the empty composer", () => {
     expect(useApp.getState().attachments).toHaveLength(1);
     expect(useApp.getState().messages).toHaveLength(1);
     expect(mocks.listSlashCommands).not.toHaveBeenCalled();
+  });
+});
+
+describe("explicit MCP selection for a new chat", () => {
+  it("sends an explicit empty list instead of falling back to project defaults", async () => {
+    const project = projectRow({ mcpIds: ["mcp-project"] });
+    useApp.setState({
+      projects: [project],
+      activeProjectId: "p1",
+      activeSessionId: null,
+      sessionMcp: [],
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "medium",
+      executionMode: "smart",
+      draft: "hello",
+    });
+    const created = { ...sessionA, id: "new", projectId: "p1", mcpIds: [] };
+    mocks.createSession.mockResolvedValue(created);
+    mocks.sendPrompt.mockResolvedValue({
+      userMessage: message("u-new", "new", {
+        role: "user",
+        content: "hello",
+        status: "done",
+      }),
+      assistantMessageId: "a-new",
+      session: created,
+      mode: "smart",
+    });
+
+    await useApp.getState().send();
+
+    expect(mocks.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpIds: [], projectId: "p1" }),
+    );
+    expect(useApp.getState().sessionMcp).toEqual([]);
+  });
+
+  it("mirrors the created session's MCP ids into the composer", async () => {
+    useApp.setState({
+      projects: [projectRow()],
+      activeProjectId: "p1",
+      activeSessionId: null,
+      sessionMcp: ["mcp-requested"],
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "medium",
+      executionMode: "smart",
+      draft: "hello",
+    });
+    const created = { ...sessionA, id: "new", projectId: "p1", mcpIds: [] };
+    mocks.createSession.mockResolvedValue(created);
+    mocks.sendPrompt.mockResolvedValue({
+      userMessage: message("u-new", "new", {
+        role: "user",
+        content: "hello",
+        status: "done",
+      }),
+      assistantMessageId: "a-new",
+      session: created,
+      mode: "smart",
+    });
+
+    await useApp.getState().send();
+
+    expect(mocks.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ mcpIds: ["mcp-requested"] }),
+    );
+    expect(useApp.getState().sessionMcp).toEqual([]);
   });
 });
 

@@ -331,7 +331,8 @@ export type CreateSessionInput = {
   modelId: string;
   thinkingLevel: ThinkingLevel;
   executionMode: "manual" | "smart" | "auto";
-  mcpIds: string[];
+  /** `[]` explicitly starts with no MCP servers; `null`/absent uses project defaults. */
+  mcpIds?: string[] | null;
   projectId?: string | null;
 };
 

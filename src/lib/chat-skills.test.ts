@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeSkillCount, skillsForChat } from "./chat-skills";
+import { activeSkillCount, skillMatchesFilter, skillsForChat } from "./chat-skills";
 import type { Skill } from "./types";
 
 function skill(overrides: Partial<Skill> & Pick<Skill, "id">): Skill {
@@ -54,6 +54,25 @@ describe("skillsForChat", () => {
       "project:p1:gamma",
       "repo:p1-tools",
     ]);
+  });
+});
+
+describe("skillMatchesFilter", () => {
+  it("keeps repo skills in their own filter instead of hiding them", () => {
+    const repo = skills.find((item) => item.id === "repo:p1-tools")!;
+    const project = skills.find((item) => item.id === "project:p1:gamma")!;
+
+    expect(skillMatchesFilter(repo, "repo", new Set())).toBe(true);
+    expect(skillMatchesFilter(repo, "project", new Set())).toBe(false);
+    expect(skillMatchesFilter(project, "project", new Set())).toBe(true);
+    expect(skillMatchesFilter(repo, "all", new Set())).toBe(true);
+  });
+
+  it("filters active rows through the project's authoritative ids", () => {
+    const repo = skills.find((item) => item.id === "repo:p1-tools")!;
+
+    expect(skillMatchesFilter(repo, "active", new Set(["repo:p1-tools"]))).toBe(true);
+    expect(skillMatchesFilter(repo, "active", new Set())).toBe(false);
   });
 });
 
