@@ -112,6 +112,86 @@ impl OAuthLineBuffer {
         }
         lines
     }
+
+    /// The tail after the last newline. pi writes interactive prompts without a
+    /// trailing newline, so the reader has to inspect this text too.
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+}
+
+/// Answers pi's pre-login prompts once per prompt occurrence. The key is the
+/// prompt kind, not the full tail: the tail can keep growing while the same
+/// prompt is still waiting for input.
+#[derive(Default)]
+pub struct PromptResponder {
+    answered: Option<&'static str>,
+}
+
+impl PromptResponder {
+    pub fn observe(&mut self, text: &str) -> Option<&'static str> {
+        let lower = strip_ansi(text).to_ascii_lowercase();
+        let prompt = if lower.contains("select 1-") {
+            Some(("select", "1"))
+        } else if lower.contains("enterprise domain") {
+            Some(("enterprise", ""))
+        } else {
+            None
+        };
+        match prompt {
+            Some((key, answer)) => {
+                if self.answered == Some(key) {
+                    None
+                } else {
+                    self.answered = Some(key);
+                    Some(answer)
+                }
+            }
+            None => {
+                self.answered = None;
+                None
+            }
+        }
+    }
+}
+
+/// Removes a private OAuth agent directory on every exit path, including the
+/// `?` failures in `check_provider_auth`.
+struct TempOauthDir {
+    path: PathBuf,
+}
+
+impl TempOauthDir {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn into_path(self) -> PathBuf {
+        let path = self.path.clone();
+        std::mem::forget(self);
+        path
+    }
+}
+
+impl Drop for TempOauthDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn write_prompt_answer(app: &AppHandle, provider: &str, answer: &str) {
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        let sessions = state.oauth.sessions.lock().unwrap();
+        if let Some(session) = sessions.get(provider) {
+            let mut writer = session.writer.lock().unwrap();
+            let _ = writer.write_all(format!("{answer}\r").as_bytes());
+            let _ = writer.flush();
+        }
+    }
 }
 
 pub fn strip_ansi(input: &str) -> String {
@@ -219,9 +299,9 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
             &crate::pi_bridge::probe_agent_dir(config_dir),
         ))
     })?;
-    let dir = private_dir(config_dir, provider);
-    std::fs::create_dir_all(&dir)?;
-    let _ = crate::auth_store::copy_managed_to(&dir, config_dir);
+    let dir = TempOauthDir::new(private_dir(config_dir, provider));
+    std::fs::create_dir_all(dir.path())?;
+    let _ = crate::auth_store::copy_managed_to(dir.path(), config_dir);
 
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -238,7 +318,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
         command.env(key, value);
     }
     command.env("PATH", path);
-    command.env("PI_CODING_AGENT_DIR", &dir);
+    command.env("PI_CODING_AGENT_DIR", dir.path());
     command.env_remove("PI_OFFLINE");
     command.arg("auth");
     command.arg("login");
@@ -272,6 +352,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
     std::thread::spawn(move || {
         let mut reader = reader;
         let mut buffer = OAuthLineBuffer::default();
+        let mut prompts = PromptResponder::default();
         let mut bytes = [0u8; 4096];
         loop {
             match reader.read(&mut bytes) {
@@ -283,7 +364,6 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                         if line.trim().is_empty() {
                             continue;
                         }
-                        let lower = line.to_ascii_lowercase();
                         let event = parse_oauth_line(&reader_provider, &line);
                         if event.kind != "output" || !line.trim().is_empty() {
                             emit(&reader_app, event);
@@ -291,25 +371,14 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                         // pi asks for a method number or an enterprise domain
                         // before it can print a code. The UI has a paste field,
                         // but these two prompts must not stall the flow.
-                        let answer = if lower.contains("select 1-") {
-                            Some("1")
-                        } else if lower.contains("enterprise domain") {
-                            Some("")
-                        } else {
-                            None
-                        };
-                        if let Some(answer) = answer {
-                            if let Some(state) = reader_app.try_state::<crate::AppState>() {
-                                let sessions = state.oauth.sessions.lock().unwrap();
-                                if let Some(session) = sessions.get(&reader_provider) {
-                                    let _ = session
-                                        .writer
-                                        .lock()
-                                        .unwrap()
-                                        .write_all(format!("{answer}\r").as_bytes());
-                                }
-                            }
+                        if let Some(answer) = prompts.observe(&line) {
+                            write_prompt_answer(&reader_app, &reader_provider, answer);
                         }
+                    }
+                    // The same prompts are often written without a trailing
+                    // newline; inspect the current tail so login cannot hang.
+                    if let Some(answer) = prompts.observe(buffer.pending()) {
+                        write_prompt_answer(&reader_app, &reader_provider, answer);
                     }
                 }
                 Err(_) => break,
@@ -323,7 +392,9 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
     let manager = app.state::<crate::AppState>().oauth.clone();
     let task_provider = provider.to_string();
     let provider_for_task = task_provider.clone();
+    let dir = dir.into_path();
     tauri::async_runtime::spawn(async move {
+        let dir = TempOauthDir::new(dir);
         let status = tokio::task::spawn_blocking(move || child.wait()).await;
         let success = status
             .ok()
@@ -332,7 +403,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
             .unwrap_or(false);
         let message = if success {
             let _guard = crate::auth_store::AUTH_LOCK.lock().unwrap();
-            if crate::auth_store::merge_agent_auth_back(&dir, &config_dir).is_err() {
+            if crate::auth_store::merge_agent_auth_back(dir.path(), &config_dir).is_err() {
                 "Вход выполнен, но auth.json не удалось синхронизировать".to_string()
             } else {
                 String::new()
@@ -386,6 +457,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                 ),
             );
         }
+        let _ = std::fs::remove_dir_all(dir.path());
         manager.remove(&task_provider);
     });
 
@@ -413,9 +485,9 @@ pub async fn check_provider_auth(
             "Unknown OAuth provider: {provider}"
         )));
     }
-    let dir = private_dir(config_dir, provider);
-    std::fs::create_dir_all(&dir)?;
-    let _ = crate::auth_store::copy_managed_to(&dir, config_dir);
+    let dir = TempOauthDir::new(private_dir(config_dir, provider));
+    std::fs::create_dir_all(dir.path())?;
+    let _ = crate::auth_store::copy_managed_to(dir.path(), config_dir);
     let binary = crate::pi_bridge::resolve_pi_binary().ok_or_else(|| {
         AppError::Other(crate::pi_bridge::missing_pi_detail(
             None,
@@ -426,7 +498,7 @@ pub async fn check_provider_auth(
     let mut command = crate::pi_bridge::pi_command(&binary);
     crate::pi_bridge::apply_spawn_env(&mut command);
     command
-        .env("PI_CODING_AGENT_DIR", &dir)
+        .env("PI_CODING_AGENT_DIR", dir.path())
         .env_remove("PI_OFFLINE")
         .arg("auth")
         .arg("check")
@@ -439,11 +511,10 @@ pub async fn check_provider_auth(
         .map_err(|_| AppError::Other("pi auth check timed out".into()))?
         .map_err(|error| AppError::Other(format!("pi auth check failed: {error}")))?;
     let _guard = crate::auth_store::AUTH_LOCK.lock().unwrap();
-    let _ = crate::auth_store::merge_agent_auth_back(&dir, config_dir);
+    let _ = crate::auth_store::merge_agent_auth_back(dir.path(), config_dir);
     drop(_guard);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let status = parse_auth_check(&stdout, provider);
-    let _ = std::fs::remove_dir_all(dir);
     Ok(status)
 }
 
@@ -529,6 +600,51 @@ mod tests {
         let lines = buffer.push(" to sign in: https://example.test/auth\r\n");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("https://example.test/auth"));
+    }
+
+    #[test]
+    fn answers_a_prompt_without_a_newline_only_once() {
+        let mut buffer = OAuthLineBuffer::default();
+        let mut prompts = PromptResponder::default();
+        assert!(buffer.push("Select 1-2: ").is_empty());
+        assert_eq!(prompts.observe(buffer.pending()), Some("1"));
+        assert_eq!(
+            prompts.observe(buffer.pending()),
+            None,
+            "the same pending prompt must not be answered twice"
+        );
+        let lines = buffer.push("noise\n");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(prompts.observe(buffer.pending()), None);
+        assert!(buffer.push("Select 1-3: ").is_empty());
+        assert_eq!(
+            prompts.observe(buffer.pending()),
+            Some("1"),
+            "a later prompt after ordinary output is answered again"
+        );
+    }
+
+    #[test]
+    fn answers_an_enterprise_domain_prompt_without_a_newline() {
+        let mut buffer = OAuthLineBuffer::default();
+        let mut prompts = PromptResponder::default();
+        assert!(buffer
+            .push("Enter GitHub Enterprise domain (leave blank): ")
+            .is_empty());
+        assert_eq!(prompts.observe(buffer.pending()), Some(""));
+        assert_eq!(prompts.observe(buffer.pending()), None);
+    }
+
+    #[test]
+    fn temp_oauth_dir_removes_on_drop() {
+        let path = std::env::temp_dir().join(format!("gh-oauth-temp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(path.join("nested")).expect("temp dir");
+        std::fs::write(path.join("nested").join("auth.json"), "{}").expect("auth file");
+        {
+            let _guard = TempOauthDir::new(path.clone());
+            assert!(path.is_dir());
+        }
+        assert!(!path.exists(), "the temp dir must not survive the guard");
     }
 
     #[test]
