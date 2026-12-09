@@ -10,6 +10,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const BIN = join(ROOT, "src-tauri", "target", "release", "g-harness.exe");
 const MODEL = "mock-model";
 const PROJECT_RULE = "GUI learned rule marker: always name the source.";
+const PROJECT_RULE_2 = "GUI learned rule marker: run the release GUI gate last.";
 const SKILL_NAME = "GUI Learned Skill";
 const SKILL_DESCRIPTION = "Created by the live GUI E2E";
 
@@ -80,12 +81,30 @@ function proposalReply() {
           validation: "the next system prompt contains the rule",
         },
         {
+          kind: "project_rule",
+          operation: "append",
+          content: PROJECT_RULE_2,
+          rationale: "the release order was corrected in the live session",
+          validation: "the next system prompt contains both rules",
+        },
+        {
           kind: "project_skill",
           operation: "create",
           slug: "gui-learned-skill",
           name: SKILL_NAME,
           description: SKILL_DESCRIPTION,
-          content: `# ${SKILL_NAME}\n\nCreated by the live GUI E2E.`,
+          content: [
+            `# ${SKILL_NAME}`,
+            "",
+            "```bash",
+            "npm.cmd run build",
+            "npm.cmd run verify:gui",
+            "```",
+            "",
+            "```html",
+            '<button data-testid="release">Release</button>',
+            "```",
+          ].join("\n"),
           rationale: "the same check repeats",
           validation: "the next system prompt lists the skill",
         },
@@ -312,8 +331,8 @@ try {
   await page.getByLabel("Настройки проекта GUI E2E").click();
   await page.locator("#project-rules textarea").waitFor({ timeout: 20_000 });
   const rules = await page.locator("#project-rules textarea").inputValue();
-  if (!rules.includes(PROJECT_RULE)) {
-    throw new Error(`Project rules do not contain the learned rule: ${rules}`);
+  if (!rules.includes(PROJECT_RULE) || !rules.includes(PROJECT_RULE_2)) {
+    throw new Error(`Project rules do not contain both learned rules: ${rules}`);
   }
   await page.getByText(SKILL_NAME).first().waitFor({ timeout: 20_000 });
 
@@ -333,15 +352,16 @@ try {
 
   const last = requests.at(-1);
   const system = systemText(last);
-  if (!system.includes(PROJECT_RULE)) {
+  if (!system.includes(PROJECT_RULE) || !system.includes(PROJECT_RULE_2)) {
     console.error(
       requests.map((request) => ({
         user: lastUser(request).slice(0, 80),
         hasRule: systemText(request).includes(PROJECT_RULE),
+        hasSecondRule: systemText(request).includes(PROJECT_RULE_2),
         hasSkill: systemText(request).includes(SKILL_NAME),
       })),
     );
-    throw new Error("The next live request did not carry the learned project rule");
+    throw new Error("The next live request did not carry both learned project rules");
   }
   if (!system.includes(SKILL_NAME) || !system.includes(SKILL_DESCRIPTION)) {
     throw new Error("The next live request did not carry the learned skill");
@@ -353,7 +373,7 @@ try {
         ok: true,
         mockRequests: requests.length,
         projectFile: written,
-        learnedRule: PROJECT_RULE,
+        learnedRules: [PROJECT_RULE, PROJECT_RULE_2],
         learnedSkill: SKILL_NAME,
       },
       null,

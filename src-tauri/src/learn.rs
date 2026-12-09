@@ -225,22 +225,65 @@ pub fn parse_and_validate(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
+    let current_global_rules = db.global_rules_markdown()?;
+    let current_project_rules = project
+        .as_ref()
+        .map(|project| project.rules_markdown.clone())
+        .unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
+    let mut rule_operations: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     let mut items = Vec::with_capacity(proposal.items.len());
     for item in &proposal.items {
         let item = validate_item(item, project.as_ref())?;
-        let key = format!(
-            "{}:{}",
-            item.kind,
-            item.slug.clone().unwrap_or_else(|| "rule".into())
-        );
-        if !seen.insert(key) {
-            return Err(AppError::Other(format!(
-                "Learning proposal repeats the target {}",
-                item.kind
-            )));
+        if item.kind == "global_rule" || item.kind == "project_rule" {
+            if item.operation == "create" {
+                let current = if item.kind == "global_rule" {
+                    &current_global_rules
+                } else {
+                    &current_project_rules
+                };
+                if !current.trim().is_empty() {
+                    return Err(AppError::Other(format!(
+                        "Learning item {} cannot use operation \"create\" because existing rules are not empty; use \"append\" to add a rule or \"update\" to rewrite the document",
+                        item.kind
+                    )));
+                }
+            }
+            rule_operations
+                .entry(item.kind.clone())
+                .or_default()
+                .push(item.operation.clone());
+        } else {
+            let key = format!(
+                "{}:{}",
+                item.kind,
+                item.slug.clone().unwrap_or_else(|| "rule".into())
+            );
+            if !seen.insert(key) {
+                return Err(AppError::Other(format!(
+                    "Learning proposal repeats the target {}",
+                    item.kind
+                )));
+            }
         }
         items.push(item);
+    }
+    for (kind, operations) in &rule_operations {
+        let updates = operations
+            .iter()
+            .filter(|operation| operation.as_str() == "update")
+            .count();
+        if updates > 1 {
+            return Err(AppError::Other(format!(
+                "Learning proposal contains more than one update for the rule target {kind}"
+            )));
+        }
+        if updates > 0 && operations.len() > 1 {
+            return Err(AppError::Other(format!(
+                "Learning proposal mixes update with append/create for the rule target {kind}"
+            )));
+        }
     }
     Ok(LearningProposal {
         version: 1,
@@ -249,30 +292,64 @@ pub fn parse_and_validate(
     })
 }
 
+fn without_line_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn opening_fence_length(line: &str) -> Option<usize> {
+    let line = without_line_ending(line);
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let ticks = trimmed
+        .bytes()
+        .take_while(|character| *character == b'`')
+        .count();
+    if ticks < 3 {
+        return None;
+    }
+    if trimmed[ticks..].trim_end_matches([' ', '\t']) == PROPOSAL_FENCE {
+        Some(ticks)
+    } else {
+        None
+    }
+}
+
+fn is_closing_fence(line: &str, fence_length: usize) -> bool {
+    let trimmed = without_line_ending(line).trim();
+    trimmed.len() >= fence_length && trimmed.chars().all(|character| character == '`')
+}
+
 /// Extracts the first ```learning-proposal block from an assistant answer.
+/// Only a separate closing fence line with at least as many backticks as the
+/// opening fence terminates the block, so nested Markdown fences inside JSON
+/// string values are preserved.
 #[allow(dead_code)]
 pub fn extract_proposal(content: &str) -> Result<&str, AppError> {
-    let marker = format!("```{PROPOSAL_FENCE}");
-    let start = content
-        .find(&marker)
-        .ok_or_else(|| AppError::Other("No learning-proposal block found".into()))?;
-    let body_start = start + marker.len();
-    let rest = &content[body_start..];
-    let body_start = rest
-        .find('\n')
-        .map(|index| body_start + index + 1)
-        .ok_or_else(|| AppError::Other("The learning-proposal fence has no JSON line".into()))?;
-    let body = &content[body_start..];
-    let end = body
-        .find("```")
-        .ok_or_else(|| AppError::Other("Unclosed learning-proposal fence".into()))?;
-    let json = body[..end].trim();
-    if json.is_empty() {
-        return Err(AppError::Other(
-            "The learning-proposal block is empty".into(),
-        ));
+    let mut fence_length = None;
+    let mut body_start = 0;
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        if let Some(length) = fence_length {
+            if is_closing_fence(line, length) {
+                let json = content[body_start..line_start].trim();
+                if json.is_empty() {
+                    return Err(AppError::Other(
+                        "The learning-proposal block is empty".into(),
+                    ));
+                }
+                return Ok(json);
+            }
+        } else if let Some(length) = opening_fence_length(line) {
+            fence_length = Some(length);
+            body_start = offset;
+        }
     }
-    Ok(json)
+    match fence_length {
+        Some(_) => Err(AppError::Other("Unclosed learning-proposal fence".into())),
+        None => Err(AppError::Other("No learning-proposal block found".into())),
+    }
 }
 
 fn rule_target(session: &Session) -> String {
@@ -363,6 +440,7 @@ Rules:
 - Only G Harness stores are writable. Never reference ~/.pi, .pi/, AGENTS.md or CLAUDE.md.
 - project_* kinds require the current project; global_* kinds apply to every chat.
 - A skill/prompt create needs a lowercase ASCII slug or a name to derive it. update/append need the existing slug.
+- For global_rule and project_rule use operation: "append" to add a rule (multiple append items are allowed). Use operation: "update" only to rewrite the whole rules document. Never use operation: "create" for rules.
 - content must be complete Markdown, not a diff or a placeholder.
 - Prefer one precise rule or one small skill over a large document.
 
@@ -812,6 +890,41 @@ mod tests {
     }
 
     #[test]
+    fn extract_proposal_ignores_nested_code_fences_inside_content() {
+        let nested =
+            "# Release\n\n```bash\nnpm.cmd test\n```\n\n```html\n<button>Ship</button>\n```";
+        let json = json!({
+            "version": 1,
+            "summary": "nested fences",
+            "items": [{
+                "kind": "global_skill",
+                "operation": "create",
+                "slug": "release-skill",
+                "content": nested,
+                "rationale": "the live session contained real nested blocks",
+                "validation": "the next prompt lists the skill"
+            }]
+        })
+        .to_string();
+        let text = format!("Review.\n\n```learning-proposal\n{json}\n```\n");
+        let extracted = extract_proposal(&text).expect("fenced proposal");
+        let parsed: serde_json::Value = serde_json::from_str(extracted).expect("whole JSON");
+        assert_eq!(
+            parsed
+                .pointer("/items/0/content")
+                .and_then(|value| value.as_str()),
+            Some(nested)
+        );
+    }
+
+    #[test]
+    fn extract_proposal_respects_a_longer_outer_fence() {
+        let json = json!({"version": 1, "summary": "s", "items": []}).to_string();
+        let text = format!("Review.\n\n````learning-proposal\n{json}\n````\n");
+        assert_eq!(extract_proposal(&text).expect("fenced proposal"), json);
+    }
+
+    #[test]
     fn validation_requires_project_for_project_targets() {
         let db = Db::open_in_memory().expect("db");
         let session = session(&db, None);
@@ -884,6 +997,50 @@ mod tests {
     }
 
     #[test]
+    fn apply_appends_multiple_rules_in_order() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_rules("Existing rule.").unwrap();
+        let session = session(&db, None);
+        let json = proposal(&[
+            ("global_rule", "append", None, "First appended rule."),
+            ("global_rule", "append", None, "Second appended rule."),
+        ]);
+        let report = apply(&db, &session, &json).expect("apply");
+        assert_eq!(report.applied, 2);
+        assert_eq!(
+            db.global_rules_markdown().unwrap(),
+            "Existing rule.\n\nFirst appended rule.\n\nSecond appended rule."
+        );
+    }
+
+    #[test]
+    fn apply_rejects_create_that_would_overwrite_existing_rules() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_rules("Keep me.").unwrap();
+        let session = session(&db, None);
+        let json = proposal(&[("global_rule", "create", None, "Replace me.")]);
+        let error = apply(&db, &session, &json).expect_err("create must not overwrite");
+        let message = error.to_string();
+        assert!(
+            message.contains("append") && message.contains("update"),
+            "{message}"
+        );
+        assert_eq!(db.global_rules_markdown().unwrap(), "Keep me.");
+    }
+
+    #[test]
+    fn validation_rejects_mixed_rule_update_and_append() {
+        let db = Db::open_in_memory().expect("db");
+        let session = session(&db, None);
+        let json = proposal(&[
+            ("global_rule", "update", None, "Whole document."),
+            ("global_rule", "append", None, "Extra rule."),
+        ]);
+        let error = parse_and_validate(&db, &session, &json).expect_err("mixed rule operations");
+        assert!(error.to_string().contains("update"), "{error}");
+    }
+
+    #[test]
     fn a_failed_item_rolls_back_the_earlier_ones() {
         let db = Db::open_in_memory().expect("db");
         let session = session(&db, None);
@@ -913,6 +1070,25 @@ mod tests {
         let prompt = build_prompt(&db, &session, None).unwrap();
         assert!(prompt.contains("disabled-skill"), "{prompt}");
         assert!(prompt.contains("enabled=false"), "{prompt}");
+    }
+
+    #[test]
+    fn prompt_requires_append_or_update_for_rules() {
+        let db = Db::open_in_memory().expect("db");
+        let session = session(&db, None);
+        let prompt = build_prompt(&db, &session, None).unwrap();
+        assert!(
+            prompt.contains("For global_rule and project_rule use operation: \"append\""),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Use operation: \"update\" only to rewrite the whole rules document"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Never use operation: \"create\" for rules"),
+            "{prompt}"
+        );
     }
 
     #[test]

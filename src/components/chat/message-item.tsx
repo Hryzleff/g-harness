@@ -19,8 +19,9 @@ import {
 } from "@/components/reui/collapsible";
 import { isImageAttachment } from "@/lib/api";
 import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
+import { parseLearningProposal } from "@/lib/learning-proposal";
 import { useApp } from "@/lib/store";
-import type { ChatMessage, LearningProposal } from "@/lib/types";
+import type { ChatMessage } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
 import { Markdown } from "./markdown";
 import { ReadGroupCard } from "./read-group-card";
@@ -79,28 +80,6 @@ export function MessageItem({
   return <AssistantMessage message={message} modelName={modelName} />;
 }
 
-const PROPOSAL_RE = /```learning-proposal\s*\n([\s\S]*?)```/;
-
-function parseLearningProposal(
-  content: string,
-): { json: string; proposal: LearningProposal } | null {
-  const match = PROPOSAL_RE.exec(content);
-  if (!match) return null;
-  try {
-    const proposal = JSON.parse(match[1]) as LearningProposal;
-    if (
-      proposal?.version !== 1 ||
-      !Array.isArray(proposal.items) ||
-      proposal.items.length === 0
-    ) {
-      return null;
-    }
-    return { json: match[1].trim(), proposal };
-  } catch {
-    return null;
-  }
-}
-
 function proposalScope(kind: string): string {
   return kind.startsWith("global_") ? "Global" : "Project";
 }
@@ -152,9 +131,11 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   );
   const content = streaming && buffered ? buffered : message.content;
   const thinking = streaming && runThinking ? runThinking : (message.thinking ?? "");
-  const parsedProposal =
+  const proposalResult =
     !streaming && message.status !== "error" ? parseLearningProposal(content) : null;
-  const displayContent = content.replace(PROPOSAL_RE, "").trim();
+  const parsedProposal = proposalResult?.status === "valid" ? proposalResult : null;
+  const invalidProposal = proposalResult?.status === "invalid" ? proposalResult : null;
+  const displayContent = (proposalResult?.displayContent ?? content).trim();
   const errorText = message.error || content;
   // A turn that failed mid-stream still has an answer to show: render the text
   // and the failure note instead of replacing the whole message with the error.
@@ -246,6 +227,31 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </div>
         ) : !showBody && streaming ? (
           <TypingDots />
+        ) : null}
+
+        {invalidProposal ? (
+          <div className="mt-2.5 overflow-hidden rounded-lg border border-destructive/30 bg-destructive/5">
+            <div className="flex items-start gap-2 px-3 py-2.5">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
+              <div className="min-w-0 text-[0.8125rem] leading-relaxed">
+                <div className="font-medium text-foreground">
+                  Не удалось разобрать предложение обучения:{" "}
+                  <span className="font-normal text-muted-foreground">
+                    {invalidProposal.error}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <Collapsible defaultOpen={false} className="border-t border-destructive/20">
+              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
+                <ChevronDown className="size-3.5" />
+                <span>Исходник</span>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <pre className="max-h-[280px] overflow-auto whitespace-pre-wrap break-words border-t border-destructive/20 bg-background/40 px-3 py-2 font-mono text-xs leading-relaxed">{invalidProposal.source}</pre>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
         ) : null}
 
         {parsedProposal ? (

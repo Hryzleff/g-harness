@@ -1216,7 +1216,7 @@ fn native_learn_round_trip() {
     let _guard = e2e_lock();
     let proposal = json!({
         "version": 1,
-        "summary": "Keep citations and a small release check",
+        "summary": "Keep citations, the release order, and a small release check",
         "items": [
             {
                 "kind": "project_rule",
@@ -1226,12 +1226,19 @@ fn native_learn_round_trip() {
                 "validation": "the next request contains the rule"
             },
             {
+                "kind": "project_rule",
+                "operation": "append",
+                "content": "Run the release GUI gate after the unit gates.",
+                "rationale": "the release order was corrected in the same session",
+                "validation": "the next request contains both rules"
+            },
+            {
                 "kind": "project_skill",
                 "operation": "create",
                 "slug": "learned-check",
                 "name": "Learned Check",
                 "description": "A learned release check",
-                "content": "# Learned Check\n\nRun the gates.",
+                "content": "# Learned Check\n\n```bash\ncargo fmt --check\ncargo test --lib\n```\n\n```html\n<button data-testid=\"release\">Release</button>\n```\n",
                 "rationale": "the same check was repeated",
                 "validation": "the next request lists the skill"
             }
@@ -1273,13 +1280,10 @@ fn native_learn_round_trip() {
     };
     let json = extract_proposal(&answer).expect("proposal block");
     let report = apply_learning(&env.db, &session, json).expect("apply learning");
-    assert_eq!(report.applied, 2);
-    assert!(env
-        .db
-        .project(&project.id)
-        .unwrap()
-        .rules_markdown
-        .contains("Always cite the source"));
+    assert_eq!(report.applied, 3);
+    let rules = env.db.project(&project.id).unwrap().rules_markdown;
+    assert!(rules.contains("Always cite the source"), "{rules}");
+    assert!(rules.contains("Run the release GUI gate"), "{rules}");
     assert!(env
         .db
         .audit_events(20)
@@ -1294,6 +1298,7 @@ fn native_learn_round_trip() {
     let requests = server.requests();
     let system = system_message(&requests[1]);
     assert!(system.contains("Always cite the source"), "{system}");
+    assert!(system.contains("Run the release GUI gate"), "{system}");
     assert!(system.contains("Learned Check"), "{system}");
     assert!(system.contains("A learned release check"), "{system}");
 }
