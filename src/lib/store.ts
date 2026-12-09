@@ -40,6 +40,7 @@ import {
   type SessionStatus,
 } from "./session-runs";
 import { isUiScale } from "./types";
+import { composerDefaultsForProject } from "./project-defaults";
 
 type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
@@ -498,6 +499,12 @@ export const useApp = create<AppStore>()((set, get) => ({
       get().servers.filter((server) => server.enabled).map((server) => server.id),
     );
     const projectMcp = project?.mcpIds.filter((id) => enabled.has(id)) ?? [];
+    const defaults = composerDefaultsForProject({
+      project,
+      globalConnectionId: get().defaultConnectionId,
+      globalModelId: get().defaultModelId,
+      connections: get().modelConnections,
+    });
     set({
       activeSessionId: null,
       projectSettingsId: null,
@@ -506,10 +513,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      activeConnectionId: get().defaultConnectionId,
-      activeModelId: get().defaultModelId,
-      thinkingLevel: "medium",
-      executionMode: "smart",
+      activeConnectionId: defaults.connectionId,
+      activeModelId: defaults.modelId,
+      thinkingLevel: defaults.thinkingLevel,
+      executionMode: defaults.executionMode,
       sessionMcp:
         projectMcp.length > 0
           ? projectMcp
@@ -536,6 +543,12 @@ export const useApp = create<AppStore>()((set, get) => ({
       get().servers.filter((server) => server.enabled).map((server) => server.id),
     );
     const projectMcp = project?.mcpIds.filter((mcpId) => enabled.has(mcpId)) ?? [];
+    const defaults = composerDefaultsForProject({
+      project,
+      globalConnectionId: get().defaultConnectionId,
+      globalModelId: get().defaultModelId,
+      connections: get().modelConnections,
+    });
     set({
       activeProjectId: id,
       projectSettingsId: null,
@@ -545,10 +558,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
-      activeConnectionId: get().defaultConnectionId,
-      activeModelId: get().defaultModelId,
-      thinkingLevel: "medium",
-      executionMode: "smart",
+      activeConnectionId: defaults.connectionId,
+      activeModelId: defaults.modelId,
+      thinkingLevel: defaults.thinkingLevel,
+      executionMode: defaults.executionMode,
       sessionMcp:
         projectMcp.length > 0
           ? projectMcp

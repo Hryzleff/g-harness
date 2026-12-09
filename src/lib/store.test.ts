@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatMessage,
   McpServer,
+  ModelConnection,
   Project,
   ProjectContextBreakdown,
   PromptRecord,
@@ -103,6 +104,23 @@ function skillRow(overrides: Partial<Skill> = {}): Skill {
     enabled: false,
     path: null,
     modifiedAt: null,
+    ...overrides,
+  };
+}
+
+function connectionRow(overrides: Partial<ModelConnection> = {}): ModelConnection {
+  return {
+    id: "c1",
+    name: "Global",
+    provider: "custom",
+    protocol: "openai-completions",
+    baseUrl: "http://localhost",
+    apiKey: "",
+    apiKeySet: false,
+    models: ["m1"],
+    defaultModelId: "m1",
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -1378,6 +1396,56 @@ describe("hermetic skill, rules, and prompt state", () => {
 
     expect(mocks.listPrompts).not.toHaveBeenCalled();
     expect(useApp.getState().prompts).toEqual([existing]);
+  });
+});
+
+describe("project profile composer defaults", () => {
+  it("applies project defaults on select and keeps them for a new chat", async () => {
+    const project = projectRow({
+      defaultConnectionId: "c2",
+      defaultModelId: "m2",
+      defaultThinkingLevel: "high",
+      defaultExecutionMode: "auto",
+    });
+    useApp.setState({
+      projects: [project],
+      modelConnections: [
+        connectionRow(),
+        connectionRow({
+          id: "c2",
+          name: "Project",
+          models: ["m2"],
+          defaultModelId: "m2",
+        }),
+      ],
+      defaultConnectionId: "c1",
+      defaultModelId: "m1",
+      activeConnectionId: "c1",
+      activeModelId: "m1",
+      thinkingLevel: "low",
+      executionMode: "manual",
+      servers: [],
+    });
+
+    await useApp.getState().selectProject("p1");
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p1",
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
+
+    useApp.getState().newChat();
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p1",
+      activeConnectionId: "c2",
+      activeModelId: "m2",
+      thinkingLevel: "high",
+      executionMode: "auto",
+    });
   });
 });
 
