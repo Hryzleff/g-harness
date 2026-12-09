@@ -773,13 +773,9 @@ fn session_turn_plan(db: &Db, session_id: &str) -> Result<TurnPlan, AppError> {
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let mcp_ids = mcp_registry::effective_mcp_ids(
-        &session.mcp_ids,
-        project
-            .as_ref()
-            .map(|project| project.mcp_ids.as_slice())
-            .unwrap_or_default(),
-    );
+    // The stored session list is authoritative; an explicit empty selection
+    // means the wake-up exposes no MCP servers.
+    let mcp_ids = session.mcp_ids.clone();
     let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
     Ok(TurnPlan {
         session_id: session.id.clone(),
@@ -4070,6 +4066,74 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_turn_plan_uses_only_the_stored_mcp_selection() {
+        let db = Db::open_in_memory().expect("db");
+        for id in ["mcp-one", "mcp-two"] {
+            db.upsert_mcp_server(&McpServerInput {
+                id: Some(id.into()),
+                name: format!("{id} server"),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+            })
+            .expect("server");
+        }
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "MCP".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: vec!["mcp-one".into(), "mcp-two".into()],
+            })
+            .expect("project");
+        let session = db
+            .insert_session(&crate::db::NewSession {
+                title: "MCP chat",
+                connection_id: "local",
+                model_id: "test-model",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+
+        let empty = session_turn_plan(&db, &session.id).expect("empty plan");
+        assert!(empty.mcp_ids.is_empty());
+        assert!(
+            empty.servers.is_empty(),
+            "a stored empty selection must not fall back to project MCP when preparing a turn"
+        );
+
+        db.set_session_mcp(&session.id, &["mcp-two".to_string()])
+            .expect("select one");
+        let one = session_turn_plan(&db, &session.id).expect("one plan");
+        assert_eq!(one.mcp_ids, vec!["mcp-two".to_string()]);
+        let ids: Vec<&str> = one
+            .servers
+            .iter()
+            .map(|server| server.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["mcp-two"], "only the stored server may spawn");
+
+        db.set_session_mcp(&session.id, &[]).expect("clear");
+        assert!(
+            db.get_session(&session.id)
+                .expect("session")
+                .mcp_ids
+                .is_empty(),
+            "an explicit empty selection persists as empty"
+        );
+        let cleared = session_turn_plan(&db, &session.id).expect("cleared plan");
+        assert!(cleared.servers.is_empty());
+        assert!(cleared.mcp_ids.is_empty());
     }
 
     #[test]

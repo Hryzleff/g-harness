@@ -1740,13 +1740,10 @@ pub async fn send_prompt(
             .unwrap_or(&empty_overrides),
     )?;
 
-    let mcp_ids = mcp_registry::effective_mcp_ids(
-        &session.mcp_ids,
-        project
-            .as_ref()
-            .map(|project| project.mcp_ids.as_slice())
-            .unwrap_or_default(),
-    );
+    // The stored session selection is authoritative. An explicit empty list
+    // means "no MCP servers"; project defaults apply only when a chat is
+    // created, never at spawn time.
+    let mcp_ids = session.mcp_ids.clone();
     let snapshot = customizations::build_session(&db, project.as_ref(), &mcp_ids)?;
     let working_dir = snapshot.working_dir;
     // `/skill:` puts the active skill into *this turn's* prompt. It must not
@@ -2265,13 +2262,7 @@ fn fallback_prompt_components(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let mcp_ids = mcp_registry::effective_mcp_ids(
-        &session.mcp_ids,
-        project
-            .as_ref()
-            .map(|project| project.mcp_ids.as_slice())
-            .unwrap_or_default(),
-    );
+    let mcp_ids = session.mcp_ids.clone();
     let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
     let addendum = snapshot.system_prompt;
     let servers = mcp_registry::active_servers(db, &mcp_ids)?;
@@ -2462,16 +2453,11 @@ fn build_context_preview(
         Some(project_id) => Some(db.project(project_id)?),
         None => None,
     };
-    let mcp_ids = mcp_registry::effective_mcp_ids(
-        &input.mcp_ids,
-        project
-            .as_ref()
-            .map(|project| project.mcp_ids.as_slice())
-            .unwrap_or_default(),
-    );
-    let snapshot = customizations::build_session(db, project.as_ref(), &mcp_ids)?;
+    // The preview names exactly the selection the composer holds; an empty
+    // explicit selection previews no MCP even inside a project.
+    let snapshot = customizations::build_session(db, project.as_ref(), &input.mcp_ids)?;
     let addendum = snapshot.system_prompt;
-    let servers = mcp_registry::active_servers(db, &mcp_ids)?;
+    let servers = mcp_registry::active_servers(db, &input.mcp_ids)?;
     let empty_overrides = std::collections::BTreeMap::new();
     let builtin_policy = builtin::policy_for(
         db,
@@ -3258,6 +3244,130 @@ mod tests {
     }
 
     #[test]
+    fn create_session_copies_project_mcp_defaults_only_for_empty_input() {
+        let db = Db::open_in_memory().expect("db");
+        let connection = profile_connection(&db, &["only-model"], "only-model");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "MCP".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: vec!["mcp-one".into(), "mcp-two".into()],
+            })
+            .expect("project");
+        let input = |mcp_ids: Vec<String>| CreateSessionInput {
+            title: None,
+            connection_id: connection.id.clone(),
+            model_id: "only-model".into(),
+            thinking_level: "medium".into(),
+            execution_mode: "smart".into(),
+            mcp_ids,
+            project_id: Some(project.id.clone()),
+        };
+
+        let defaulted = create_session_for(&db, input(Vec::new())).expect("defaults");
+        assert_eq!(
+            defaulted.mcp_ids,
+            vec!["mcp-one".to_string(), "mcp-two".to_string()],
+            "a new chat with an empty initial selection inherits the project MCP defaults"
+        );
+
+        let explicit = create_session_for(&db, input(vec!["mcp-two".into()])).expect("explicit");
+        assert_eq!(
+            explicit.mcp_ids,
+            vec!["mcp-two".to_string()],
+            "an initial selection is stored verbatim"
+        );
+    }
+
+    #[test]
+    fn empty_session_mcp_selection_spawns_no_project_servers() {
+        let db = Db::open_in_memory().expect("db");
+        let (project, session) =
+            mcp_project_chat(&db, &["mcp-one", "mcp-two"], &["mcp-one", "mcp-two"], &[]);
+        let baseline = baseline_tool_tokens(&db);
+
+        let (_, _, runtime_tools) =
+            fallback_prompt_components(&db, &session).expect("runtime estimate");
+        assert_eq!(
+            runtime_tools, baseline,
+            "a stored empty selection must not fall back to project MCP at prompt time"
+        );
+
+        let preview = build_context_preview(
+            &db,
+            &ContextPreviewInput {
+                connection_id: String::new(),
+                model_id: String::new(),
+                project_id: Some(project.id.clone()),
+                mcp_ids: Vec::new(),
+                execution_mode: "smart".into(),
+            },
+        )
+        .expect("preview");
+        assert_eq!(
+            preview.usage.tools_tokens, baseline,
+            "an empty explicit preview selection must name no MCP servers"
+        );
+
+        let context =
+            customizations::build_session(&db, Some(&project), &session.mcp_ids).expect("context");
+        assert!(
+            context.breakdown.mcp_tools.items.is_empty(),
+            "the context breakdown must have no MCP entries: {:?}",
+            context.breakdown.mcp_tools.items
+        );
+    }
+
+    #[test]
+    fn one_session_mcp_id_uses_only_that_server() {
+        let db = Db::open_in_memory().expect("db");
+        let (project, session) = mcp_project_chat(
+            &db,
+            &["mcp-one", "mcp-two"],
+            &["mcp-one", "mcp-two"],
+            &["mcp-one", "mcp-two"],
+        );
+        let baseline = baseline_tool_tokens(&db);
+        let (_, _, both_tools) =
+            fallback_prompt_components(&db, &session).expect("two-server estimate");
+        assert!(both_tools > baseline);
+
+        db.set_session_mcp(&session.id, &["mcp-one".to_string()])
+            .expect("select one");
+        let session = db.get_session(&session.id).expect("reload");
+        let (_, _, one_tools) = fallback_prompt_components(&db, &session).expect("one estimate");
+        assert!(
+            one_tools > baseline && one_tools < both_tools,
+            "the run must expose one server, not the two project defaults: {one_tools} vs {baseline}/{both_tools}"
+        );
+
+        let preview = build_context_preview(
+            &db,
+            &ContextPreviewInput {
+                connection_id: String::new(),
+                model_id: String::new(),
+                project_id: Some(project.id.clone()),
+                mcp_ids: vec!["mcp-one".into()],
+                execution_mode: "smart".into(),
+            },
+        )
+        .expect("preview");
+        assert_eq!(preview.usage.tools_tokens, one_tools);
+
+        let context =
+            customizations::build_session(&db, Some(&project), &session.mcp_ids).expect("context");
+        let labels: Vec<&str> = context
+            .breakdown
+            .mcp_tools
+            .items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["mcp-one server"]);
+    }
+
+    #[test]
     fn create_session_rejects_invalid_resolved_defaults() {
         let db = Db::open_in_memory().expect("db");
         let error = create_session_for(
@@ -3359,6 +3469,59 @@ mod tests {
             mcp_ids: Vec::new(),
             project_id: Some(project_id.to_string()),
         }
+    }
+
+    /// An enabled MCP catalog entry plus a project naming `project_mcp_ids` and
+    /// a chat whose stored selection is `session_mcp_ids`.
+    fn mcp_project_chat(
+        db: &Db,
+        server_ids: &[&str],
+        project_mcp_ids: &[&str],
+        session_mcp_ids: &[&str],
+    ) -> (crate::models::Project, Session) {
+        for id in server_ids {
+            db.upsert_mcp_server(&McpServerInput {
+                id: Some((*id).into()),
+                name: format!("{id} server"),
+                transport: "stdio".into(),
+                command: Some("node".into()),
+                args: Vec::new(),
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+            })
+            .expect("server");
+        }
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "MCP project".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: project_mcp_ids.iter().map(|id| id.to_string()).collect(),
+            })
+            .expect("project");
+        let stored: Vec<String> = session_mcp_ids.iter().map(|id| id.to_string()).collect();
+        let session = db
+            .insert_session(&NewSession {
+                title: "MCP chat",
+                connection_id: "local",
+                model_id: "test-model",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &stored,
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        (project, session)
+    }
+
+    /// Tool tokens of the same prompt machinery with no MCP servers at all.
+    fn baseline_tool_tokens(db: &Db) -> u64 {
+        let empty_overrides = std::collections::BTreeMap::new();
+        let policy = builtin::policy_for(db, &empty_overrides).expect("policy");
+        let prompt = pi_bridge::build_system_text(&[], "", None, &policy, "smart");
+        pi_bridge::estimate_prompt_components(&prompt, "").2
     }
 
     #[test]
@@ -3809,7 +3972,7 @@ mod tests {
     fn side_questions_build_context_without_mcp() {
         let source = include_str!("commands.rs");
         let body = command_body(source, "run_side_question");
-        for forbidden in ["effective_mcp_ids", "active_servers", "servers:"] {
+        for forbidden in ["active_servers", "servers:"] {
             assert!(
                 !body.contains(forbidden),
                 "run_side_question must not plumb MCP into /btw: found {forbidden}"

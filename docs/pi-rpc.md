@@ -267,10 +267,14 @@ automatically; existing rows are never replaced. Malformed JSON or a missing ser
 with an explicit error; an entry with neither `url` nor `command` fails naming the offending
 server key.
 
-For each chat, only the enabled servers selected for that session are written to
-`<agent-dir>/mcp.json`. The built-in `harness-memory` server is the same binary running with
-`--mcp-memory` and provides the `search_sessions` tool. `${...}` placeholders in the MCP config
-are expanded from the `pi` process environment.
+For each chat, only the enabled servers selected for that chat are written to
+`<agent-dir>/mcp.json`. The stored per-chat selection is authoritative: an explicit empty
+selection means no MCP servers, even when the chat belongs to a project with MCP defaults.
+Project MCP defaults apply only at chat creation, when the initial selection is empty (or when
+the caller names those servers explicitly in that initial selection); after creation, changing
+the selection replaces the stored list. The built-in `harness-memory` server is the same binary
+running with `--mcp-memory` and provides the `search_sessions` tool. `${...}` placeholders in the
+MCP config are expanded from the `pi` process environment.
 
 ```json
 {
