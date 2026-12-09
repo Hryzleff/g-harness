@@ -3980,6 +3980,32 @@ mod tests {
         }
     }
 
+    /// `send_prompt` is the only path that actually spawns a chat turn, and the
+    /// preview/estimate tests cannot see it. Pin its MCP selection to the stored
+    /// session list: an empty stored list must stay empty, never fall back to
+    /// the project profile. Body-scoped, so a matching use in another command
+    /// cannot satisfy the guard.
+    #[test]
+    fn send_prompt_uses_only_the_stored_mcp_selection() {
+        let source = include_str!("commands.rs");
+        let body = command_body(source, "send_prompt");
+        assert!(
+            body.contains("let mcp_ids = session.mcp_ids.clone();"),
+            "send_prompt must select MCP from the stored session.mcp_ids"
+        );
+        assert_eq!(
+            body.matches("mcp_ids.clone()").count(),
+            1,
+            "send_prompt must not clone a second, project-derived MCP list"
+        );
+        for forbidden in ["effective_mcp_ids", "project.mcp_ids"] {
+            assert!(
+                !body.contains(forbidden),
+                "send_prompt must not fall back to project MCP: found {forbidden}"
+            );
+        }
+    }
+
     /// Source text of one top-level command function, from its signature to its
     /// closing brace. Line-based because rustfmt keeps top-level items at column
     /// zero; this keeps the guard from inspecting a neighbouring command.
