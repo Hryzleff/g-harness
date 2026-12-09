@@ -282,6 +282,15 @@ pub(crate) fn invalidate_project_context(
     });
 }
 
+/// Runs after a model-visible mutation is persisted: restart the live context
+/// first, then write the audit row at most once. Auditing is diagnostics; a
+/// failed insert must neither fail the command nor delay the restart that makes
+/// the new configuration take effect.
+fn invalidate_then_audit(invalidate: impl FnOnce(), audit: impl FnOnce() -> Result<(), AppError>) {
+    invalidate();
+    let _ = audit();
+}
+
 /// Prompt block of one `/skill:` turn: the activated skill sits above the user's
 /// arguments in the turn prompt. It must never go into the spawn-time context:
 /// that text is hashed into `ConfigRevision` (`rules_text`), so a skill there
@@ -632,13 +641,17 @@ pub fn move_session_to_project(
     state
         .db
         .set_session_project(&session_id, project_id.as_deref())?;
-    state.db.log_audit(
-        Some(&session_id),
-        project_id.as_deref(),
-        "session_moved",
-        "",
-    )?;
-    invalidate_session_context(&app, &state, &session_id);
+    invalidate_then_audit(
+        || invalidate_session_context(&app, &state, &session_id),
+        || {
+            state.db.log_audit(
+                Some(&session_id),
+                project_id.as_deref(),
+                "session_moved",
+                "",
+            )
+        },
+    );
     Ok(())
 }
 
@@ -688,18 +701,22 @@ pub fn update_project(
         state.db.model_connection(connection_id)?;
     }
     let project = state.db.update_project(&project_id, &input)?;
-    invalidate_project_context(&app, &state, Some(&project.id));
-    let _ = state.db.log_audit(
-        None,
-        Some(&project.id),
-        "project_updated",
-        &serde_json::json!({
-            "rulesChars": project.rules_markdown.chars().count(),
-            "rulesBudget": project.rules_token_budget,
-            "customizationsBudget": project.customizations_token_budget,
-            "inheritGlobalRules": project.inherit_global_rules
-        })
-        .to_string(),
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, Some(&project.id)),
+        || {
+            state.db.log_audit(
+                None,
+                Some(&project.id),
+                "project_updated",
+                &serde_json::json!({
+                    "rulesChars": project.rules_markdown.chars().count(),
+                    "rulesBudget": project.rules_token_budget,
+                    "customizationsBudget": project.customizations_token_budget,
+                    "inheritGlobalRules": project.inherit_global_rules
+                })
+                .to_string(),
+            )
+        },
     );
     Ok(project)
 }
@@ -734,13 +751,17 @@ pub fn set_global_rules(
     markdown: String,
 ) -> Result<(), AppError> {
     state.db.set_global_rules(&markdown)?;
-    state.db.log_audit(
-        None,
-        None,
-        "global_rules_updated",
-        &serde_json::json!({ "chars": markdown.chars().count() }).to_string(),
-    )?;
-    invalidate_project_context(&app, &state, None);
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, None),
+        || {
+            state.db.log_audit(
+                None,
+                None,
+                "global_rules_updated",
+                &serde_json::json!({ "chars": markdown.chars().count() }).to_string(),
+            )
+        },
+    );
     Ok(())
 }
 
@@ -758,13 +779,17 @@ pub fn toggle_project_rule_file(
     state
         .db
         .set_project_rule_file_disabled(&project_id, &path, !enabled)?;
-    state.db.log_audit(
-        None,
-        Some(&project_id),
-        "rule_file_toggled",
-        &serde_json::json!({ "path": path, "enabled": enabled }).to_string(),
-    )?;
-    invalidate_project_context(&app, &state, Some(&project_id));
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, Some(&project_id)),
+        || {
+            state.db.log_audit(
+                None,
+                Some(&project_id),
+                "rule_file_toggled",
+                &serde_json::json!({ "path": path, "enabled": enabled }).to_string(),
+            )
+        },
+    );
     Ok(())
 }
 
@@ -778,13 +803,17 @@ pub fn set_project_inherit_global_rules(
     state
         .db
         .set_project_inherit_global_rules(&project_id, inherit)?;
-    state.db.log_audit(
-        None,
-        Some(&project_id),
-        "rules_inheritance_changed",
-        if inherit { "1" } else { "0" },
-    )?;
-    invalidate_project_context(&app, &state, Some(&project_id));
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, Some(&project_id)),
+        || {
+            state.db.log_audit(
+                None,
+                Some(&project_id),
+                "rules_inheritance_changed",
+                if inherit { "1" } else { "0" },
+            )
+        },
+    );
     Ok(())
 }
 
@@ -795,17 +824,22 @@ pub fn delete_project(
     project_id: String,
 ) -> Result<(), AppError> {
     // The FK clears `sessions.project_id`; collect the chats before the delete
-    // so they can be restarted against the global profile.
-    let affected = state
-        .db
-        .list_sessions(None, None)
-        .map(|sessions| affected_session_ids(&sessions, Some(&project_id)))
-        .unwrap_or_default();
+    // so they can be restarted against the global profile. An unreadable session
+    // list falls back to every live chat instead of restarting none.
+    let affected = invalidation_session_ids(
+        state.db.list_sessions(None, None),
+        || state.pool.live_session_ids(),
+        Some(&project_id),
+    );
     state.db.delete_project(&project_id)?;
-    state
-        .db
-        .log_audit(None, None, "project_deleted", &project_id)?;
-    invalidate_session_ids(&app, &state, affected);
+    invalidate_then_audit(
+        || invalidate_session_ids(&app, &state, affected),
+        || {
+            state
+                .db
+                .log_audit(None, None, "project_deleted", &project_id)
+        },
+    );
     Ok(())
 }
 
@@ -818,10 +852,14 @@ pub fn add_project_folder(
 ) -> Result<Project, AppError> {
     let folder = normalize_folder(&folder_path)?;
     let project = state.db.add_project_folder(&project_id, &folder)?;
-    state
-        .db
-        .log_audit(None, Some(&project_id), "folder_added", &folder)?;
-    invalidate_project_context(&app, &state, Some(&project_id));
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, Some(&project_id)),
+        || {
+            state
+                .db
+                .log_audit(None, Some(&project_id), "folder_added", &folder)
+        },
+    );
     Ok(project)
 }
 
@@ -912,12 +950,6 @@ fn delete_skill_for(db: &Db, skill_id: &str) -> Result<(), AppError> {
         }
         _ => {}
     }
-    db.log_audit(
-        None,
-        skill.project_id.as_deref(),
-        "skill_deleted",
-        &skill.name,
-    )?;
     Ok(())
 }
 
@@ -926,7 +958,6 @@ fn fork_skill_to_project_for(db: &Db, skill_id: &str, project_id: &str) -> Resul
     let forked = crate::skills::fork_to_project(db.config_dir(), &projects, skill_id, project_id)?;
     db.set_project_skill_enabled(project_id, skill_id, false)?;
     db.set_project_skill_enabled(project_id, &forked.id, true)?;
-    db.log_audit(None, Some(project_id), "skill_forked", &forked.name)?;
     with_enablement(db, forked)
 }
 
@@ -974,14 +1005,18 @@ pub fn create_skill(
         &input.description,
         &input.instructions,
     )?;
-    state.db.log_audit(
-        None,
-        skill.project_id.as_deref(),
-        "skill_created",
-        &skill.name,
-    )?;
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, skill.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                skill.project_id.as_deref(),
+                "skill_created",
+                &skill.name,
+            )
+        },
+    );
     let skill = with_enablement(&state.db, skill)?;
-    invalidate_project_context(&app, &state, skill.project_id.as_deref());
     Ok(skill)
 }
 
@@ -1000,14 +1035,18 @@ pub fn update_skill(
         &input.description,
         &input.instructions,
     )?;
-    state.db.log_audit(
-        None,
-        skill.project_id.as_deref(),
-        "skill_updated",
-        &skill.name,
-    )?;
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, skill.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                skill.project_id.as_deref(),
+                "skill_updated",
+                &skill.name,
+            )
+        },
+    );
     let skill = with_enablement(&state.db, skill)?;
-    invalidate_project_context(&app, &state, skill.project_id.as_deref());
     Ok(skill)
 }
 
@@ -1020,7 +1059,17 @@ pub fn delete_skill(
     let projects = state.db.projects()?;
     let (skill, _) = crate::skills::resolve_skill(state.db.config_dir(), &projects, &skill_id)?;
     delete_skill_for(&state.db, &skill_id)?;
-    invalidate_project_context(&app, &state, skill.project_id.as_deref());
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, skill.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                skill.project_id.as_deref(),
+                "skill_deleted",
+                &skill.name,
+            )
+        },
+    );
     Ok(())
 }
 
@@ -1033,14 +1082,18 @@ pub fn duplicate_skill(
 ) -> Result<Skill, AppError> {
     let projects = state.db.projects()?;
     let skill = crate::skills::duplicate(state.db.config_dir(), &projects, &skill_id, &new_slug)?;
-    state.db.log_audit(
-        None,
-        skill.project_id.as_deref(),
-        "skill_duplicated",
-        &skill.name,
-    )?;
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, skill.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                skill.project_id.as_deref(),
+                "skill_duplicated",
+                &skill.name,
+            )
+        },
+    );
     let skill = with_enablement(&state.db, skill)?;
-    invalidate_project_context(&app, &state, skill.project_id.as_deref());
     Ok(skill)
 }
 
@@ -1066,14 +1119,18 @@ pub fn import_skill_file(
         Path::new(&source_path),
         slug.as_deref(),
     )?;
-    state.db.log_audit(
-        None,
-        skill.project_id.as_deref(),
-        "skill_imported",
-        &skill.name,
-    )?;
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, skill.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                skill.project_id.as_deref(),
+                "skill_imported",
+                &skill.name,
+            )
+        },
+    );
     let skill = with_enablement(&state.db, skill)?;
-    invalidate_project_context(&app, &state, skill.project_id.as_deref());
     Ok(skill)
 }
 
@@ -1085,7 +1142,14 @@ pub fn fork_skill_to_project(
     project_id: String,
 ) -> Result<Skill, AppError> {
     let skill = fork_skill_to_project_for(&state.db, &skill_id, &project_id)?;
-    invalidate_project_context(&app, &state, Some(&project_id));
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, Some(&project_id)),
+        || {
+            state
+                .db
+                .log_audit(None, Some(&project_id), "skill_forked", &skill.name)
+        },
+    );
     Ok(skill)
 }
 
@@ -1152,13 +1216,17 @@ pub fn create_prompt(
         input.argument_hint.as_deref(),
         &input.body,
     )?;
-    state.db.log_audit(
-        None,
-        prompt.project_id.as_deref(),
-        "prompt_created",
-        &prompt.name,
-    )?;
-    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, prompt.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                prompt.project_id.as_deref(),
+                "prompt_created",
+                &prompt.name,
+            )
+        },
+    );
     Ok(prompt)
 }
 
@@ -1177,13 +1245,17 @@ pub fn update_prompt(
         input.argument_hint.as_deref(),
         &input.body,
     )?;
-    state.db.log_audit(
-        None,
-        prompt.project_id.as_deref(),
-        "prompt_updated",
-        &prompt.name,
-    )?;
-    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, prompt.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                prompt.project_id.as_deref(),
+                "prompt_updated",
+                &prompt.name,
+            )
+        },
+    );
     Ok(prompt)
 }
 
@@ -1195,13 +1267,17 @@ pub fn delete_prompt(
 ) -> Result<(), AppError> {
     let projects = state.db.projects()?;
     let prompt = crate::slash::delete_prompt(state.db.config_dir(), &projects, &prompt_id)?;
-    state.db.log_audit(
-        None,
-        prompt.project_id.as_deref(),
-        "prompt_deleted",
-        &prompt.name,
-    )?;
-    invalidate_project_context(&app, &state, prompt.project_id.as_deref());
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, prompt.project_id.as_deref()),
+        || {
+            state.db.log_audit(
+                None,
+                prompt.project_id.as_deref(),
+                "prompt_deleted",
+                &prompt.name,
+            )
+        },
+    );
     Ok(())
 }
 
@@ -1241,8 +1317,10 @@ pub fn upsert_mcp_server(
     input: McpServerInput,
 ) -> Result<McpServer, AppError> {
     let server = state.db.upsert_mcp_server(&input)?;
-    state.db.log_audit(None, None, "mcp_saved", &server.id)?;
-    invalidate_project_context(&app, &state, None);
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, None),
+        || state.db.log_audit(None, None, "mcp_saved", &server.id),
+    );
     Ok(server)
 }
 
@@ -1253,23 +1331,16 @@ pub fn delete_mcp_server(
     server_id: String,
 ) -> Result<(), AppError> {
     state.db.delete_mcp_server(&server_id)?;
-    state.db.log_audit(None, None, "mcp_deleted", &server_id)?;
-    invalidate_project_context(&app, &state, None);
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, None),
+        || state.db.log_audit(None, None, "mcp_deleted", &server_id),
+    );
     Ok(())
 }
 
 fn import_mcp_json_for(db: &Db, json: &str) -> Result<Vec<McpServer>, AppError> {
     let parsed = mcp_registry::parse_mcp_json(json)?;
-    let saved = db.upsert_mcp_servers(&parsed)?;
-    if !saved.is_empty() {
-        db.log_audit(
-            None,
-            None,
-            "mcp_imported",
-            &format!("{} server(s)", saved.len()),
-        )?;
-    }
-    Ok(saved)
+    db.upsert_mcp_servers(&parsed)
 }
 
 /// Appends pasted MCP servers to the owned catalog. Every import gets fresh
@@ -1283,7 +1354,17 @@ pub fn import_mcp_json(
 ) -> Result<Vec<McpServer>, AppError> {
     let saved = import_mcp_json_for(&state.db, &json)?;
     if !saved.is_empty() {
-        invalidate_project_context(&app, &state, None);
+        invalidate_then_audit(
+            || invalidate_project_context(&app, &state, None),
+            || {
+                state.db.log_audit(
+                    None,
+                    None,
+                    "mcp_imported",
+                    &format!("{} server(s)", saved.len()),
+                )
+            },
+        );
     }
     Ok(saved)
 }
@@ -1296,10 +1377,14 @@ pub fn set_builtin_tool_enabled(
     enabled: bool,
 ) -> Result<(), AppError> {
     builtin::set_enabled(&state.db, &tool_id, enabled)?;
-    state
-        .db
-        .log_audit(None, None, "builtin_tool", &format!("{tool_id}: {enabled}"))?;
-    invalidate_project_context(&app, &state, None);
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, None),
+        || {
+            state
+                .db
+                .log_audit(None, None, "builtin_tool", &format!("{tool_id}: {enabled}"))
+        },
+    );
     Ok(())
 }
 
@@ -1419,10 +1504,14 @@ pub fn upsert_model_connection(
     input: ModelConnectionInput,
 ) -> Result<ModelConnection, AppError> {
     let connection = state.db.upsert_model_connection(&input)?;
-    invalidate_connection_context(&app, &state, &connection.id);
-    let _ = state
-        .db
-        .log_audit(None, None, "model_connection_saved", &connection.id);
+    invalidate_then_audit(
+        || invalidate_connection_context(&app, &state, &connection.id),
+        || {
+            state
+                .db
+                .log_audit(None, None, "model_connection_saved", &connection.id)
+        },
+    );
     Ok(connection)
 }
 
@@ -1433,10 +1522,14 @@ pub fn delete_model_connection(
     connection_id: String,
 ) -> Result<(), AppError> {
     state.db.delete_model_connection(&connection_id)?;
-    invalidate_connection_context(&app, &state, &connection_id);
-    let _ = state
-        .db
-        .log_audit(None, None, "model_connection_deleted", &connection_id);
+    invalidate_then_audit(
+        || invalidate_connection_context(&app, &state, &connection_id),
+        || {
+            state
+                .db
+                .log_audit(None, None, "model_connection_deleted", &connection_id)
+        },
+    );
     Ok(())
 }
 
@@ -1482,12 +1575,16 @@ pub fn set_session_goal(
     state.db.set_session_goal(&session_id, goal.as_deref())?;
     let session = state.db.get_session(&session_id)?;
     // The goal is the top layer of the system prompt and part of the revision.
-    invalidate_session_context(&app, &state, &session_id);
-    let _ = state.db.log_audit(
-        Some(&session_id),
-        session.project_id.as_deref(),
-        "session_goal",
-        goal.as_deref().unwrap_or(""),
+    invalidate_then_audit(
+        || invalidate_session_context(&app, &state, &session_id),
+        || {
+            state.db.log_audit(
+                Some(&session_id),
+                session.project_id.as_deref(),
+                "session_goal",
+                goal.as_deref().unwrap_or(""),
+            )
+        },
     );
     Ok(session)
 }
@@ -3759,111 +3856,123 @@ mod tests {
         let wiring: &[(&str, &str)] = &[
             (
                 "create_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
             ),
             (
                 "update_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
             ),
             (
                 "delete_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
             ),
             (
                 "duplicate_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
             ),
             (
                 "import_skill_file",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
             ),
             (
                 "fork_skill_to_project",
-                "invalidate_project_context(&app, &state, Some(&project_id));",
+                "invalidate_project_context(&app, &state, Some(&project_id))",
             ),
             (
                 "toggle_global_skill",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "toggle_project_skill",
-                "invalidate_project_context(&app, &state, Some(&project_id));",
+                "invalidate_project_context(&app, &state, Some(&project_id))",
             ),
             (
                 "create_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
             ),
             (
                 "update_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
             ),
             (
                 "delete_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref());",
+                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
             ),
             (
                 "import_mcp_json",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "upsert_mcp_server",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "delete_mcp_server",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "set_mcp_enabled",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "set_global_rules",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
+            ),
+            (
+                "move_session_to_project",
+                "invalidate_session_context(&app, &state, &session_id)",
+            ),
+            (
+                "delete_project",
+                "invalidate_session_ids(&app, &state, affected)",
+            ),
+            (
+                "add_project_folder",
+                "invalidate_project_context(&app, &state, Some(&project_id))",
             ),
             (
                 "update_project",
-                "invalidate_project_context(&app, &state, Some(&project.id));",
+                "invalidate_project_context(&app, &state, Some(&project.id))",
             ),
             (
                 "toggle_project_rule_file",
-                "invalidate_project_context(&app, &state, Some(&project_id));",
+                "invalidate_project_context(&app, &state, Some(&project_id))",
             ),
             (
                 "set_project_inherit_global_rules",
-                "invalidate_project_context(&app, &state, Some(&project_id));",
+                "invalidate_project_context(&app, &state, Some(&project_id))",
             ),
             (
                 "set_builtin_tool_enabled",
-                "invalidate_project_context(&app, &state, None);",
+                "invalidate_project_context(&app, &state, None)",
             ),
             (
                 "set_session_thinking",
-                "invalidate_session_context(&app, &state, &session_id);",
+                "invalidate_session_context(&app, &state, &session_id)",
             ),
             (
                 "set_session_execution_mode",
-                "invalidate_session_context(&app, &state, &session_id);",
+                "invalidate_session_context(&app, &state, &session_id)",
             ),
             (
                 "set_session_mcp",
-                "invalidate_session_context(&app, &state, &session_id);",
+                "invalidate_session_context(&app, &state, &session_id)",
             ),
             (
                 "set_session_model",
-                "restart_session_context(&app, &state, &session_id, \"the model was switched\");",
+                "restart_session_context(&app, &state, &session_id, \"the model was switched\")",
             ),
             (
                 "set_session_goal",
-                "invalidate_session_context(&app, &state, &session_id);",
+                "invalidate_session_context(&app, &state, &session_id)",
             ),
             (
                 "upsert_model_connection",
-                "invalidate_connection_context(&app, &state, &connection.id);",
+                "invalidate_connection_context(&app, &state, &connection.id)",
             ),
             (
                 "delete_model_connection",
-                "invalidate_connection_context(&app, &state, &connection_id);",
+                "invalidate_connection_context(&app, &state, &connection_id)",
             ),
         ];
         for (command, expected) in wiring {
@@ -3880,7 +3989,34 @@ mod tests {
                 body.contains(expected),
                 "{command} must call `{expected}` when it changes the model-visible context"
             );
+            if let Some(audit) = body.find(".log_audit(") {
+                let invalidate = body.find(expected).expect("expected call");
+                assert!(
+                    invalidate < audit,
+                    "{command} must invalidate before writing its audit"
+                );
+                assert!(
+                    body.contains("invalidate_then_audit("),
+                    "{command} must make the audit best effort with invalidate_then_audit"
+                );
+            }
         }
+    }
+
+    /// The ordering is enforced once here: a failed audit cannot skip the
+    /// restart because the invalidation closure runs first and the audit error
+    /// is swallowed.
+    #[test]
+    fn invalidation_runs_before_a_failed_audit() {
+        let order = std::cell::RefCell::new(Vec::new());
+        invalidate_then_audit(
+            || order.borrow_mut().push("invalidate"),
+            || {
+                order.borrow_mut().push("audit");
+                Err(AppError::Other("audit store unavailable".into()))
+            },
+        );
+        assert_eq!(*order.borrow(), ["invalidate", "audit"]);
     }
 
     #[tokio::test]
