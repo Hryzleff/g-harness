@@ -5,6 +5,7 @@ mod customizations;
 mod db;
 mod error;
 mod event_batcher;
+mod learn;
 mod limits;
 mod local_tools;
 mod masking;
@@ -123,6 +124,7 @@ pub fn run() {
             commands::fetch_remote_models,
             commands::get_pi_status,
             commands::list_slash_commands,
+            commands::apply_learning_proposal,
             commands::set_session_goal,
             commands::list_side_questions,
             commands::run_side_question,

@@ -234,6 +234,10 @@ type AppStore = {
   /** Reloads global skills plus the active project's scoped skills. */
   refreshSkills: () => Promise<void>;
   setGlobalRules: (markdown: string) => Promise<void>;
+  applyLearningProposal: (
+    sessionId: string,
+    proposalJson: string,
+  ) => Promise<import("./types").LearningApplyReport>;
   /** `projectId = null` lists global prompts only. */
   refreshPrompts: (projectId?: string | null) => Promise<void>;
   createPrompt: (input: CreatePromptInput) => Promise<void>;
@@ -1049,6 +1053,33 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось сохранить глобальные правила", {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  applyLearningProposal: async (sessionId, proposalJson) => {
+    try {
+      const report = await api.applyLearningProposal(sessionId, proposalJson);
+      const data = await api.getBootstrap();
+      set({
+        globalRules: data.globalRulesMarkdown,
+        projects: data.projects,
+        skills: data.skills,
+      });
+      await get().refreshPrompts(get().activeProjectId);
+      await get().refreshSlashCommands();
+      if (get().activeProjectId) {
+        await get().refreshProjectContext(get().activeProjectId!);
+      }
+      void get().refreshContextPreview();
+      toast.success("Изменения применены", {
+        description: `${report.applied} целей: правила, скиллы, промпты`,
+      });
+      return report;
+    } catch (error) {
+      toast.error("Не удалось применить изменения", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     }
   },
 

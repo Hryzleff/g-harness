@@ -422,6 +422,14 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             argument_hint: Some("<question>".into()),
             path: None,
         },
+        SlashCommand {
+            name: "learn".into(),
+            description: "Review this session and propose durable rules, skills or prompts".into(),
+            source: "Builtin".into(),
+            kind: "builtin".into(),
+            argument_hint: Some("[focus]".into()),
+            path: None,
+        },
     ];
 
     for file in scan_dir(&global_prompts_dir(db.config_dir())) {
@@ -691,6 +699,19 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(repo);
         let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn learn_is_a_builtin_slash_command() {
+        let db = Db::open_in_memory().expect("db");
+        let commands = list(&db, None).expect("list");
+        let learn = commands
+            .iter()
+            .find(|command| command.name == "learn")
+            .expect("learn");
+        assert_eq!(learn.kind, "builtin");
+        assert_eq!(learn.source, "Builtin");
+        assert_eq!(learn.argument_hint.as_deref(), Some("[focus]"));
     }
 
     #[test]

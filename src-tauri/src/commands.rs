@@ -6,6 +6,7 @@ use crate::builtin;
 use crate::customizations;
 use crate::db::Db;
 use crate::error::AppError;
+use crate::learn;
 use crate::local_tools;
 use crate::masking;
 use crate::mcp_registry;
@@ -1583,6 +1584,29 @@ pub async fn fetch_remote_models(
     crate::connections::fetch_remote_models(&base_url, &key, &protocol).await
 }
 
+/// `/learn [focus]` is a builtin prompt, not a user prompt template.
+fn learn_focus(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix("/learn")?;
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    if rest.chars().next().is_some_and(char::is_whitespace) {
+        Some(rest.trim().to_string())
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub fn apply_learning_proposal(
+    state: State<'_, AppState>,
+    session_id: String,
+    proposal_json: String,
+) -> Result<learn::ApplyReport, AppError> {
+    let session = state.db.get_session(&session_id)?;
+    learn::apply(&state.db, &session, &proposal_json)
+}
+
 #[tauri::command]
 pub fn list_slash_commands(
     state: State<'_, AppState>,
@@ -1784,6 +1808,9 @@ pub async fn send_prompt(
     if let Some((block, user_args)) = resolve_skill_turn(&db, project.as_ref(), &text)? {
         skill_block = block;
         prompt_text = user_args;
+    }
+    if let Some(focus) = learn_focus(&text) {
+        prompt_text = learn::build_prompt(&db, &session, Some(focus.as_str()))?;
     }
     let project_folders = project
         .as_ref()
@@ -3768,6 +3795,14 @@ mod tests {
         drop(db);
         let _ = std::fs::remove_dir_all(folder);
         let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn learn_command_parses_focus_without_swallowing_similar_names() {
+        assert_eq!(learn_focus("/learn"), Some(String::new()));
+        assert_eq!(learn_focus(" /learn  be terse "), Some("be terse".into()));
+        assert_eq!(learn_focus("/learned"), None);
+        assert_eq!(learn_focus("/skills learn"), None);
     }
 
     #[test]

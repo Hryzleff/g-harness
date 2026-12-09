@@ -466,6 +466,46 @@ export type UpdateSkillInput = {
   instructions?: string;
 };
 
+export type LearningProposalItem = {
+  kind:
+    | "global_rule"
+    | "project_rule"
+    | "global_skill"
+    | "project_skill"
+    | "global_prompt"
+    | "project_prompt";
+  operation: "create" | "update" | "append";
+  slug?: string | null;
+  name?: string | null;
+  description?: string | null;
+  argumentHint?: string | null;
+  content: string;
+  rationale: string;
+  validation: string;
+};
+
+export type LearningProposal = {
+  version: number;
+  summary: string;
+  items: LearningProposalItem[];
+};
+
+export type LearningApplyItem = {
+  kind: string;
+  operation: string;
+  scope: string;
+  slug?: string | null;
+  name?: string | null;
+  status: string;
+  detail: string;
+};
+
+export type LearningApplyReport = {
+  summary: string;
+  applied: number;
+  items: LearningApplyItem[];
+};
+
 /** A slash prompt managed on disk. `name` is the slug (the `.md` file stem). */
 export type PromptRecord = {
   id: string;

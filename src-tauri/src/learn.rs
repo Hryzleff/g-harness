@@ -1,0 +1,909 @@
+//! Native `/learn`: build the review prompt, parse and validate the model's
+//! proposal, and apply it to G Harness-owned stores only.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::db::Db;
+use crate::error::AppError;
+use crate::models::{Project, Session, UpdateProjectInput};
+use crate::skills;
+use crate::slash;
+
+pub const PROPOSAL_FENCE: &str = "learning-proposal";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningProposal {
+    pub version: u32,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub items: Vec<LearningItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningItem {
+    pub kind: String,
+    pub operation: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub validation: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedItem {
+    pub kind: String,
+    pub operation: String,
+    pub scope: String,
+    pub slug: Option<String>,
+    pub name: Option<String>,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyReport {
+    pub summary: String,
+    pub applied: usize,
+    pub items: Vec<AppliedItem>,
+}
+
+const VALID_KINDS: [&str; 6] = [
+    "global_rule",
+    "project_rule",
+    "global_skill",
+    "project_skill",
+    "global_prompt",
+    "project_prompt",
+];
+const VALID_OPERATIONS: [&str; 3] = ["create", "update", "append"];
+
+fn is_project_kind(kind: &str) -> bool {
+    kind == "project_rule" || kind == "project_skill" || kind == "project_prompt"
+}
+
+fn is_skill_kind(kind: &str) -> bool {
+    kind == "global_skill" || kind == "project_skill"
+}
+
+fn is_prompt_kind(kind: &str) -> bool {
+    kind == "global_prompt" || kind == "project_prompt"
+}
+
+fn scope_of(kind: &str) -> &'static str {
+    if kind.starts_with("global_") {
+        "global"
+    } else {
+        "project"
+    }
+}
+
+fn foreign_reference(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let markers = [
+        ("~/.pi", "~/.pi"),
+        ("\\.pi\\", ".pi\\"),
+        ("/.pi/", ".pi/"),
+        (".pi\\", ".pi\\"),
+        ("agents.md", "AGENTS.md"),
+        ("claude.md", "CLAUDE.md"),
+    ];
+    markers
+        .iter()
+        .find(|(needle, _)| lower.contains(needle))
+        .map(|(_, label)| *label)
+}
+
+fn validate_item(item: &LearningItem, project: Option<&Project>) -> Result<LearningItem, AppError> {
+    if !VALID_KINDS.contains(&item.kind.as_str()) {
+        return Err(AppError::Other(format!(
+            "Unknown learning item kind {:?}",
+            item.kind
+        )));
+    }
+    if !VALID_OPERATIONS.contains(&item.operation.as_str()) {
+        return Err(AppError::Other(format!(
+            "Unknown learning operation {:?}",
+            item.operation
+        )));
+    }
+    if item.content.trim().is_empty() {
+        return Err(AppError::Other(format!(
+            "Learning item {} has empty content",
+            item.kind
+        )));
+    }
+    if item.rationale.trim().is_empty() {
+        return Err(AppError::Other(format!(
+            "Learning item {} has no rationale",
+            item.kind
+        )));
+    }
+    if item.validation.trim().is_empty() {
+        return Err(AppError::Other(format!(
+            "Learning item {} has no validation",
+            item.kind
+        )));
+    }
+    if is_project_kind(&item.kind) && project.is_none() {
+        return Err(AppError::Other(format!(
+            "Learning item {} requires an active project",
+            item.kind
+        )));
+    }
+    for text in [
+        item.content.as_str(),
+        item.rationale.as_str(),
+        item.validation.as_str(),
+        item.name.as_deref().unwrap_or_default(),
+        item.description.as_deref().unwrap_or_default(),
+        item.argument_hint.as_deref().unwrap_or_default(),
+    ] {
+        if let Some(marker) = foreign_reference(text) {
+            return Err(AppError::Other(format!(
+                "Learning item {} references a foreign harness path: {marker}",
+                item.kind
+            )));
+        }
+    }
+
+    let mut item = item.clone();
+    if is_skill_kind(&item.kind) || is_prompt_kind(&item.kind) {
+        let slug = match item
+            .slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(slug) => slug.to_string(),
+            None if item.operation == "create" => {
+                let name = item.name.as_deref().unwrap_or_default();
+                if name.trim().is_empty() {
+                    return Err(AppError::Other(format!(
+                        "Learning item {} needs a slug or a name",
+                        item.kind
+                    )));
+                }
+                slash::slugify(name)
+            }
+            None => {
+                return Err(AppError::Other(format!(
+                    "Learning item {} needs a slug for {}",
+                    item.kind, item.operation
+                )));
+            }
+        };
+        skills::validate_slug(&slug)?;
+        item.slug = Some(slug);
+    }
+    Ok(item)
+}
+
+/// Parses the fenced JSON block and validates every item against the current
+/// project. No store is touched here.
+pub fn parse_and_validate(
+    db: &Db,
+    session: &Session,
+    proposal_json: &str,
+) -> Result<LearningProposal, AppError> {
+    let proposal: LearningProposal = serde_json::from_str(proposal_json)
+        .map_err(|error| AppError::Other(format!("Invalid learning proposal JSON: {error}")))?;
+    if proposal.version != 1 {
+        return Err(AppError::Other(format!(
+            "Unsupported learning proposal version: {}",
+            proposal.version
+        )));
+    }
+    if proposal.summary.trim().is_empty() {
+        return Err(AppError::Other(
+            "Learning proposal summary is required".into(),
+        ));
+    }
+    if proposal.items.is_empty() {
+        return Err(AppError::Other(
+            "Learning proposal contains no items".into(),
+        ));
+    }
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::with_capacity(proposal.items.len());
+    for item in &proposal.items {
+        let item = validate_item(item, project.as_ref())?;
+        let key = format!(
+            "{}:{}",
+            item.kind,
+            item.slug.clone().unwrap_or_else(|| "rule".into())
+        );
+        if !seen.insert(key) {
+            return Err(AppError::Other(format!(
+                "Learning proposal repeats the target {}",
+                item.kind
+            )));
+        }
+        items.push(item);
+    }
+    Ok(LearningProposal {
+        version: 1,
+        summary: proposal.summary.trim().to_string(),
+        items,
+    })
+}
+
+/// Extracts the first ```learning-proposal block from an assistant answer.
+#[allow(dead_code)]
+pub fn extract_proposal(content: &str) -> Result<&str, AppError> {
+    let marker = format!("```{PROPOSAL_FENCE}");
+    let start = content
+        .find(&marker)
+        .ok_or_else(|| AppError::Other("No learning-proposal block found".into()))?;
+    let body_start = start + marker.len();
+    let rest = &content[body_start..];
+    let body_start = rest
+        .find('\n')
+        .map(|index| body_start + index + 1)
+        .ok_or_else(|| AppError::Other("The learning-proposal fence has no JSON line".into()))?;
+    let body = &content[body_start..];
+    let end = body
+        .find("```")
+        .ok_or_else(|| AppError::Other("Unclosed learning-proposal fence".into()))?;
+    let json = body[..end].trim();
+    if json.is_empty() {
+        return Err(AppError::Other(
+            "The learning-proposal block is empty".into(),
+        ));
+    }
+    Ok(json)
+}
+
+fn rule_target(session: &Session) -> String {
+    if session.project_id.is_some() {
+        "project".into()
+    } else {
+        "global".into()
+    }
+}
+
+/// Prompt for `/learn [focus]`. The inventory is deliberately compact: rules
+/// are bounded, skills/prompts are name + scope + description.
+pub fn build_prompt(db: &Db, session: &Session, focus: Option<&str>) -> Result<String, AppError> {
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let global_rules = db.global_rules_markdown()?;
+    let project_rules = project
+        .as_ref()
+        .map(|project| project.rules_markdown.clone())
+        .unwrap_or_default();
+    let skill_rows = skills::discover(db.config_dir(), project.as_ref())
+        .into_iter()
+        .filter(|skill| skill.enabled)
+        .map(|skill| {
+            format!(
+                "- {:?} slug={} scope={} project={} — {}",
+                skill.name,
+                skill.slug,
+                skill.scope,
+                skill.project_id.as_deref().unwrap_or("-"),
+                skill.description
+            )
+        })
+        .collect::<Vec<_>>();
+    let prompt_rows = slash::list_prompts(db.config_dir(), project.as_ref())
+        .into_iter()
+        .map(|prompt| {
+            format!(
+                "- {} scope={} project={} — {}",
+                prompt.name,
+                prompt.scope,
+                prompt.project_id.as_deref().unwrap_or("-"),
+                prompt.description
+            )
+        })
+        .collect::<Vec<_>>();
+    let bound = |text: &str| -> String {
+        if text.chars().count() > 4000 {
+            format!(
+                "{}\n[truncated]",
+                text.chars().take(4000).collect::<String>()
+            )
+        } else {
+            text.to_string()
+        }
+    };
+    let focus = focus.unwrap_or("").trim();
+    Ok(format!(
+        r#"You are the G Harness learning reviewer. Review this conversation for durable lessons: user corrections, repeated mistakes, missing project facts, and reusable procedures.
+
+If there is nothing to learn, say so honestly and do NOT emit a proposal block. Do not invent lessons.
+
+Output exactly one human-readable review first, then one fenced block:
+
+```{PROPOSAL_FENCE}
+{{
+  "version": 1,
+  "summary": "one sentence",
+  "items": [
+    {{
+      "kind": "global_rule | project_rule | global_skill | project_skill | global_prompt | project_prompt",
+      "operation": "create | update | append",
+      "slug": "optional-skill-or-prompt-slug",
+      "name": "optional display name",
+      "description": "optional description",
+      "argumentHint": "optional prompt hint",
+      "content": "the exact Markdown to store",
+      "rationale": "why this lesson is durable",
+      "validation": "how the next turn proves it worked"
+    }}
+  ]
+}}
+```
+
+Rules:
+- Only G Harness stores are writable. Never reference ~/.pi, .pi/, AGENTS.md or CLAUDE.md.
+- project_* kinds require the current project; global_* kinds apply to every chat.
+- A skill/prompt create needs a lowercase ASCII slug or a name to derive it. update/append need the existing slug.
+- content must be complete Markdown, not a diff or a placeholder.
+- Prefer one precise rule or one small skill over a large document.
+
+Current inventory:
+- Project: {project_line}
+- Global rules: {global_rules}
+- Project rules: {project_rules}
+- Active skills:
+{skills}
+- Prompts:
+{prompts}
+
+Focus: {focus}
+"#,
+        project_line = project
+            .as_ref()
+            .map(|project| format!("{} ({})", project.name, project.id))
+            .unwrap_or_else(|| "none (global profile)".to_string()),
+        global_rules = bound(&global_rules),
+        project_rules = bound(&project_rules),
+        skills = if skill_rows.is_empty() {
+            "- none".to_string()
+        } else {
+            skill_rows.join("\n")
+        },
+        prompts = if prompt_rows.is_empty() {
+            "- none".to_string()
+        } else {
+            prompt_rows.join("\n")
+        },
+        focus = if focus.is_empty() {
+            "general review"
+        } else {
+            focus
+        },
+    ))
+}
+
+fn find_skill(
+    db: &Db,
+    project: Option<&Project>,
+    scope: &str,
+    project_id: Option<&str>,
+    slug: &str,
+) -> Result<Option<crate::models::Skill>, AppError> {
+    Ok(skills::discover(db.config_dir(), project)
+        .into_iter()
+        .find(|skill| {
+            skill.scope == scope && skill.slug == slug && skill.project_id.as_deref() == project_id
+        }))
+}
+
+fn find_prompt(
+    db: &Db,
+    project: Option<&Project>,
+    scope: &str,
+    project_id: Option<&str>,
+    slug: &str,
+) -> Result<Option<crate::models::PromptRecord>, AppError> {
+    Ok(slash::list_prompts(db.config_dir(), project)
+        .into_iter()
+        .find(|prompt| {
+            prompt.scope == scope
+                && prompt.name == slug
+                && prompt.project_id.as_deref() == project_id
+        }))
+}
+
+fn set_project_rules(db: &Db, project_id: &str, rules: &str) -> Result<(), AppError> {
+    let input = UpdateProjectInput {
+        name: None,
+        description: None,
+        rules_markdown: Some(rules.to_string()),
+        rules_token_budget: None,
+        customizations_token_budget: None,
+        mcp_ids: None,
+        sort_order: None,
+        inherit_global_rules: None,
+        disabled_rule_files: None,
+        default_connection_id: None,
+        default_model_id: None,
+        default_thinking_level: None,
+        default_execution_mode: None,
+        builtin_overrides: None,
+    };
+    db.update_project(project_id, &input)?;
+    Ok(())
+}
+
+fn append_markdown(current: &str, addition: &str) -> String {
+    if current.trim().is_empty() {
+        addition.trim().to_string()
+    } else {
+        format!("{}\n\n{}", current.trim_end(), addition.trim())
+    }
+}
+
+struct FileSnapshot {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+    remove_dir_on_rollback: Option<PathBuf>,
+}
+
+fn capture_file(path: &Path) -> FileSnapshot {
+    FileSnapshot {
+        path: path.to_path_buf(),
+        previous: std::fs::read(path).ok(),
+        remove_dir_on_rollback: None,
+    }
+}
+
+fn restore(snapshots: &[FileSnapshot]) {
+    for snapshot in snapshots.iter().rev() {
+        match &snapshot.previous {
+            Some(bytes) => {
+                let _ = std::fs::write(&snapshot.path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(&snapshot.path);
+                if let Some(dir) = &snapshot.remove_dir_on_rollback {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+}
+
+/// Applies a validated proposal. Every item is checked before the first write;
+/// a mid-apply failure restores the captured DB rules and files.
+pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyReport, AppError> {
+    let proposal = parse_and_validate(db, session, proposal_json)?;
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let mut snapshots: Vec<FileSnapshot> = Vec::new();
+    let old_global_rules = db.global_rules_markdown()?;
+    let old_project_rules = project
+        .as_ref()
+        .map(|project| project.rules_markdown.clone());
+    let mut reports = Vec::with_capacity(proposal.items.len());
+
+    let result = (|| -> Result<(), AppError> {
+        for item in &proposal.items {
+            let scope = scope_of(&item.kind);
+            match item.kind.as_str() {
+                "global_rule" => {
+                    let next = if item.operation == "append" {
+                        append_markdown(&db.global_rules_markdown()?, &item.content)
+                    } else {
+                        item.content.trim().to_string()
+                    };
+                    db.set_global_rules(&next)?;
+                    reports.push(report(item, "global", None, "global rules updated"));
+                }
+                "project_rule" => {
+                    let project = project
+                        .as_ref()
+                        .ok_or_else(|| AppError::Other("project_rule needs a project".into()))?;
+                    let current = db.project(&project.id)?.rules_markdown;
+                    let next = if item.operation == "append" {
+                        append_markdown(&current, &item.content)
+                    } else {
+                        item.content.trim().to_string()
+                    };
+                    set_project_rules(db, &project.id, &next)?;
+                    reports.push(report(
+                        item,
+                        "project",
+                        Some(&project.id),
+                        "project rules updated",
+                    ));
+                }
+                "global_skill" | "project_skill" => {
+                    let slug = item.slug.as_deref().unwrap_or_default();
+                    let is_global = item.kind == "global_skill";
+                    let project = if is_global {
+                        None
+                    } else {
+                        Some(project.as_ref().ok_or_else(|| {
+                            AppError::Other("project skill needs a project".into())
+                        })?)
+                    };
+                    let project_id = project.map(|project| project.id.as_str());
+                    let existing = find_skill(db, project, scope, project_id, slug)?;
+                    let name = item
+                        .name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| slug.replace('-', " "));
+                    let description = item.description.clone().unwrap_or_else(|| {
+                        existing
+                            .as_ref()
+                            .map(|skill| skill.description.clone())
+                            .unwrap_or_default()
+                    });
+                    let instructions = if item.operation == "append" {
+                        let existing = existing.as_ref().ok_or_else(|| {
+                            AppError::Other(format!("Skill {slug} does not exist to append to"))
+                        })?;
+                        snapshots.push(capture_file(
+                            existing
+                                .path
+                                .as_ref()
+                                .ok_or_else(|| AppError::Other("Skill has no path".into()))?,
+                        ));
+                        append_markdown(&existing.instructions, &item.content)
+                    } else {
+                        item.content.trim().to_string()
+                    };
+                    match existing {
+                        Some(existing) if item.operation != "create" => {
+                            let path = existing
+                                .path
+                                .as_ref()
+                                .ok_or_else(|| AppError::Other("Skill has no path".into()))?;
+                            if snapshots.last().map(|s| &s.path) != Some(path) {
+                                snapshots.push(capture_file(path));
+                            }
+                            skills::update(
+                                db.config_dir(),
+                                &db.projects()?,
+                                &existing.id,
+                                &name,
+                                &description,
+                                &instructions,
+                            )?;
+                            if is_global {
+                                db.set_global_skill_enabled(&existing.id, true)?;
+                            } else if let Some(project_id) = project_id {
+                                db.set_project_skill_enabled(project_id, &existing.id, true)?;
+                            }
+                        }
+                        _ if item.operation == "create" => {
+                            let created = skills::create(
+                                db.config_dir(),
+                                scope,
+                                project_id,
+                                slug,
+                                &name,
+                                &description,
+                                &instructions,
+                            )?;
+                            if let Some(path) = created.path.as_ref() {
+                                if let Some(dir) = path.parent() {
+                                    snapshots.push(FileSnapshot {
+                                        path: path.clone(),
+                                        previous: None,
+                                        remove_dir_on_rollback: Some(dir.to_path_buf()),
+                                    });
+                                }
+                            }
+                            if is_global {
+                                db.set_global_skill_enabled(&created.id, true)?;
+                            } else if let Some(project_id) = project_id {
+                                db.set_project_skill_enabled(project_id, &created.id, true)?;
+                            }
+                        }
+                        _ => {
+                            return Err(AppError::Other(format!(
+                                "Skill {slug} does not exist to {}",
+                                item.operation
+                            )));
+                        }
+                    }
+                    reports.push(report(item, scope, project_id, "skill stored and enabled"));
+                }
+                "global_prompt" | "project_prompt" => {
+                    let slug = item.slug.as_deref().unwrap_or_default();
+                    let is_global = item.kind == "global_prompt";
+                    let project = if is_global {
+                        None
+                    } else {
+                        Some(project.as_ref().ok_or_else(|| {
+                            AppError::Other("project prompt needs a project".into())
+                        })?)
+                    };
+                    let project_id = project.map(|project| project.id.as_str());
+                    let existing = find_prompt(db, project, scope, project_id, slug)?;
+                    let body = if item.operation == "append" {
+                        let existing = existing.as_ref().ok_or_else(|| {
+                            AppError::Other(format!("Prompt {slug} does not exist to append to"))
+                        })?;
+                        snapshots.push(capture_file(&existing.path));
+                        append_markdown(&existing.body, &item.content)
+                    } else {
+                        item.content.trim().to_string()
+                    };
+                    let description = item.description.clone().unwrap_or_else(|| {
+                        existing
+                            .as_ref()
+                            .map(|prompt| prompt.description.clone())
+                            .unwrap_or_default()
+                    });
+                    match existing {
+                        Some(existing) if item.operation != "create" => {
+                            snapshots.push(capture_file(&existing.path));
+                            let hint = item
+                                .argument_hint
+                                .as_deref()
+                                .or(existing.argument_hint.as_deref());
+                            slash::update_prompt(
+                                db.config_dir(),
+                                &db.projects()?,
+                                &existing.id,
+                                &description,
+                                hint,
+                                &body,
+                            )?;
+                        }
+                        _ if item.operation == "create" => {
+                            let created = slash::create_prompt(
+                                db.config_dir(),
+                                scope,
+                                project_id,
+                                slug,
+                                &description,
+                                item.argument_hint.as_deref(),
+                                &body,
+                            )?;
+                            snapshots.push(FileSnapshot {
+                                path: created.path.clone(),
+                                previous: None,
+                                remove_dir_on_rollback: None,
+                            });
+                        }
+                        _ => {
+                            return Err(AppError::Other(format!(
+                                "Prompt {slug} does not exist to {}",
+                                item.operation
+                            )));
+                        }
+                    }
+                    reports.push(report(item, scope, project_id, "prompt stored"));
+                }
+                other => {
+                    return Err(AppError::Other(format!(
+                        "Unsupported learning kind {other}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        restore(&snapshots);
+        db.set_global_rules(&old_global_rules)?;
+        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules) {
+            set_project_rules(db, &project.id, &old)?;
+        }
+        return Err(error);
+    }
+
+    let payload = json!({
+        "summary": proposal.summary,
+        "target": rule_target(session),
+        "items": reports,
+    });
+    if let Err(error) = db.log_audit(
+        Some(session.id.as_str()),
+        session.project_id.as_deref(),
+        "learn_apply",
+        &payload.to_string(),
+    ) {
+        restore(&snapshots);
+        db.set_global_rules(&old_global_rules)?;
+        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules) {
+            set_project_rules(db, &project.id, &old)?;
+        }
+        return Err(error);
+    }
+
+    Ok(ApplyReport {
+        summary: proposal.summary,
+        applied: reports.len(),
+        items: reports,
+    })
+}
+
+fn report(item: &LearningItem, scope: &str, project_id: Option<&str>, detail: &str) -> AppliedItem {
+    AppliedItem {
+        kind: item.kind.clone(),
+        operation: item.operation.clone(),
+        scope: scope.to_string(),
+        slug: item.slug.clone(),
+        name: item.name.clone(),
+        status: "applied".into(),
+        detail: match project_id {
+            Some(project_id) => format!("{detail} (project {project_id})"),
+            None => detail.to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::NewSession;
+    use crate::models::CreateProjectInput;
+
+    fn session(db: &Db, project_id: Option<&str>) -> Session {
+        db.insert_session(&NewSession {
+            title: "Learn test",
+            connection_id: "c",
+            model_id: "m",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id,
+        })
+        .expect("session")
+    }
+
+    fn proposal(items: &[(&str, &str, Option<&str>, &str)]) -> String {
+        let items = items
+            .iter()
+            .map(|(kind, operation, slug, content)| {
+                json!({
+                    "kind": kind,
+                    "operation": operation,
+                    "slug": slug,
+                    "name": slug.map(|slug| slug.replace('-', " ")),
+                    "content": content,
+                    "rationale": "the user corrected this twice",
+                    "validation": "the next request contains it"
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "version": 1,
+            "summary": "learned one durable rule",
+            "items": items
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn extract_finds_the_fenced_json() {
+        let text =
+            "review\n```learning-proposal\n{\"version\":1,\"summary\":\"s\",\"items\":[]}\n```\n";
+        assert_eq!(
+            extract_proposal(text).unwrap(),
+            "{\"version\":1,\"summary\":\"s\",\"items\":[]}"
+        );
+        assert!(extract_proposal("no block").is_err());
+    }
+
+    #[test]
+    fn validation_requires_project_for_project_targets() {
+        let db = Db::open_in_memory().expect("db");
+        let session = session(&db, None);
+        let error = parse_and_validate(
+            &db,
+            &session,
+            &proposal(&[("project_rule", "append", None, "rule")]),
+        )
+        .expect_err("project target without project");
+        assert!(error.to_string().contains("active project"));
+    }
+
+    #[test]
+    fn validation_rejects_foreign_paths_and_bad_slugs() {
+        let db = Db::open_in_memory().expect("db");
+        let session = session(&db, None);
+        let foreign = proposal(&[("global_rule", "append", None, "see ~/.pi/agent/AGENTS.md")]);
+        assert!(parse_and_validate(&db, &session, &foreign).is_err());
+        let bad = proposal(&[("global_skill", "create", Some("../escape"), "body")]);
+        assert!(parse_and_validate(&db, &session, &bad).is_err());
+    }
+
+    #[test]
+    fn applies_rules_skills_prompts_and_audits() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "P".into(),
+                description: String::new(),
+                folders: vec![],
+                mcp_ids: vec![],
+            })
+            .expect("project");
+        let session = session(&db, Some(&project.id));
+        let json = proposal(&[
+            ("project_rule", "append", None, "Always answer in Russian."),
+            (
+                "project_skill",
+                "create",
+                Some("release-check"),
+                "# Release check\nRun the gates.",
+            ),
+            (
+                "global_prompt",
+                "create",
+                Some("audit"),
+                "Audit the repository.",
+            ),
+        ]);
+        let report = apply(&db, &session, &json).expect("apply");
+        assert_eq!(report.applied, 3);
+        assert!(db
+            .project(&project.id)
+            .unwrap()
+            .rules_markdown
+            .contains("Russian"));
+        assert!(
+            skills::discover(db.config_dir(), Some(&db.project(&project.id).unwrap()))
+                .iter()
+                .any(|skill| skill.slug == "release-check" && skill.enabled)
+        );
+        assert!(slash::list_prompts(db.config_dir(), None)
+            .iter()
+            .any(|prompt| prompt.name == "audit"));
+        assert!(db
+            .audit_events(10)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == "learn_apply"));
+    }
+
+    #[test]
+    fn a_failed_item_rolls_back_the_earlier_ones() {
+        let db = Db::open_in_memory().expect("db");
+        let session = session(&db, None);
+        let json = proposal(&[
+            ("global_rule", "append", None, "durable rule"),
+            ("global_skill", "update", Some("missing-skill"), "body"),
+        ]);
+        assert!(apply(&db, &session, &json).is_err());
+        assert_eq!(db.global_rules_markdown().unwrap(), "");
+    }
+
+    #[test]
+    fn prompt_lists_only_owned_inventory() {
+        let db = Db::open_in_memory().expect("db");
+        db.set_global_rules("Global rule marker").unwrap();
+        let session = session(&db, None);
+        let prompt = build_prompt(&db, &session, Some("be terse")).unwrap();
+        assert!(prompt.contains("Global rule marker"));
+        assert!(prompt.contains("Focus: be terse"));
+        assert!(!prompt.contains("~/.pi/agent"));
+        assert!(!prompt.contains("Global rule marker\nGlobal rule marker"));
+    }
+}

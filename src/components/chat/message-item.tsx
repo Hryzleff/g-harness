@@ -20,7 +20,7 @@ import {
 import { isImageAttachment } from "@/lib/api";
 import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
 import { useApp } from "@/lib/store";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, LearningProposal } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
 import { Markdown } from "./markdown";
 import { ReadGroupCard } from "./read-group-card";
@@ -79,13 +79,58 @@ export function MessageItem({
   return <AssistantMessage message={message} modelName={modelName} />;
 }
 
-const LEARN_APPROVAL =
-  "Подтверждаю изменения из learning_proposal.md. Примени предложенные изменения к указанным файлам, выполни заявленную проверку и сообщи результат.";
+const PROPOSAL_RE = /```learning-proposal\s*\n([\s\S]*?)```/;
+
+function parseLearningProposal(
+  content: string,
+): { json: string; proposal: LearningProposal } | null {
+  const match = PROPOSAL_RE.exec(content);
+  if (!match) return null;
+  try {
+    const proposal = JSON.parse(match[1]) as LearningProposal;
+    if (
+      proposal?.version !== 1 ||
+      !Array.isArray(proposal.items) ||
+      proposal.items.length === 0
+    ) {
+      return null;
+    }
+    return { json: match[1].trim(), proposal };
+  } catch {
+    return null;
+  }
+}
+
+function proposalScope(kind: string): string {
+  return kind.startsWith("global_") ? "Global" : "Project";
+}
+
+function proposalKindLabel(kind: string): string {
+  switch (kind) {
+    case "global_rule":
+      return "Глобальное правило";
+    case "project_rule":
+      return "Правило проекта";
+    case "global_skill":
+      return "Глобальный скилл";
+    case "project_skill":
+      return "Скилл проекта";
+    case "global_prompt":
+      return "Глобальный промпт";
+    case "project_prompt":
+      return "Промпт проекта";
+    default:
+      return kind;
+  }
+}
 
 function AssistantMessage({ message, modelName }: { message: ChatMessage; modelName: string }) {
   const [copied, setCopied] = useState(false);
-  const [proposalState, setProposalState] = useState<"idle" | "applied" | "rejected">("idle");
-  const send = useApp((state) => state.send);
+  const [proposalState, setProposalState] = useState<
+    "idle" | "applying" | "applied" | "error"
+  >("idle");
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const applyProposal = useApp((state) => state.applyLearningProposal);
   // The gate belongs to the message's own chat: a learn proposal must not be
   // clickable while *that* session already has a turn in flight.
   const busy = useApp((state) => state.isSessionBusy(message.sessionId));
@@ -107,14 +152,15 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   );
   const content = streaming && buffered ? buffered : message.content;
   const thinking = streaming && runThinking ? runThinking : (message.thinking ?? "");
-  const hasLearnProposal =
-    !streaming &&
-    message.status !== "error" &&
-    content.includes("learning_proposal.md");
+  const parsedProposal =
+    !streaming && message.status !== "error" ? parseLearningProposal(content) : null;
+  const displayContent = content.replace(PROPOSAL_RE, "").trim();
   const errorText = message.error || content;
   // A turn that failed mid-stream still has an answer to show: render the text
   // and the failure note instead of replacing the whole message with the error.
-  const showBody = content.length > 0 && (message.status !== "error" || content !== errorText);
+  const showBody =
+    displayContent.length > 0 &&
+    (message.status !== "error" || displayContent !== errorText);
 
   const onCopy = async () => {
     if (await copyText(content)) {
@@ -191,7 +237,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           ),
         )}
 
-        {showBody ? <Markdown content={content} sessionId={message.sessionId} /> : null}
+        {showBody ? <Markdown content={displayContent} sessionId={message.sessionId} /> : null}
 
         {message.status === "error" ? (
           <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-destructive">
@@ -202,45 +248,76 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           <TypingDots />
         ) : null}
 
-        {hasLearnProposal ? (
-          <div className="mt-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
-            <div className="flex items-center justify-between gap-3">
+        {parsedProposal ? (
+          <div className="mt-2.5 overflow-hidden rounded-lg border border-primary/30 bg-primary/5">
+            <div className="flex items-start justify-between gap-3 px-3 py-2.5">
               <div className="min-w-0">
                 <div className="text-[0.8125rem] font-medium text-foreground">
-                  Предложение изменений learning_proposal.md
+                  Предложение обучения
                 </div>
                 <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                  {proposalState === "applied"
-                    ? "Подтверждение отправлено. Файлы обновятся после ответа агента."
-                    : proposalState === "rejected"
-                      ? "Предложение отклонено. Файлы не изменены."
-                      : "Проверьте точные пути и диффы выше, затем разрешите запись."}
+                  {parsedProposal.proposal.summary}
                 </p>
               </div>
-              {proposalState === "idle" ? (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setProposalState("applying");
+                    setProposalError(null);
+                    try {
+                      await applyProposal(message.sessionId, parsedProposal.json);
                       setProposalState("applied");
-                      void send(`${LEARN_APPROVAL}\n\n${content}`);
-                    }}
-                    disabled={busy}
-                    className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                  >
+                    } catch (error) {
+                      setProposalState("error");
+                      setProposalError(
+                        error instanceof Error ? error.message : String(error),
+                      );
+                    }
+                  }}
+                  disabled={busy || proposalState === "applying" || proposalState === "applied"}
+                  className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                >
+                  {proposalState === "applying" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
                     <Check className="size-4" />
-                    Применить изменения
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProposalState("rejected")}
-                    className="flex h-8 items-center rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                  >
-                    Отклонить
-                  </button>
-                </div>
-              ) : null}
+                  )}
+                  {proposalState === "applied" ? "Применено" : "Применить изменения"}
+                </button>
+              </div>
             </div>
+            <div className="divide-y divide-border/50 border-t border-border/50">
+              {parsedProposal.proposal.items.map((item, index) => (
+                <div key={`${item.kind}-${item.slug ?? index}`} className="px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <Badge variant="outline" size="xs">
+                      {proposalScope(item.kind)}
+                    </Badge>
+                    <span className="font-medium text-foreground">
+                      {proposalKindLabel(item.kind)}
+                    </span>
+                    <span className="font-mono text-muted-foreground">{item.operation}</span>
+                    {item.slug ? (
+                      <span className="font-mono text-muted-foreground">/{item.slug}</span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {item.rationale}
+                  </p>
+                </div>
+              ))}
+            </div>
+            {proposalState === "applied" ? (
+              <div className="border-t border-border/50 px-3 py-2 text-xs text-success">
+                Изменения записаны. Следующий ход подхватит их автоматически.
+              </div>
+            ) : null}
+            {proposalState === "error" && proposalError ? (
+              <div className="border-t border-destructive/30 px-3 py-2 text-xs text-destructive">
+                {proposalError}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

@@ -12,6 +12,7 @@ import type {
   CreatePromptInput,
   CreateSessionInput,
   CreateSkillInput,
+  LearningApplyReport,
   McpServer,
   McpServerInput,
   ModelConnection,
@@ -391,6 +392,16 @@ export async function setSessionGoal(
   goal: string | null,
 ): Promise<Session> {
   return call<Session>("set_session_goal", { sessionId, goal });
+}
+
+export async function applyLearningProposal(
+  sessionId: string,
+  proposalJson: string,
+): Promise<LearningApplyReport> {
+  return call<LearningApplyReport>("apply_learning_proposal", {
+    sessionId,
+    proposalJson,
+  });
 }
 
 export async function listSideQuestions(sessionId: string): Promise<SideQuestion[]> {
