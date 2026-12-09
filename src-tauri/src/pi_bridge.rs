@@ -573,6 +573,9 @@ fn pi_version(binary: &Path, agent_dir: &Path) -> Option<String> {
 /// probe fails for the same reasons a turn would. `Ok` carries the version;
 /// `Err` carries the stderr tail (or the spawn error) that explains the failure.
 fn pi_probe(binary: &Path, agent_dir: &Path) -> Result<String, String> {
+    if let Err(error) = checked_pi_arg(binary.as_os_str()) {
+        return Err(error.to_string());
+    }
     if let Err(error) = std::fs::create_dir_all(agent_dir) {
         return Err(format!(
             "Could not create agent dir {}: {error}",
@@ -1365,13 +1368,12 @@ fn section_text<'a>(text: &'a str, heading: &str) -> &'a str {
 /// The tool number is a lower bound: it counts catalog text, not provider JSON schemas.
 pub(crate) fn estimate_prompt_components(system_text: &str, addendum: &str) -> (u64, u64, u64) {
     let skills = estimate_tokens(section_text(addendum, "## Skills"));
-    let tools = estimate_tokens(section_text(
-        system_text,
-        "## Available external MCP servers",
-    )) + estimate_tokens(section_text(
-        system_text,
-        "## Enabled built-in runtime tools",
-    ));
+    let tools = estimate_tokens(section_text(system_text, "## Available tools in this run"))
+        + estimate_tokens(section_text(
+            system_text,
+            "## Available external MCP servers and memory",
+        ))
+        + estimate_tokens(section_text(system_text, "## Built-in switches"));
     let total = estimate_tokens(system_text);
     (total.saturating_sub(skills + tools), skills, tools)
 }
@@ -1818,6 +1820,7 @@ async fn spawn_pi(
             &probe_agent_dir(state.db.config_dir()),
         ))
     })?;
+    checked_pi_arg(binary.as_os_str())?;
     let mut command = pi_command(&binary);
     // Same environment as `/btw` and the version probe: login-shell PATH (so
     // `node`/`npx`/`uvx` resolve for pi and the stdio MCP servers it starts)
@@ -2256,6 +2259,11 @@ struct TurnBuffers {
     /// reconciled from `message_end`. Later segments are appended, not replacing
     /// the text written before a tool call.
     authoritative_text_messages: usize,
+    /// Byte offset in `text` where the current streamed assistant message
+    /// started. The authoritative `message_end` replaces this segment and keeps
+    /// the earlier segments intact.
+    segment_text_start: usize,
+    segment_thinking_start: usize,
     /// stderr lines emitted before this turn started are not its diagnostics.
     stderr_mark: usize,
 }
@@ -2496,6 +2504,12 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         _ => {}
                     }
                 }
+                "message_start" => {
+                    if value.pointer("/message/role").and_then(Value::as_str) == Some("assistant") {
+                        buffers.segment_text_start = buffers.text.len();
+                        buffers.segment_thinking_start = buffers.thinking.len();
+                    }
+                }
                 // The permission extension asks the host before a tool executes; the
                 // answer returns through respond_tool_approval on the same stdin.
                 "extension_ui_request" => {
@@ -2637,6 +2651,8 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         &mut buffers.thinking,
                         &policy,
                         append,
+                        buffers.segment_text_start,
+                        buffers.segment_thinking_start,
                     );
                     if had_text {
                         buffers.authoritative_text_messages += 1;
@@ -3241,6 +3257,7 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
             &probe_agent_dir(db.config_dir()),
         ))
     })?;
+    checked_pi_arg(binary.as_os_str())?;
     let mut command = pi_command(&binary);
     // `/btw` is a real turn from pi's point of view: same PATH, same proxy,
     // same owned agent dir.
@@ -3455,6 +3472,8 @@ fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
                         &mut state.thinking,
                         &raw,
                         false,
+                        0,
+                        0,
                     );
                     if message.get("stopReason").and_then(Value::as_str) == Some("error") {
                         let message = message
@@ -3858,6 +3877,8 @@ fn apply_authoritative_message(
     thinking: &mut String,
     policy: &masking::MaskingPolicy,
     append: bool,
+    text_start: usize,
+    thinking_start: usize,
 ) -> bool {
     let mut next_text = String::new();
     let mut next_thinking = String::new();
@@ -3891,22 +3912,28 @@ fn apply_authoritative_message(
     let had_text = !next_text.is_empty();
     if had_text || text.is_empty() {
         let masked = masking::mask_with(&next_text, policy).text;
-        if append && !text.is_empty() && !masked.is_empty() {
-            if !text.ends_with('\n') {
-                text.push_str("\n\n");
+        let prefix = &text[..text_start.min(text.len())];
+        if append && !prefix.is_empty() && !masked.is_empty() {
+            let mut joined = prefix.trim_end().to_string();
+            if !joined.ends_with('\n') {
+                joined.push_str("\n\n");
             }
-            text.push_str(&masked);
+            joined.push_str(&masked);
+            *text = joined;
         } else {
             *text = masked;
         }
     }
     if !next_thinking.is_empty() {
         let masked = masking::mask_with(&next_thinking, policy).text;
-        if append && !thinking.is_empty() {
-            if !thinking.ends_with('\n') {
-                thinking.push_str("\n\n");
+        let prefix = &thinking[..thinking_start.min(thinking.len())];
+        if append && !prefix.is_empty() {
+            let mut joined = prefix.trim_end().to_string();
+            if !joined.ends_with('\n') {
+                joined.push_str("\n\n");
             }
-            thinking.push_str(&masked);
+            joined.push_str(&masked);
+            *thinking = joined;
         } else {
             *thinking = masked;
         }
@@ -4101,7 +4128,7 @@ mod tests {
         };
         let mut text = String::new();
         let mut thinking = String::new();
-        apply_authoritative_message(&message, &mut text, &mut thinking, &project, false);
+        apply_authoritative_message(&message, &mut text, &mut thinking, &project, false, 0, 0);
         assert!(text.contains("a.sokolova@corp.local"), "{text}");
         assert!(!text.contains("77012345678901"), "{text}");
         assert!(thinking.contains("a.sokolova@corp.local"), "{thinking}");
@@ -4116,6 +4143,8 @@ mod tests {
             &mut thinking,
             &masking::MaskingPolicy::default(),
             false,
+            0,
+            0,
         );
         assert!(!text.contains("a.sokolova@corp.local"), "{text}");
         assert!(text.contains("77012345678901"), "{text}");
@@ -4139,17 +4168,24 @@ mod tests {
             &mut text,
             &mut thinking,
             &policy,
-            false
+            false,
+            0,
+            0,
         ));
+        let segment_start = text.len();
+        // Simulate the streamed final segment before message_end.
+        text.push_str("The file is valid.");
         assert!(apply_authoritative_message(
             &final_message,
             &mut text,
             &mut thinking,
             &policy,
-            true
+            true,
+            segment_start,
+            0,
         ));
         assert!(text.contains("I will inspect the file first."), "{text}");
-        assert!(text.contains("The file is valid."), "{text}");
+        assert_eq!(text.matches("The file is valid.").count(), 1, "{text}");
     }
 
     #[test]
@@ -4652,7 +4688,7 @@ mod tests {
     fn prompt_components_are_split_by_real_sections() {
         let addendum = "\n\n## Skills\n- one: does a thing\n\n## Project MCP connectors\n- docs\n";
         let system_text = format!(
-            "contract\n\n## Available external MCP servers\n- docs: lookup, search\n\n## Enabled built-in runtime tools\n- read: read files{addendum}"
+            "contract\n\n## Available tools in this run\n- read: read files\n\n## Available external MCP servers and memory\n- docs: lookup, search\n\n## Built-in switches\n- analyze_file: preprocessing{addendum}"
         );
         let (system, skills, tools) = estimate_prompt_components(&system_text, addendum);
         assert!(skills > 0);

@@ -3619,7 +3619,8 @@ mod tests {
     fn baseline_tool_tokens(db: &Db) -> u64 {
         let empty_overrides = std::collections::BTreeMap::new();
         let policy = builtin::policy_for(db, &empty_overrides).expect("policy");
-        let prompt = pi_bridge::build_system_text(&[], "", None, &policy, "smart", "read", None);
+        let tools = pi_bridge::tools_for_mode("smart", &policy).expect("tools");
+        let prompt = pi_bridge::build_system_text(&[], "", None, &policy, "smart", &tools, None);
         pi_bridge::estimate_prompt_components(&prompt, "").2
     }
 
