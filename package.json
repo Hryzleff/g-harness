@@ -11,6 +11,7 @@
     "check": "tsc --noEmit",
     "preview": "vite preview",
     "test": "vitest run",
+    "verify:harness": "cargo test --manifest-path src-tauri/Cargo.toml --test harness_e2e",
     "tauri": "tauri"
   },
   "dependencies": {

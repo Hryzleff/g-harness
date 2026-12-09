@@ -14,7 +14,7 @@ const MEMORY_TOOLS = new Set([
 const VALID_MODES = new Set(["readonly", "manual", "smart", "auto"]);
 const pathImpl = process.platform === "win32" ? path.win32 : path.posix;
 
-function readRoots(name: string): string[] {
+function readPathList(name: string): string[] {
   const raw = process.env[name];
   if (!raw) return [];
   try {
@@ -111,10 +111,10 @@ function looksLikeShellEscape(command: string): string | null {
 
 export default function (pi: ExtensionAPI) {
   const mode = process.env.PI_HARNESS_EXECUTION_MODE ?? "smart";
-  const writeRoots = readRoots("PI_HARNESS_WRITE_ROOTS");
-  const readRoots = readRoots("PI_HARNESS_READ_ROOTS");
-  const allowedFiles = readRoots("PI_HARNESS_ALLOWED_FILES");
-  const denyRoots = readRoots("PI_HARNESS_DENY_ROOTS");
+  const writeRoots = readPathList("PI_HARNESS_WRITE_ROOTS");
+  const readRoots = readPathList("PI_HARNESS_READ_ROOTS");
+  const allowedFiles = readPathList("PI_HARNESS_ALLOWED_FILES");
+  const denyRoots = readPathList("PI_HARNESS_DENY_ROOTS");
 
   function checkPaths(toolName: string, input: Record<string, unknown>) {
     const targets = toolPathInputs(toolName, input);

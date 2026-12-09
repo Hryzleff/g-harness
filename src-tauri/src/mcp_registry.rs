@@ -238,9 +238,23 @@ pub fn build_pi_mcp_config(
 
     if include_memory {
         // Session memory is a native tool exposed through a private MCP bridge.
-        let exe = std::env::current_exe().map_err(|error| {
-            AppError::Other(format!("Could not locate the current binary: {error}"))
-        })?;
+        // The E2E suite points this at the real `g-harness` binary because its
+        // own test executable is not the server.
+        let exe = match std::env::var("G_HARNESS_MEMORY_BIN") {
+            Ok(path) if !path.trim().is_empty() => {
+                let path = std::path::PathBuf::from(path);
+                if !path.is_file() {
+                    return Err(AppError::Other(format!(
+                        "G_HARNESS_MEMORY_BIN does not name a file: {}",
+                        path.display()
+                    )));
+                }
+                path
+            }
+            _ => std::env::current_exe().map_err(|error| {
+                AppError::Other(format!("Could not locate the current binary: {error}"))
+            })?,
+        };
         map.insert(
             "harness-memory".into(),
             json!({

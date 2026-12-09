@@ -150,3 +150,22 @@ pub fn run() {
 pub fn run_memory_mcp() {
     memory_mcp::run();
 }
+
+/// Stable entry points for the live integration suite. Not part of the app API;
+/// the suite exercises the real bridge, SQLite and sandbox code through these.
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::db::{Db, NewSession};
+    pub use crate::learn::{
+        apply as apply_learning, build_prompt as build_learn_prompt, extract_proposal, ApplyReport,
+        LearningProposal,
+    };
+    pub use crate::masking::MaskingPolicy;
+    pub use crate::models::{
+        Attachment, CreateProjectInput, McpServer, ModelConnectionInput, Project, Session,
+    };
+    pub use crate::pi_bridge::{GenerationContext, PiBridge};
+    pub use crate::pi_pool::PiPool;
+    pub use crate::sandbox::{build as build_sandbox, SandboxPaths};
+    pub use crate::slash::list as list_slash_commands;
+}

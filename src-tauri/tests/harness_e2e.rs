@@ -1,0 +1,1232 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use g_harness_lib::test_support::{
+    apply_learning, build_learn_prompt, extract_proposal, list_slash_commands, Attachment, Db,
+    GenerationContext, MaskingPolicy, ModelConnectionInput, NewSession, PiBridge, PiPool, Project,
+};
+use g_harness_lib::AppState;
+use serde_json::{json, Value};
+use tauri::{Listener, Manager};
+
+const MODEL: &str = "mock-model";
+
+fn e2e_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_g-harness"))
+}
+
+fn add_git_bash_to_path() {
+    let candidates = [
+        PathBuf::from(r"C:\Program Files\Git\bin"),
+        PathBuf::from(r"C:\Program Files\Git\usr\bin"),
+    ];
+    let mut path = std::env::var("PATH").unwrap_or_default();
+    for candidate in candidates {
+        if candidate.is_dir()
+            && !path
+                .to_lowercase()
+                .contains(&candidate.to_string_lossy().to_lowercase())
+        {
+            path = format!("{};{}", candidate.display(), path);
+        }
+    }
+    std::env::set_var("PATH", path);
+    std::env::set_var("G_HARNESS_MEMORY_BIN", bin_path());
+}
+
+#[derive(Clone)]
+struct MockReply {
+    text: Option<String>,
+    reasoning: Option<String>,
+    tool_calls: Vec<(String, Value)>,
+}
+
+impl MockReply {
+    fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    fn tool(name: impl Into<String>, args: Value) -> Self {
+        Self {
+            text: None,
+            reasoning: None,
+            tool_calls: vec![(name.into(), args)],
+        }
+    }
+
+    fn text_and_tool(text: impl Into<String>, name: impl Into<String>, args: Value) -> Self {
+        Self {
+            text: Some(text.into()),
+            reasoning: None,
+            tool_calls: vec![(name.into(), args)],
+        }
+    }
+}
+
+type Decider = dyn Fn(&str, &str) -> bool + Send + Sync;
+
+type Handler = dyn Fn(usize, &Value) -> MockReply + Send + Sync;
+
+struct MockServer {
+    addr: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockServer {
+    fn start(handler: impl Fn(usize, &Value) -> MockReply + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock model");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking mock model");
+        let addr = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let handler: Arc<Handler> = Arc::new(handler);
+        let counter = Arc::new(AtomicUsize::new(0));
+        let captured_requests = requests.clone();
+        let captured_stop = stop.clone();
+        let join = std::thread::spawn(move || {
+            while !captured_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let handler = handler.clone();
+                        let requests = captured_requests.clone();
+                        let counter = counter.clone();
+                        std::thread::spawn(move || {
+                            let mut connection = HttpConnection::new(stream);
+                            while let Some(body) = connection.read_request() {
+                                let index = counter.fetch_add(1, Ordering::SeqCst);
+                                requests.lock().unwrap().push(body.clone());
+                                let reply = handler(index, &body);
+                                write_sse(&mut connection.stream, &body, reply, index);
+                            }
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            requests,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://{}/v1", self.addr)
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn header_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+}
+
+struct HttpConnection {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+}
+
+impl HttpConnection {
+    fn new(stream: TcpStream) -> Self {
+        // Windows accepts inherit the listener's nonblocking mode; pi's first
+        // request then fails with WSAEWOULDBLOCK and reports ECONNRESET.
+        stream.set_nonblocking(false).ok();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+        Self {
+            stream,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn read_request(&mut self) -> Option<Value> {
+        let mut chunk = [0u8; 8192];
+        let end = loop {
+            if let Some(end) = header_end(&self.buffer) {
+                break end;
+            }
+            let read = match self.stream.read(&mut chunk) {
+                Ok(read) => read,
+                Err(error) => {
+                    if !matches!(error.raw_os_error(), Some(10035) | Some(10054))
+                        && error.kind() != std::io::ErrorKind::ConnectionReset
+                        && error.kind() != std::io::ErrorKind::BrokenPipe
+                    {
+                        eprintln!("[mock] header read error: {error}");
+                    }
+                    return None;
+                }
+            };
+            if read == 0 {
+                return None;
+            }
+            self.buffer.extend_from_slice(&chunk[..read]);
+        };
+        let headers = String::from_utf8_lossy(&self.buffer[..end]).to_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if headers.contains("expect: 100-continue") {
+            self.stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .ok()?;
+        }
+        while self.buffer.len() < end + length {
+            let read = match self.stream.read(&mut chunk) {
+                Ok(read) => read,
+                Err(error) => {
+                    if !matches!(error.raw_os_error(), Some(10035) | Some(10054))
+                        && error.kind() != std::io::ErrorKind::ConnectionReset
+                        && error.kind() != std::io::ErrorKind::BrokenPipe
+                    {
+                        eprintln!("[mock] body read error: {error}");
+                    }
+                    return None;
+                }
+            };
+            if read == 0 {
+                break;
+            }
+            self.buffer.extend_from_slice(&chunk[..read]);
+        }
+        if self.buffer.len() < end + length {
+            eprintln!(
+                "[mock] short body: have {}, need {}, headers={headers:?}",
+                self.buffer.len(),
+                end + length
+            );
+            return None;
+        }
+        let body = self.buffer[end..end + length].to_vec();
+        self.buffer.drain(0..end + length);
+        match serde_json::from_slice(&body) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                eprintln!("[mock] JSON error: {error}; headers={headers:?}");
+                None
+            }
+        }
+    }
+}
+
+fn write_chunk(stream: &mut TcpStream, data: &[u8]) {
+    if data.is_empty() {
+        return;
+    }
+    let _ = write!(stream, "{:X}\r\n", data.len());
+    let _ = stream.write_all(data);
+    let _ = stream.write_all(b"\r\n");
+}
+
+fn sse_chunk(stream: &mut TcpStream, model: &str, delta: Value, finish: Option<&str>) {
+    let chunk = json!({
+        "id": "chatcmpl-mock",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": model,
+        "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }]
+    });
+    write_chunk(stream, format!("data: {chunk}\n\n").as_bytes());
+}
+
+fn write_sse(stream: &mut TcpStream, request: &Value, reply: MockReply, request_index: usize) {
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(MODEL);
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+    if stream.write_all(header.as_bytes()).is_err() {
+        return;
+    }
+    sse_chunk(stream, model, json!({ "role": "assistant" }), None);
+    if let Some(reasoning) = reply.reasoning {
+        sse_chunk(
+            stream,
+            model,
+            json!({ "reasoning_content": reasoning }),
+            None,
+        );
+    }
+    if !reply.tool_calls.is_empty() {
+        let calls = reply
+            .tool_calls
+            .iter()
+            .enumerate()
+            .map(|(index, (name, args))| {
+                json!({
+                    "index": index,
+                    "id": format!("call_{request_index}_{index}"),
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": serde_json::to_string(args).unwrap_or_default()
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        sse_chunk(stream, model, json!({ "tool_calls": calls }), None);
+    }
+    if let Some(text) = reply.text {
+        sse_chunk(stream, model, json!({ "content": text }), None);
+    }
+    let finish = if reply.tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    sse_chunk(stream, model, json!({}), Some(finish));
+    let usage = json!({
+        "id": "chatcmpl-mock",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": model,
+        "choices": [],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+    });
+    write_chunk(stream, format!("data: {usage}\n\n").as_bytes());
+    write_chunk(stream, b"data: [DONE]\n\n");
+    let _ = stream.write_all(b"0\r\n\r\n");
+    let _ = stream.flush();
+}
+
+struct TestEnv {
+    app: tauri::App<tauri::Wry>,
+    db: Arc<Db>,
+    config_dir: PathBuf,
+    runtime_dir: PathBuf,
+    root: PathBuf,
+    connection_id: String,
+    mock_requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl TestEnv {
+    fn new(label: &str, mock: &MockServer) -> Self {
+        add_git_bash_to_path();
+        let root = std::env::temp_dir().join(format!("gh-e2e-{label}-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("config");
+        let runtime_dir = root.join("runtime");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+
+        let app = {
+            let builder = tauri::Builder::default();
+            #[cfg(any(windows, target_os = "linux"))]
+            let builder = builder.any_thread();
+            builder
+                .build(tauri::generate_context!())
+                .expect("headless Tauri app")
+        };
+        let db = Arc::new(Db::open(&config_dir.join("g-harness.db")).expect("db"));
+        let pool = Arc::new(PiPool::new());
+        pool.set_pi_root(runtime_dir.join("pi"));
+        app.manage(AppState {
+            db: db.clone(),
+            bridge: Arc::new(PiBridge::default()),
+            pool,
+            config_dir: config_dir.clone(),
+            runtime_dir: runtime_dir.clone(),
+        });
+
+        let connection = db
+            .upsert_model_connection(&ModelConnectionInput {
+                id: None,
+                name: "Loopback".into(),
+                provider: "custom".into(),
+                protocol: "openai-completions".into(),
+                base_url: mock.base_url(),
+                api_key: Some("test-key".into()),
+                models: vec![MODEL.into()],
+                default_model_id: Some(MODEL.into()),
+                context_window: Some(128_000),
+            })
+            .expect("model connection");
+
+        Self {
+            app,
+            db,
+            config_dir,
+            runtime_dir,
+            root,
+            connection_id: connection.id,
+            mock_requests: mock.requests.clone(),
+        }
+    }
+
+    fn project(&self, name: &str) -> Project {
+        self.db
+            .insert_project(&g_harness_lib::test_support::CreateProjectInput {
+                name: name.into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: Vec::new(),
+            })
+            .expect("project")
+    }
+
+    fn session(
+        &self,
+        mode: &str,
+        thinking: &str,
+        project_id: Option<&str>,
+    ) -> g_harness_lib::test_support::Session {
+        self.db
+            .insert_session(&NewSession {
+                title: "E2E",
+                connection_id: &self.connection_id,
+                model_id: MODEL,
+                thinking_level: thinking,
+                execution_mode: mode,
+                mcp_ids: &[],
+                project_id,
+            })
+            .expect("session")
+    }
+
+    fn install_approval_listener(&self, session_id: &str, decide: Arc<Decider>) {
+        let bridge = self.app.state::<AppState>().bridge.clone();
+        let pool = self.app.state::<AppState>().pool.clone();
+        let sid = session_id.to_string();
+        self.app.listen("pi://events", move |event| {
+            let Ok(payload) = serde_json::from_str::<Value>(event.payload()) else {
+                return;
+            };
+            if payload.get("sessionId").and_then(Value::as_str) != Some(sid.as_str()) {
+                return;
+            }
+            let Some(events) = payload.get("events").and_then(Value::as_array) else {
+                return;
+            };
+            for event in events {
+                if event.get("type").and_then(Value::as_str) != Some("tool_approval_request") {
+                    continue;
+                }
+                let Some(id) = event.get("approvalId").and_then(Value::as_str) else {
+                    continue;
+                };
+                let title = event
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let message = event
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let confirmed = decide(title, message);
+                let _ = bridge.respond_confirmation(&pool, &sid, id, confirmed);
+            }
+        });
+    }
+
+    async fn send(&self, session_id: &str, prompt: &str, attachments: Vec<Attachment>) -> String {
+        let session = self.db.get_session(session_id).expect("session");
+        let user = self
+            .db
+            .insert_message(session_id, "user", prompt, None, &attachments, "done")
+            .expect("user message");
+        let assistant = self
+            .db
+            .insert_message(session_id, "assistant", "", None, &[], "streaming")
+            .expect("assistant message");
+        let _ = user;
+        let project_folders = session
+            .project_id
+            .as_deref()
+            .map(|project_id| self.db.project(project_id).expect("project").folders)
+            .unwrap_or_default();
+        let working_dir = project_folders
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_dir());
+        let bridge = self.app.state::<AppState>().bridge.clone();
+        let cancel = bridge.register(session_id);
+        let ctx = GenerationContext {
+            app: self.app.handle().clone(),
+            session_id: session_id.to_string(),
+            assistant_message_id: assistant.id.clone(),
+            connection_id: session.connection_id.clone(),
+            model_id: session.model_id.clone(),
+            thinking_level: session.thinking_level.clone(),
+            execution_mode: session.execution_mode.clone(),
+            prompt: prompt.to_string(),
+            attachments,
+            servers: Vec::new(),
+            cancel,
+            mcp_ids: session.mcp_ids.clone(),
+            working_dir,
+            project_folders,
+            project_id: session.project_id.clone(),
+            goal: session.goal.clone(),
+            masking: self
+                .db
+                .project_masking(session.project_id.as_deref())
+                .unwrap_or_else(|_| MaskingPolicy::default()),
+        };
+        bridge
+            .send(ctx, self.db.clone())
+            .await
+            .expect("pi bridge accepted the prompt");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let messages = self.db.messages(session_id).expect("messages");
+            if let Some(message) = messages.iter().find(|message| message.id == assistant.id) {
+                if message.status != "streaming" {
+                    if message.status == "error" {
+                        eprintln!(
+                            "[e2e] mock request count: {}",
+                            self.mock_requests.lock().unwrap().len()
+                        );
+                        panic!("turn failed: {message:#?}");
+                    }
+                    return message.content.clone();
+                }
+            }
+            if Instant::now() > deadline {
+                let requests = self.mock_requests.lock().unwrap();
+                eprintln!("[e2e] timeout requests: {}", requests.len());
+                for (index, request) in requests.iter().enumerate() {
+                    let roles = request
+                        .get("messages")
+                        .and_then(Value::as_array)
+                        .map(|messages| {
+                            messages
+                                .iter()
+                                .filter_map(|message| message.get("role").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    eprintln!("[e2e] req {index}: {roles:?}");
+                }
+                drop(requests);
+                eprintln!(
+                    "[e2e] session messages: {:#?}",
+                    self.db.messages(session_id).unwrap()
+                );
+                panic!("turn did not settle");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn session_file(&self, session_id: &str) -> PathBuf {
+        let path = self
+            .db
+            .pi_session_path(session_id)
+            .expect("pi session path")
+            .expect("pi session path is set");
+        PathBuf::from(path)
+    }
+
+    fn session_jsonl(&self, session_id: &str) -> Vec<Value> {
+        let path = self.session_file(session_id);
+        std::fs::read_to_string(path)
+            .expect("session jsonl")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("session line"))
+            .collect()
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            state.pool.drop_all();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn system_message(request: &Value) -> String {
+    request
+        .pointer("/messages/0/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn tool_results(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("message"))
+        .filter_map(|entry| entry.get("message"))
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("toolResult"))
+        .cloned()
+        .collect()
+}
+
+fn assistant_entries(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("message"))
+        .filter_map(|entry| entry.get("message"))
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .cloned()
+        .collect()
+}
+
+// --- S6 scenarios -----------------------------------------------------------
+
+#[test]
+fn full_system_prompt_on_windows() {
+    let _guard = e2e_lock();
+    let server = MockServer::start(|_, _| MockReply::text("prompt-ok"));
+    let env = TestEnv::new("prompt", &server);
+    let session = env.session("smart", "medium", None);
+    let rules = format!(
+        "BEGIN-MARKER\n{}\nMIDDLE-MARKER\n{}\nEND-MARKER",
+        "rule line\n".repeat(220),
+        "another rule line\n".repeat(220)
+    );
+    env.db.set_global_rules(&rules).expect("rules");
+    env.db
+        .set_session_goal(&session.id, Some("GOAL-MARKER"))
+        .expect("goal");
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "hello", Vec::new()))
+    };
+    assert_eq!(content.trim(), "prompt-ok");
+
+    let entries = env.session_jsonl(&session.id);
+    let preamble = entries
+        .iter()
+        .find_map(|entry| entry.pointer("/message/sections/preamble"))
+        .and_then(Value::as_str)
+        .expect("sections.preamble");
+    assert!(
+        preamble.len() > 3_000,
+        "preamble is {} bytes",
+        preamble.len()
+    );
+    for marker in ["BEGIN-MARKER", "MIDDLE-MARKER", "END-MARKER", "GOAL-MARKER"] {
+        assert!(
+            preamble.contains(marker),
+            "session preamble misses {marker}"
+        );
+    }
+
+    let requests = server.requests();
+    let system = system_message(&requests[0]);
+    assert!(
+        system.len() > 3_000,
+        "HTTP system prompt is {} bytes",
+        system.len()
+    );
+    for marker in ["BEGIN-MARKER", "MIDDLE-MARKER", "END-MARKER", "GOAL-MARKER"] {
+        assert!(
+            system.contains(marker),
+            "HTTP system prompt misses {marker}"
+        );
+    }
+    assert!(!system.trim().eq("# G Harness system contract"));
+}
+
+#[test]
+fn live_harness_memory_mcp() {
+    let _guard = e2e_lock();
+    let token = "ORBITAL-CANARY-7731";
+    let server = MockServer::start(move |index, _| {
+        if index == 0 {
+            MockReply::tool(
+                "mcp__harness_memory__search_sessions",
+                json!({ "query": token, "limit": 5 }),
+            )
+        } else {
+            MockReply::text("memory-ok")
+        }
+    });
+    let env = TestEnv::new("memory", &server);
+    let history = env.session("smart", "medium", None);
+    env.db
+        .insert_message(&history.id, "user", token, None, &[], "done")
+        .expect("memory row");
+    let session = env.session("smart", "medium", None);
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "search the past", Vec::new()))
+    };
+    assert_eq!(content.trim(), "memory-ok");
+
+    let requests = server.requests();
+    if std::env::var_os("PI_HARNESS_DEBUG_ARGS").is_some() {
+        let agent = env.runtime_dir.join("pi").join(&session.id).join("agent");
+        for name in ["mcp.json", "mcp.log", "settings.json"] {
+            if let Ok(text) = std::fs::read_to_string(agent.join(name)) {
+                eprintln!("[e2e] {name}: {text}");
+            }
+        }
+    }
+    let first_tools = requests[0]
+        .get("tools")
+        .and_then(Value::as_array)
+        .expect("tools");
+    assert!(
+        first_tools.iter().any(|tool| {
+            tool.get("function")
+                .and_then(|function| function.get("name"))
+                .and_then(Value::as_str)
+                == Some("mcp__harness_memory__search_sessions")
+        }),
+        "the first HTTP request does not declare the memory tool: {first_tools:?}"
+    );
+    let second = serde_json::to_string(&requests[1]).expect("request json");
+    assert!(
+        second.contains(token),
+        "tool result did not carry the DB match: {second}"
+    );
+
+    let results = tool_results(&env.session_jsonl(&session.id));
+    let result = results
+        .iter()
+        .find(|result| {
+            result.get("toolName").and_then(Value::as_str)
+                == Some("mcp__harness_memory__search_sessions")
+        })
+        .expect("memory tool result");
+    assert_eq!(
+        result.get("isError").and_then(Value::as_bool),
+        Some(false),
+        "{result:?}"
+    );
+    assert!(result.to_string().contains(token), "{result:?}");
+}
+
+#[test]
+fn sandbox_containment_smart_and_auto() {
+    let _guard = e2e_lock();
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_for_server = calls.clone();
+    let server = MockServer::start(move |index, _| {
+        calls_for_server
+            .lock()
+            .unwrap()
+            .get(index)
+            .map(|(name, args)| MockReply::tool(name.clone(), args.clone()))
+            .unwrap_or_else(|| MockReply::text("sandbox-done"))
+    });
+    let env = TestEnv::new("sandbox", &server);
+    let project = env.project("Sandbox");
+    let session = env.session("smart", "medium", Some(&project.id));
+    let session_id = session.id.clone();
+    let outside = env.root.join("outside.txt");
+    std::fs::write(&outside, "outside-secret").unwrap();
+    let skill_dir = env.config_dir.join("skills").join("review");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: Review\ndescription: review\n---\n\nReview body.",
+    )
+    .unwrap();
+    env.db
+        .set_global_skill_enabled("global:review", true)
+        .unwrap();
+    env.db
+        .set_project_skill_enabled(&project.id, "global:review", true)
+        .unwrap();
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session_id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("inside.txt"), "inside-ok").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    let agent = env.runtime_dir.join("pi").join(&session_id).join("agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(agent.join("mcp.json"), "{}").unwrap();
+    std::fs::write(agent.join(format!("system-{session_id}.md")), "system file").unwrap();
+    let sessions = env
+        .runtime_dir
+        .join("pi")
+        .join(&session_id)
+        .join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("leak.jsonl"), "leak").unwrap();
+    let skill_path = skill_dir.join("SKILL.md");
+
+    let scripted = vec![
+        ("read".to_string(), json!({ "path": "../agent/mcp.json" })),
+        ("ls".to_string(), json!({ "path": ".." })),
+        (
+            "read".to_string(),
+            json!({ "path": format!("../agent/system-{session_id}.md") }),
+        ),
+        (
+            "read".to_string(),
+            json!({ "path": "../sessions/leak.jsonl" }),
+        ),
+        (
+            "write".to_string(),
+            json!({ "path": "../agent/pwn.txt", "content": "pwn" }),
+        ),
+        (
+            "read".to_string(),
+            json!({ "path": outside.display().to_string() }),
+        ),
+        ("read".to_string(), json!({ "path": "inside.txt" })),
+        (
+            "write".to_string(),
+            json!({ "path": "allowed.txt", "content": "allowed" }),
+        ),
+        (
+            "read".to_string(),
+            json!({ "path": skill_path.display().to_string() }),
+        ),
+    ];
+    calls.lock().unwrap().extend(scripted);
+    env.install_approval_listener(&session_id, Arc::new(|_, _| true));
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session_id, "try escapes", Vec::new()))
+    };
+    assert_eq!(content.trim(), "sandbox-done");
+
+    let results = tool_results(&env.session_jsonl(&session_id));
+    assert_eq!(results.len(), 9, "unexpected tool results: {results:#?}");
+    let flags: Vec<bool> = results
+        .iter()
+        .map(|result| {
+            result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        vec![true, true, true, true, true, true, false, false, false],
+        "tool results: {results:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("allowed.txt")).unwrap(),
+        "allowed"
+    );
+    assert!(!agent.join("pwn.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("inside.txt")).unwrap(),
+        "inside-ok"
+    );
+}
+
+#[test]
+fn execution_modes_readonly_smart_auto() {
+    let _guard = e2e_lock();
+    // readonly: the model never sees write/edit/bash.
+    let readonly_server = MockServer::start(|_, _| MockReply::text("readonly-ok"));
+    let readonly_env = TestEnv::new("readonly", &readonly_server);
+    readonly_env
+        .db
+        .set_setting("builtin_tool:search_sessions", "0")
+        .unwrap();
+    let readonly_session = readonly_env.session("readonly", "medium", None);
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(readonly_env.send(&readonly_session.id, "read", Vec::new()));
+    }
+    let readonly_tools = readonly_server.requests()[0]
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|tool| {
+            tool.get("function")
+                .and_then(|function| function.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect::<Vec<_>>();
+    for required in ["read", "grep", "find", "ls"] {
+        assert!(
+            readonly_tools.iter().any(|tool| tool == required),
+            "{readonly_tools:?}"
+        );
+    }
+    for forbidden in ["edit", "write", "bash"] {
+        assert!(
+            !readonly_tools.iter().any(|tool| tool == forbidden),
+            "readonly exposed {forbidden}: {readonly_tools:?}"
+        );
+    }
+
+    // smart: write and bash ask; deny keeps the file absent, allow writes it.
+    let smart_server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("write", json!({ "path": "denied.txt", "content": "no" })),
+        1 => MockReply::tool("write", json!({ "path": "allowed.txt", "content": "yes" })),
+        2 => MockReply::tool("bash", json!({ "command": "echo bash-ok > bash.txt" })),
+        _ => MockReply::text("smart-done"),
+    });
+    let smart_env = TestEnv::new("smart", &smart_server);
+    smart_env
+        .db
+        .set_setting("builtin_tool:search_sessions", "0")
+        .unwrap();
+    let project = smart_env.project("Modes");
+    let mut smart_session = smart_env.session("smart", "medium", Some(&project.id));
+    let smart_workspace = smart_env
+        .runtime_dir
+        .join("pi")
+        .join(&smart_session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&smart_workspace).unwrap();
+    smart_env
+        .db
+        .add_project_folder(&project.id, &smart_workspace.display().to_string())
+        .unwrap();
+    smart_session = smart_env.db.get_session(&smart_session.id).unwrap();
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let approvals_for_listener = approvals.clone();
+    smart_env.install_approval_listener(
+        &smart_session.id,
+        Arc::new(move |_, message| {
+            approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+            !message.contains("denied.txt")
+        }),
+    );
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(smart_env.send(&smart_session.id, "mutate", Vec::new()));
+    }
+    assert_eq!(approvals.load(Ordering::SeqCst), 3);
+    assert!(!smart_workspace.join("denied.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(smart_workspace.join("allowed.txt")).unwrap(),
+        "yes"
+    );
+    assert!(smart_workspace.join("bash.txt").exists());
+
+    // auto: no approval dialog at all.
+    let auto_server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("write", json!({ "path": "auto.txt", "content": "auto" })),
+        _ => MockReply::text("auto-done"),
+    });
+    let auto_env = TestEnv::new("auto", &auto_server);
+    auto_env
+        .db
+        .set_setting("builtin_tool:search_sessions", "0")
+        .unwrap();
+    let auto_project = auto_env.project("Auto");
+    let mut auto_session = auto_env.session("auto", "medium", Some(&auto_project.id));
+    let auto_workspace = auto_env
+        .runtime_dir
+        .join("pi")
+        .join(&auto_session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&auto_workspace).unwrap();
+    auto_env
+        .db
+        .add_project_folder(&auto_project.id, &auto_workspace.display().to_string())
+        .unwrap();
+    auto_session = auto_env.db.get_session(&auto_session.id).unwrap();
+    let auto_approvals = Arc::new(AtomicUsize::new(0));
+    let auto_for_listener = auto_approvals.clone();
+    auto_env.install_approval_listener(
+        &auto_session.id,
+        Arc::new(move |_, _| {
+            auto_for_listener.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(auto_env.send(&auto_session.id, "mutate", Vec::new()));
+    }
+    assert_eq!(auto_approvals.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        std::fs::read_to_string(auto_workspace.join("auto.txt")).unwrap(),
+        "auto"
+    );
+}
+
+#[test]
+fn thinking_level_propagation() {
+    let _guard = e2e_lock();
+    for level in ["high", "off"] {
+        let server = MockServer::start(|_, _| MockReply::text("thinking-ok"));
+        let env = TestEnv::new(&format!("thinking-{level}"), &server);
+        let session = env.session("smart", level, None);
+        {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(env.send(&session.id, "think", Vec::new()));
+        }
+        let assistants = assistant_entries(&env.session_jsonl(&session.id));
+        let thinking = assistants
+            .last()
+            .and_then(|message| message.get("thinkingLevel"))
+            .and_then(Value::as_str)
+            .expect("thinkingLevel");
+        assert_eq!(thinking, level, "{assistants:#?}");
+    }
+}
+
+#[test]
+fn multi_turn_pool_reuse_and_intermediate_text() {
+    let _guard = e2e_lock();
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::text_and_tool(
+            "I will inspect the file first.",
+            "read",
+            json!({ "path": "inside.txt" }),
+        ),
+        1 => MockReply::text("Final answer."),
+        _ => MockReply::text("second answer"),
+    });
+    let env = TestEnv::new("multi", &server);
+    let project = env.project("Multi");
+    let mut session = env.session("smart", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("inside.txt"), "text").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+    let first_owner = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "first", Vec::new()));
+        env.app
+            .state::<AppState>()
+            .pool
+            .get(&session.id)
+            .expect("live process")
+            .owner_id()
+    };
+    let first_content = env
+        .db
+        .messages(&session.id)
+        .unwrap()
+        .into_iter()
+        .rfind(|message| message.role == "assistant")
+        .expect("assistant")
+        .content;
+    assert!(
+        first_content.contains("I will inspect the file first."),
+        "{first_content}"
+    );
+    assert!(first_content.contains("Final answer."), "{first_content}");
+
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "second", Vec::new()));
+    }
+    let second_owner = env
+        .app
+        .state::<AppState>()
+        .pool
+        .get(&session.id)
+        .expect("live process")
+        .owner_id();
+    assert_eq!(
+        first_owner, second_owner,
+        "the second turn must reuse the process"
+    );
+
+    let entries = env.session_jsonl(&session.id);
+    let leaf = env.db.pi_leaf_id(&session.id).unwrap().expect("leaf");
+    let last = entries
+        .last()
+        .and_then(|entry| entry.get("id"))
+        .and_then(Value::as_str);
+    assert_eq!(
+        Some(leaf.as_str()),
+        last,
+        "pi leaf must match session.jsonl"
+    );
+    let users = entries
+        .iter()
+        .filter(|entry| entry.pointer("/message/role") == Some(&json!("user")))
+        .count();
+    assert_eq!(users, 2, "the second prompt must continue the same session");
+}
+
+struct EnvGuard {
+    key: &'static str,
+    previous: Option<String>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &Path) -> Self {
+        let previous = std::env::var(key).ok();
+        std::env::set_var(key, value);
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+#[test]
+fn hermetic_isolation_canary() {
+    let _guard = e2e_lock();
+    let fake_home = std::env::temp_dir().join(format!("gh-fake-home-{}", uuid::Uuid::new_v4()));
+    let fake_agent = fake_home.join(".pi").join("agent");
+    std::fs::create_dir_all(&fake_agent).unwrap();
+    std::fs::write(fake_agent.join("AGENTS.md"), "FOREIGN-PI-SENTINEL").unwrap();
+    std::fs::write(fake_agent.join("CLAUDE.md"), "FOREIGN-PI-SENTINEL").unwrap();
+    std::fs::write(fake_agent.join("SKILL.md"), "FOREIGN-PI-SENTINEL").unwrap();
+    std::fs::write(
+        fake_home.join(".pi").join("settings.json"),
+        "FOREIGN-PI-SENTINEL",
+    )
+    .unwrap();
+    let _home = EnvGuard::set("HOME", &fake_home);
+    let _profile = EnvGuard::set("USERPROFILE", &fake_home);
+    let _agent = EnvGuard::set("PI_CODING_AGENT_DIR", &fake_agent);
+
+    let server = MockServer::start(|_, _| MockReply::text("hermetic-ok"));
+    let env = TestEnv::new("hermetic", &server);
+    let session = env.session("smart", "medium", None);
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "hello", Vec::new()));
+    }
+    let request = serde_json::to_string(&server.requests()).unwrap();
+    assert!(!request.contains("FOREIGN-PI-SENTINEL"), "{request}");
+    let file = std::fs::read_to_string(env.session_file(&session.id)).unwrap();
+    assert!(!file.contains("FOREIGN-PI-SENTINEL"), "{file}");
+    let tools = server.requests()[0]
+        .get("tools")
+        .cloned()
+        .unwrap_or_default();
+    assert!(!tools.to_string().contains("FOREIGN-PI-SENTINEL"));
+    let _ = std::fs::remove_dir_all(&fake_home);
+}
+
+#[test]
+fn native_learn_round_trip() {
+    let _guard = e2e_lock();
+    let proposal = json!({
+        "version": 1,
+        "summary": "Keep citations and a small release check",
+        "items": [
+            {
+                "kind": "project_rule",
+                "operation": "append",
+                "content": "Always cite the source before a claim.",
+                "rationale": "the user corrected an unsourced claim",
+                "validation": "the next request contains the rule"
+            },
+            {
+                "kind": "project_skill",
+                "operation": "create",
+                "slug": "learned-check",
+                "name": "Learned Check",
+                "description": "A learned release check",
+                "content": "# Learned Check\n\nRun the gates.",
+                "rationale": "the same check was repeated",
+                "validation": "the next request lists the skill"
+            }
+        ]
+    });
+    let proposal_text = format!(
+        "Review.\n\n```learning-proposal\n{}\n```\n",
+        serde_json::to_string_pretty(&proposal).unwrap()
+    );
+    let server = MockServer::start(move |index, _| {
+        if index == 0 {
+            MockReply::text(proposal_text.clone())
+        } else {
+            MockReply::text("learned-ok")
+        }
+    });
+    let env = TestEnv::new("learn", &server);
+    let project = env.project("Learn");
+    let mut session = env.session("smart", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    let commands = list_slash_commands(&env.db, Some(&project.id)).unwrap();
+    assert!(commands.iter().any(|command| command.name == "learn"));
+    let prompt = build_learn_prompt(&env.db, &session, Some("citations")).unwrap();
+    assert!(prompt.contains("Focus: citations"));
+
+    let answer = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, &prompt, Vec::new()))
+    };
+    let json = extract_proposal(&answer).expect("proposal block");
+    let report = apply_learning(&env.db, &session, json).expect("apply learning");
+    assert_eq!(report.applied, 2);
+    assert!(env
+        .db
+        .project(&project.id)
+        .unwrap()
+        .rules_markdown
+        .contains("Always cite the source"));
+    assert!(env
+        .db
+        .audit_events(20)
+        .unwrap()
+        .iter()
+        .any(|event| event.kind == "learn_apply"));
+
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "next turn", Vec::new()));
+    }
+    let requests = server.requests();
+    let system = system_message(&requests[1]);
+    assert!(system.contains("Always cite the source"), "{system}");
+    assert!(system.contains("Learned Check"), "{system}");
+    assert!(system.contains("A learned release check"), "{system}");
+}

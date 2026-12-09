@@ -732,9 +732,9 @@ fn not_running(session_id: &str) -> AppError {
 
 /// Drive the runtime's stdin from its queue. Spawned once per process, holds
 /// only a weak reference so it stops when the pool forgets the session.
-pub fn spawn_writer(runtime: &Arc<PiRuntime>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_writer(runtime: &Arc<PiRuntime>) -> tauri::async_runtime::JoinHandle<()> {
     let weak = Arc::downgrade(runtime);
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(5)).await;
             let Some(runtime) = weak.upgrade() else {

@@ -368,6 +368,9 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
     if mode != "readonly" {
         tools.extend(["edit", "write", "bash"]);
     }
+    // pi keeps MCP tools when the allowlist is present only if an explicit
+    // pattern is listed; this also keeps the built-in memory tool reachable.
+    tools.push("mcp__*");
     Ok(tools.join(","))
 }
 
@@ -1086,7 +1089,10 @@ fn prepare_turn_for(
         prepared.agent_dir.join("mcp.json"),
         serde_json::to_string_pretty(&mcp)?,
     )?;
-    let has_mcp = mcp.as_object().is_some_and(|servers| !servers.is_empty());
+    let has_mcp = mcp
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .is_some_and(|servers| !servers.is_empty());
 
     let builtin_ids = builtin_policy.ids();
     let mcp_json = serde_json::to_string(&mcp)?;
@@ -1187,7 +1193,7 @@ fn system_prompt(
 
     let tool_lines = tools
         .split(',')
-        .filter(|tool| !tool.is_empty())
+        .filter(|tool| !tool.is_empty() && *tool != "mcp__*")
         .map(|tool| format!("- {tool}: {}", tool_description(tool)))
         .collect::<Vec<_>>()
         .join("\n");
@@ -5309,9 +5315,16 @@ mod tests {
     #[test]
     fn execution_modes_gate_pi_tools() {
         let all = BuiltinPolicy::all_enabled();
-        assert_eq!(tools_for_mode("readonly", &all).unwrap(), READ_ONLY_TOOLS);
+        assert_eq!(
+            tools_for_mode("readonly", &all).unwrap(),
+            format!("{READ_ONLY_TOOLS},mcp__*")
+        );
         for mode in ["manual", "smart", "auto"] {
-            assert_eq!(tools_for_mode(mode, &all).unwrap(), FULL_TOOLS, "{mode}");
+            assert_eq!(
+                tools_for_mode(mode, &all).unwrap(),
+                format!("{FULL_TOOLS},mcp__*"),
+                "{mode}"
+            );
         }
         assert!(tools_for_mode("warp", &all).is_err());
         let mut read_only_builtins = BuiltinPolicy::all_enabled();
@@ -5319,7 +5332,7 @@ mod tests {
         read_only_builtins.set_enabled(builtin::LIST_FILES, false);
         assert_eq!(
             tools_for_mode("readonly", &read_only_builtins).unwrap(),
-            "read"
+            "read,mcp__*"
         );
         for tool in ["edit", "write", "bash"] {
             assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));
