@@ -101,9 +101,10 @@ pi --mode rpc
                                                             # fresh chat: create
    --no-builtin-tools
    --thinking <off|minimal|low|medium|high|xhigh>
-   --tools read,grep,find,ls[,edit,write,bash],mcp__*
+   --tools read,grep,find,ls[,edit,write,bash][,codemode],mcp__*
    --no-extensions
    -e <agent-dir>/harness-permissions.ts                    # pooled turns only
+   [ -e builtin:codemode ]                                  # only with the opt-in switch
    [ -e builtin:mcp | --no-mcp ]                            # servers in mcp.json or not
    --no-skills
    --no-prompt-templates
@@ -132,6 +133,11 @@ Notes:
   always explicit. pi 1.8.0 implements its MCP client as `builtin:mcp`: when the owned
   `mcp.json` contains at least one server (including `harness-memory`), the bridge adds
   `-e builtin:mcp`; otherwise it adds `--no-mcp`. `.g-harness` MCP config is never read.
+- `codemode` is also a builtin extension. `--tools` only activates it; it does not load it
+  while `--no-extensions` is in force. The bridge therefore adds both `codemode` to `--tools`
+  and `-e builtin:codemode` when the effective built-in policy enables it. When the switch is
+  off, neither the tool nor the extension is loaded and the system prompt has no codemode
+  section.
 - `--no-context-files` prevents `pi` from reading `AGENTS.md` or `CLAUDE.md` on its own. The
   harness never reads them either; the composed system prompt file is the only context source.
 - `--agent-dir` isolates per-session configuration: `models.json`, `mcp.json`, `prompts/`,
@@ -171,6 +177,11 @@ per session; changing it is part of `ConfigRevision`, so the next turn respawns 
 | `smart` (default) | full set | read-only built-ins and memory auto; `edit`/`write`/`bash` and external MCP confirm |
 | `auto` | full set | no dialogs; the path sandbox still applies |
 
+When the effective built-in policy enables `codemode`, `codemode` is appended to every mode's
+`--tools` list. The tool gate stays mode-aware: `readonly` still omits `edit`/`write`/`bash`, so
+a script cannot call them; `smart` and `manual` still confirm the nested write/edit/bash/MCP
+calls individually. See [Experimental codemode](#experimental-codemode).
+
 The Rust bridge writes `<agent-dir>/sandbox.json` atomically before every turn and passes its
 path as `PI_HARNESS_SANDBOX_FILE`. The permission extension re-reads that document on every
 `tool_call`, so a file attached on a later turn is allowed without respawning a live pi process.
@@ -191,17 +202,69 @@ project/workspace cwd, asks with the full command in `manual`/`smart`, and rejec
 escapes (parent traversal, drive/UNC absolute paths, home variables) in every mode. URL schemes
 such as `http://` and `https://` are not treated as drive paths.
 
+## Experimental codemode
+
+`codemode` is pi 1.8.0's opt-in QuickJS tool. One model-issued script can call the session's
+other tools through `tools.<name>(args)`, run calls in parallel with `Promise.all`, and return
+only the aggregated text. The sandbox itself has no Node APIs, filesystem, network, or timers.
+G Harness exposes it as a normal built-in switch:
+
+- **Off by default.** `builtin_tool:codemode` is absent until the user enables it in
+  Settings > Built-in tools or overrides it per project. With the switch off, `codemode` is not
+  in `--tools`, the extension is not loaded, and the generated system prompt has no codemode
+  text.
+- **On.** `tools_for_mode` appends `codemode`, `apply_extension_args` adds
+  `-e builtin:codemode`, and the system prompt gains a short rule to batch independent reads
+  and MCP calls and return only the extract. The tool is still subject to the normal
+  `ConfigRevision`: enabling or disabling it respawns the live process on the next turn.
+- **UI.** The switch is marked `Experimental` in both the global and project settings. Its
+  description is Russian because it is a user-facing opt-in.
+
+Security contract for nested calls (verified against the installed 1.8.0 sources):
+
+- pi routes every `tools.*` call through the agent's real tool pipeline
+  (`core/nested-tool-calls.js`, `AgentSession._executeNestedToolCall`). The `tool_call`
+  extension hook fires with the raw `toolName` (`read`, `write`, `bash`, `mcp__...`) and
+  `parentToolCallId` set to the codemode call.
+- Therefore `harness-permissions.ts` checks each nested target with the same canonical path
+  sandbox, deny roots, and mode rules as a direct call:
+  - `readonly` removes `edit`/`write`/`bash` from `--tools` and the extension hard-blocks them
+    if reached;
+  - `smart` confirms nested `write`/`edit`/`bash` and external MCP calls; read-only tools and
+    memory run automatically;
+  - `auto` keeps the path sandbox but skips dialogs; `manual` confirms every nested call.
+- The codemode call itself is confirmed only in `manual`, with the JavaScript source (not a
+  JSON one-liner) in the dialog. `smart`, `readonly`, and `auto` do not add a second approval
+  on top of the per-nested-call checks. A script cannot reach a path or a mode action that a
+  direct call could not reach.
+- The codemode result goes through the same `normalize_tool_result`/`mask_tool_result` path as
+  a direct result, so the SQLite record and UI event obey the project masking policy. The live
+  batching scenario writes a fake credential into a readable file and asserts the stored
+  codemode result contains `••••••`, not the raw value.
+
+MCP exposure interacts with the switch. A server may set `exposure: "codemode"` to keep large
+tool schemas out of the prompt. When codemode is off, `build_pi_mcp_config` writes that server
+as `exposure: "direct"` instead of dropping it: pi auto-activates codemode for codemode-exposed
+servers, but the extension was deliberately not loaded, so keeping `codemode` would leave the
+server selected yet unreachable. Direct is the one contract with no invisible servers.
+
+The live gate covers the four invariants: default-off absence, real parallel batching in one
+model step, sandbox denial (including `auto` and an `../agent` write attempt), and
+readonly/smart/manual approval behaviour.
+
 ## Live harness gate
 
 `npm run verify:harness` runs `src-tauri/tests/harness_e2e.rs`. The suite starts a deterministic
 OpenAI-compatible SSE server on `127.0.0.1:0`, records every request, and uses a headless Tauri app
 plus the real `PiBridge`, SQLite, permission extension, installed `pi`, and
-`g-harness --mcp-memory`. It asserts nine scenarios: full system prompt in `session.jsonl` and in
-the raw HTTP request, live `harness-memory`, sandbox containment, all four execution modes,
-`thinkingLevel` `high`/`off`, multi-turn process reuse with intermediate text in SQLite, an
-attachment added on a later turn being readable without respawn, the hermetic `HOME`/`.pi`
-canary, and `/learn` apply followed by the next live request. A missing `pi` or `g-harness`
-binary is a hard failure, never a skip.
+`g-harness --mcp-memory`. It asserts thirteen scenarios: full system prompt in `session.jsonl`
+and in the raw HTTP request, live `harness-memory`, sandbox containment, all four execution
+modes, `thinkingLevel` `high`/`off`, multi-turn process reuse with intermediate text in SQLite,
+an attachment added on a later turn being readable without respawn, the hermetic `HOME`/`.pi`
+canary, `/learn` apply followed by the next live request, and four codemode scenarios:
+default-off, parallel reads in one step, sandbox escape denial in `smart` and `auto`, and
+readonly/smart/manual approvals. A missing `pi` or `g-harness` binary is a hard failure, never
+a skip.
 
 `G_HARNESS_MEMORY_BIN` is a test hook: when set, it must name the real `g-harness` binary used by
 the memory MCP config. Production leaves it unset and uses `current_exe`.
@@ -353,13 +416,22 @@ MCP config are expanded from the `pi` process environment.
       "args": ["-y", "my-mcp-server"],
       "env": { "TOKEN": "${MY_MCP_TOKEN}" },
       "exposure": "direct"
+    },
+    "heavy-db": {
+      "command": "node",
+      "args": ["heavy-db-mcp.js"],
+      "exposure": "codemode"
     }
   }
 }
 ```
 
-- `exposure: "direct"` is required; otherwise `pi` uses `codemode` and MCP tools are not
-  exposed as separate tool calls.
+- `exposure` is `direct` by default: the server's tools are declared to the model. A server may
+  instead store `codemode`, which keeps its schemas out of the prompt and makes its tools
+  callable only from codemode scripts.
+- While the session's codemode switch is off, a `codemode` server is written as `direct`.
+  G Harness never emits a config whose tools are unreachable: the invariant is “selected server
+  is visible”, not “exposure is silently preserved”.
 - `${ENV}` placeholders in `headers` and `env` are expanded from the `pi` process environment;
   the values themselves are never written to `mcp.json`.
 
@@ -554,10 +626,11 @@ never read; `--no-context-files` additionally prevents `pi` from reading `AGENTS
 For a project with an existing folder, `pi` receives that folder as `current_dir`; otherwise it
 uses the isolated session workspace. The tool gate follows the execution mode (see
 “Execution modes and path sandbox”): `readonly` gets only `read`, `grep`, `find`, and `ls`, while
-`manual`, `smart`, and `auto` also get `edit`, `write`, and `bash`. `--no-builtin-tools` keeps the
-base prompt from adding tools outside `--tools`; `--no-extensions` disables third-party
-extensions (the harness loads only its own `harness-permissions.ts` and, when needed,
-`builtin:mcp`), `--no-skills` disables skill discovery, and `--no-context-files` keeps `pi` from
+`manual`, `smart`, and `auto` also get `edit`, `write`, and `bash`; an enabled codemode switch
+adds `codemode` to every mode. `--no-builtin-tools` keeps the base prompt from adding tools
+outside `--tools`; `--no-extensions` disables third-party extensions (the harness loads only its
+own `harness-permissions.ts` and, when needed, `builtin:mcp` and `builtin:codemode`),
+`--no-skills` disables skill discovery, and `--no-context-files` keeps `pi` from
 reading context files.
 
 The built-in `local_tools` adapter parses CSV/TSV/JSON/SQL/MD from attachments and project

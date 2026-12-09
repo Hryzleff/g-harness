@@ -167,6 +167,7 @@ function mcpRow(overrides: Partial<McpServer> = {}): McpServer {
     description: "",
     transport: "stdio",
     endpoint: "node server.js",
+    exposure: "direct",
     tools: [],
     args: [],
     enabled: true,

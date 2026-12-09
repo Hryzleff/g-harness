@@ -200,6 +200,8 @@ export type McpServer = {
   description: string;
   transport: "stdio" | "http" | string;
   endpoint: string;
+  /** How pi exposes the server's tools: directly or only inside codemode scripts. */
+  exposure: "direct" | "codemode";
   tools: string[];
   command?: string | null;
   args: string[];
@@ -225,6 +227,8 @@ export type McpServerInput = {
   env: Record<string, string>;
   headers: Record<string, string>;
   enabled: boolean;
+  /** Defaults to "direct" when omitted. */
+  exposure?: "direct" | "codemode";
 };
 
 export type BuiltinTool = {
@@ -232,6 +236,8 @@ export type BuiltinTool = {
   name: string;
   description: string;
   enabled: boolean;
+  /** "Experimental" for the codemode switch. */
+  badge?: string | null;
 };
 
 export type PiStatus = {

@@ -1,15 +1,18 @@
 import {
   Check,
   ChevronDown,
+  Code2,
   Copy,
   Database,
   Loader2,
   ShieldCheck,
 } from "lucide-react";
 import hljs from "highlight.js/lib/core";
+import javascript from "highlight.js/lib/languages/javascript";
 import sql from "highlight.js/lib/languages/sql";
 import { useMemo, useState } from "react";
 
+hljs.registerLanguage("javascript", javascript);
 hljs.registerLanguage("sql", sql);
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/reui/collapsible";
 import { Badge } from "@/components/reui/badge";
@@ -54,27 +57,42 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
   const [copied, setCopied] = useState(false);
 
   const args = (call.args ?? {}) as Record<string, unknown>;
+  const isCodemode = call.toolName === "codemode";
   const sql = typeof args.sql === "string" ? args.sql : null;
+  const code = isCodemode && typeof args.code === "string" ? args.code : null;
   const rest = useMemo(() => {
     const copy = { ...args };
     delete copy.sql;
+    if (isCodemode) delete copy.code;
     return maskArgs(copy);
-  }, [args]);
+  }, [args, isCodemode]);
 
   const highlightedSql = useMemo(
     () => (sql ? hljs.highlight(sql, { language: "sql", ignoreIllegals: true }).value : ""),
     [sql],
   );
+  const highlightedCode = useMemo(
+    () =>
+      code ? hljs.highlight(code, { language: "javascript", ignoreIllegals: true }).value : "",
+    [code],
+  );
 
-  const summary = Object.entries(maskArgs(args))
-    .filter(([key]) => key !== "sql")
-    .slice(0, 3)
-    .map(([key, value]) => `${key}=${String(value).slice(0, 24)}`)
-    .join(" · ");
+  const summary = isCodemode
+    ? (code
+        ?.split("\n")
+        .map((line) => line.trim())
+        .find(Boolean)
+        ?.slice(0, 64) ?? "JS-скрипт")
+    : Object.entries(maskArgs(args))
+        .filter(([key]) => key !== "sql")
+        .slice(0, 3)
+        .map(([key, value]) => `${key}=${String(value).slice(0, 24)}`)
+        .join(" · ");
 
-  const onCopySql = async () => {
-    if (!sql) return;
-    if (await copyText(sql)) {
+  const copyPayload = sql ?? code;
+  const onCopySource = async () => {
+    if (!copyPayload) return;
+    if (await copyText(copyPayload)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     }
@@ -89,7 +107,7 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
             className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/30"
           >
             <span className="flex size-7 shrink-0 items-center justify-center rounded border border-border bg-background/40 text-muted-foreground">
-              <Database className="size-4" />
+              {isCodemode ? <Code2 className="size-4" /> : <Database className="size-4" />}
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1.5">
@@ -100,6 +118,11 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
                 <span className="truncate font-mono text-[0.8125rem] text-muted-foreground">
                   {call.toolName}
                 </span>
+                {isCodemode ? (
+                  <Badge variant="warning" size="xs">
+                    Experimental
+                  </Badge>
+                ) : null}
               </span>
               <span className="mt-0.5 block truncate text-xs text-muted-foreground/60">
                 {summary || "MCP-вызов"}
@@ -129,19 +152,26 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
                 <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
                   Параметры вызова
                 </span>
-                {sql ? (
+                {copyPayload ? (
                   <button
                     type="button"
-                    onClick={onCopySql}
+                    onClick={onCopySource}
                     className="flex h-8 items-center gap-1.5 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                    {copied ? "Скопировано" : "Копировать SQL"}
+                    {copied ? "Скопировано" : isCodemode ? "Копировать JS" : "Копировать SQL"}
                   </button>
                 ) : null}
               </div>
 
-              {sql ? (
+              {code ? (
+                <pre className="max-h-[360px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed dark:bg-[#0b0e14]">
+                  <code
+                    className="hljs language-javascript"
+                    dangerouslySetInnerHTML={{ __html: highlightedCode }}
+                  />
+                </pre>
+              ) : sql ? (
                 <pre className="max-h-[260px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed dark:bg-[#0b0e14]">
                   <code
                     className="hljs language-sql"
@@ -154,7 +184,7 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
                 </pre>
               )}
 
-              {sql && Object.keys(rest).length > 0 ? (
+              {(sql || code) && Object.keys(rest).length > 0 ? (
                 <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
                   {JSON.stringify(rest, null, 2)}
                 </pre>
@@ -192,7 +222,12 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
                   }
                 />
               ) : call.result ? (
-                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
+                <pre
+                  className={cn(
+                    "max-h-[260px] overflow-auto rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground",
+                    isCodemode && "whitespace-pre-wrap break-words",
+                  )}
+                >
                   {call.result.text ?? JSON.stringify(call.result, null, 2)}
                 </pre>
               ) : (

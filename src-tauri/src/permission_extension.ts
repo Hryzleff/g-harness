@@ -7,6 +7,7 @@ import path from "node:path";
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
 const BASH_TOOLS = new Set(["bash"]);
+const CODEMODE_TOOL = "codemode";
 const MEMORY_TOOLS = new Set([
   "search_sessions",
   "mcp__harness_memory__search_sessions",
@@ -120,6 +121,22 @@ function preview(toolName: string, input: Record<string, unknown>): string {
   return `Path: ${String(target)}\nArguments: ${bounded}`;
 }
 
+/**
+ * The codemode tool input is `{ code }`; a raw string is accepted too because
+ * capable models can emit the script as unescaped text. The confirmation must
+ * show the script itself, never its JSON-escaped one-line form.
+ */
+function codemodePreview(input: unknown): string {
+  const source =
+    typeof input === "string"
+      ? input
+      : typeof (input as Record<string, unknown> | null)?.code === "string"
+        ? String((input as Record<string, unknown>).code)
+        : JSON.stringify(input ?? {});
+  const bounded = source.length > 2400 ? `${source.slice(0, 2400)}\n... [truncated]` : source;
+  return `JavaScript:\n${bounded}`;
+}
+
 export function looksLikeShellEscape(command: string): string | null {
   if (/(^|[\s"'\\/])\.\.([\\/\s"']|$)/.test(command)) return "parent-directory traversal";
   if (/(^|[\s"'=(;])[A-Za-z]:[\\/]/.test(command)) return "absolute drive path";
@@ -163,7 +180,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     const toolName = event.toolName;
-    const input = (event.input ?? {}) as Record<string, unknown>;
+    const rawInput = event.input;
+    const input = (
+      typeof rawInput === "object" && rawInput !== null ? rawInput : {}
+    ) as Record<string, unknown>;
 
     if (!VALID_MODES.has(mode)) {
       return blocked(`Unknown PI_HARNESS_EXECUTION_MODE: ${mode}`);
@@ -184,6 +204,23 @@ export default function (pi: ExtensionAPI) {
     // Path containment runs before every mode check, including auto.
     const pathBlock = checkPaths(toolName, input, sandbox);
     if (pathBlock) return pathBlock;
+
+    // pi 1.8.0 runs every nested `tools.*` call from a codemode script through
+    // the same tool pipeline and emits `tool_call` for it (raw tool name,
+    // `parentToolCallId` set). The path sandbox and the per-tool mode checks
+    // below therefore apply to each nested call. Codemode itself only needs a
+    // confirmation in manual mode, where the user sees the script; in
+    // readonly the nested write/edit/bash calls stay unavailable and blocked.
+    if (toolName === CODEMODE_TOOL) {
+      if (mode === "manual") {
+        const confirmed = await ctx.ui.confirm(
+          `Allow tool: ${CODEMODE_TOOL} (${mode})`,
+          codemodePreview(rawInput),
+        );
+        return confirmed ? undefined : blocked(`User rejected ${CODEMODE_TOOL}`);
+      }
+      return undefined;
+    }
 
     if (WRITE_TOOLS.has(toolName) || BASH_TOOLS.has(toolName)) {
       if (mode === "readonly") {

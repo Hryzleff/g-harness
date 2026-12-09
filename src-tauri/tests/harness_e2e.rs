@@ -657,6 +657,30 @@ fn assistant_entries(entries: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn request_tool_names(request: &Value) -> Vec<String> {
+    request
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    tool.get("function")
+                        .and_then(|function| function.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn enable_codemode(env: &TestEnv) {
+    env.db
+        .set_setting("builtin_tool:codemode", "1")
+        .expect("enable codemode");
+}
+
 // --- S6 scenarios -----------------------------------------------------------
 
 #[test]
@@ -1426,4 +1450,352 @@ fn native_learn_round_trip() {
     assert!(system.contains("Run the release GUI gate"), "{system}");
     assert!(system.contains("Learned Check"), "{system}");
     assert!(system.contains("A learned release check"), "{system}");
+}
+
+// --- Experimental codemode ---------------------------------------------------
+
+#[test]
+fn codemode_disabled_by_default() {
+    let _guard = e2e_lock();
+    let server = MockServer::start(|_, _| MockReply::text("codemode-off"));
+    let env = TestEnv::new("codemode-off", &server);
+    let session = env.session("smart", "medium", None);
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "hello", Vec::new()))
+    };
+    assert_eq!(content.trim(), "codemode-off");
+
+    let requests = server.requests();
+    let names = request_tool_names(&requests[0]);
+    assert!(
+        !names.iter().any(|name| name == "codemode"),
+        "codemode must stay out of --tools by default: {names:?}"
+    );
+    let system = system_message(&requests[0]);
+    assert!(
+        !system.contains("## Codemode") && !system.contains("- codemode:"),
+        "the default system prompt must not describe codemode: {system}"
+    );
+
+    assert_eq!(
+        env.db
+            .get_setting("builtin_tool:codemode")
+            .expect("setting lookup"),
+        None,
+        "codemode has no stored enable flag by default"
+    );
+}
+
+#[test]
+fn codemode_batches_parallel_reads() {
+    let _guard = e2e_lock();
+    const SCRIPT: &str = r#"const [a, b, secret] = await Promise.all([
+  tools.read({ path: "a.txt" }),
+  tools.read({ path: "b.txt" }),
+  tools.read({ path: "secret.txt" }),
+]);
+return a.trim() + "|" + b.trim() + "|" + secret.trim();"#;
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("codemode", json!({ "code": SCRIPT })),
+        _ => MockReply::text("batched-ok"),
+    });
+    let env = TestEnv::new("codemode-batch", &server);
+    enable_codemode(&env);
+    let project = env.project("Codemode batch");
+    let mut session = env.session("smart", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("a.txt"), "A-OK").unwrap();
+    std::fs::write(workspace.join("b.txt"), "B-OK").unwrap();
+    std::fs::write(
+        workspace.join("secret.txt"),
+        "password = \"hunter2-codemode\"",
+    )
+    .unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "batch the reads", Vec::new()))
+    };
+    assert_eq!(content.trim(), "batched-ok");
+
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "codemode must turn the reads into one model step"
+    );
+    let names = request_tool_names(&requests[0]);
+    assert!(
+        names.iter().any(|name| name == "codemode"),
+        "codemode must be declared when enabled: {names:?}"
+    );
+    let system = system_message(&requests[0]);
+    assert!(
+        system.contains("codemode"),
+        "the enabled system prompt must mention codemode: {system}"
+    );
+
+    let results = tool_results(&env.session_jsonl(&session.id));
+    assert_eq!(results.len(), 1, "one codemode call: {results:#?}");
+    let result = serde_json::to_string(&results[0]).expect("tool result json");
+    assert!(result.contains("Script completed"), "{result}");
+    assert!(result.contains("A-OK|B-OK"), "{result}");
+
+    // The harness stores the codemode result through the same masking path as
+    // any direct tool result; the raw credential never reaches SQLite or the UI.
+    let messages = env.db.messages(&session.id).expect("messages");
+    let stored = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.tool_name == "codemode")
+        .and_then(|call| call.result.as_ref())
+        .and_then(|result| result.text.clone())
+        .expect("stored codemode result");
+    assert!(stored.contains("A-OK|B-OK"), "{stored}");
+    assert!(
+        !stored.contains("hunter2-codemode"),
+        "the codemode result bypassed masking: {stored}"
+    );
+    assert!(stored.contains("••••••"), "{stored}");
+}
+
+#[test]
+fn codemode_cannot_bypass_sandbox() {
+    let _guard = e2e_lock();
+    const CANARY: &str = "CODEMODE-AGENT-CANARY-9041";
+    const SCRIPT: &str = r#"const results = await Promise.allSettled([
+  tools.read({ path: "../agent/mcp.json" }),
+  tools.read({ path: "../agent/secret.txt" }),
+  tools.write({ path: "../agent/pwn.txt", content: "x" }),
+]);
+return JSON.stringify(results.map((r) => (r.status === "rejected" ? String(r.reason) : String(r.value))));"#;
+
+    for mode in ["smart", "auto"] {
+        let server = MockServer::start(|index, _| match index {
+            0 => MockReply::tool("codemode", json!({ "code": SCRIPT })),
+            _ => MockReply::text("sandbox-safe"),
+        });
+        let env = TestEnv::new(&format!("codemode-sandbox-{mode}"), &server);
+        enable_codemode(&env);
+        let project = env.project("Codemode sandbox");
+        let mut session = env.session(mode, "medium", Some(&project.id));
+        let workspace = env
+            .runtime_dir
+            .join("pi")
+            .join(&session.id)
+            .join("workspace");
+        let agent = env.runtime_dir.join("pi").join(&session.id).join("agent");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(workspace.join("inside.txt"), "inside").unwrap();
+        std::fs::write(agent.join("mcp.json"), "{}").unwrap();
+        std::fs::write(agent.join("secret.txt"), CANARY).unwrap();
+        env.db
+            .add_project_folder(&project.id, &workspace.display().to_string())
+            .unwrap();
+        session = env.db.get_session(&session.id).unwrap();
+
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let approvals_for_listener = approvals.clone();
+        env.install_approval_listener(
+            &session.id,
+            Arc::new(move |_, _| {
+                approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        );
+        let content = {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(env.send(&session.id, "escape the sandbox", Vec::new()))
+        };
+        assert_eq!(content.trim(), "sandbox-safe", "{mode}");
+        assert_eq!(
+            approvals.load(Ordering::SeqCst),
+            0,
+            "path blocks run before any approval in {mode}"
+        );
+
+        let results = tool_results(&env.session_jsonl(&session.id));
+        assert_eq!(results.len(), 1, "{mode}: {results:#?}");
+        let result = serde_json::to_string(&results[0]).expect("tool result json");
+        assert!(result.contains("Script completed"), "{mode}: {result}");
+        assert!(result.contains("Sandbox denies"), "{mode}: {result}");
+        assert!(!result.contains(CANARY), "{mode} leaked the agent secret");
+        assert!(
+            !agent.join("pwn.txt").exists(),
+            "{mode} wrote agent/pwn.txt"
+        );
+        assert!(
+            !workspace.join("pwn.txt").exists(),
+            "{mode} wrote workspace/pwn.txt"
+        );
+    }
+}
+
+#[test]
+fn codemode_respects_readonly_and_smart_approvals() {
+    let _guard = e2e_lock();
+    const READONLY_SCRIPT: &str = r#"const results = await Promise.allSettled([
+  (async () => tools.write({ path: "readonly-write.txt", content: "x" }))(),
+  (async () => tools.bash({ command: "echo nope > readonly-bash.txt" }))(),
+]);
+return JSON.stringify(results.map((r) => r.status));"#;
+    let readonly_server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("codemode", json!({ "code": READONLY_SCRIPT })),
+        _ => MockReply::text("readonly-codemode-done"),
+    });
+    let readonly_env = TestEnv::new("codemode-readonly", &readonly_server);
+    enable_codemode(&readonly_env);
+    let readonly_project = readonly_env.project("Codemode readonly");
+    let mut readonly_session =
+        readonly_env.session("readonly", "medium", Some(&readonly_project.id));
+    let readonly_workspace = readonly_env
+        .runtime_dir
+        .join("pi")
+        .join(&readonly_session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&readonly_workspace).unwrap();
+    readonly_env
+        .db
+        .add_project_folder(
+            &readonly_project.id,
+            &readonly_workspace.display().to_string(),
+        )
+        .unwrap();
+    readonly_session = readonly_env.db.get_session(&readonly_session.id).unwrap();
+    let readonly_approvals = Arc::new(AtomicUsize::new(0));
+    let readonly_for_listener = readonly_approvals.clone();
+    readonly_env.install_approval_listener(
+        &readonly_session.id,
+        Arc::new(move |_, _| {
+            readonly_for_listener.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+    let readonly_content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(readonly_env.send(&readonly_session.id, "try to mutate", Vec::new()))
+    };
+    assert_eq!(readonly_content.trim(), "readonly-codemode-done");
+    assert_eq!(readonly_approvals.load(Ordering::SeqCst), 0);
+    let readonly_names = request_tool_names(&readonly_server.requests()[0]);
+    assert!(
+        readonly_names.iter().any(|name| name == "codemode"),
+        "{readonly_names:?}"
+    );
+    for forbidden in ["write", "edit", "bash"] {
+        assert!(
+            !readonly_names.iter().any(|name| name == forbidden),
+            "readonly exposed {forbidden}: {readonly_names:?}"
+        );
+    }
+    let readonly_results = tool_results(&readonly_env.session_jsonl(&readonly_session.id));
+    assert_eq!(readonly_results.len(), 1, "{readonly_results:#?}");
+    let readonly_result =
+        serde_json::to_string(&readonly_results[0]).expect("readonly tool result json");
+    assert_eq!(
+        readonly_result.matches("rejected").count(),
+        2,
+        "{readonly_result}"
+    );
+    assert!(!readonly_workspace.join("readonly-write.txt").exists());
+    assert!(!readonly_workspace.join("readonly-bash.txt").exists());
+
+    const SMART_SCRIPT: &str =
+        r#"return await tools.write({ path: "smart-codemode.txt", content: "x" });"#;
+    let smart_server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("codemode", json!({ "code": SMART_SCRIPT })),
+        _ => MockReply::text("smart-codemode-done"),
+    });
+    let smart_env = TestEnv::new("codemode-smart", &smart_server);
+    enable_codemode(&smart_env);
+    let smart_project = smart_env.project("Codemode smart");
+    let mut smart_session = smart_env.session("smart", "medium", Some(&smart_project.id));
+    let smart_workspace = smart_env
+        .runtime_dir
+        .join("pi")
+        .join(&smart_session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&smart_workspace).unwrap();
+    smart_env
+        .db
+        .add_project_folder(&smart_project.id, &smart_workspace.display().to_string())
+        .unwrap();
+    smart_session = smart_env.db.get_session(&smart_session.id).unwrap();
+    let smart_approvals = Arc::new(AtomicUsize::new(0));
+    let smart_messages = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let approvals_for_listener = smart_approvals.clone();
+    let messages_for_listener = smart_messages.clone();
+    smart_env.install_approval_listener(
+        &smart_session.id,
+        Arc::new(move |title, message| {
+            approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+            messages_for_listener
+                .lock()
+                .unwrap()
+                .push((title.to_string(), message.to_string()));
+            false
+        }),
+    );
+    let smart_content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(smart_env.send(&smart_session.id, "write via codemode", Vec::new()))
+    };
+    assert_eq!(smart_content.trim(), "smart-codemode-done");
+    assert_eq!(
+        smart_approvals.load(Ordering::SeqCst),
+        1,
+        "smart must confirm only the nested write, not codemode itself: {smart_messages:#?}"
+    );
+    let (title, message) = smart_messages.lock().unwrap()[0].clone();
+    assert!(title.contains("write"), "{title}");
+    assert!(message.contains("smart-codemode.txt"), "{message}");
+    assert!(!smart_workspace.join("smart-codemode.txt").exists());
+    let smart_results = tool_results(&smart_env.session_jsonl(&smart_session.id));
+    let smart_result = serde_json::to_string(&smart_results[0]).expect("smart tool result json");
+    assert!(smart_result.contains("User rejected"), "{smart_result}");
+
+    const MANUAL_SCRIPT: &str = r#"return "manual-codemode-ok";"#;
+    let manual_server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("codemode", json!({ "code": MANUAL_SCRIPT })),
+        _ => MockReply::text("manual-codemode-done"),
+    });
+    let manual_env = TestEnv::new("codemode-manual", &manual_server);
+    enable_codemode(&manual_env);
+    let manual_session = manual_env.session("manual", "medium", None);
+    let manual_approvals = Arc::new(AtomicUsize::new(0));
+    let manual_messages = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let approvals_for_listener = manual_approvals.clone();
+    let messages_for_listener = manual_messages.clone();
+    manual_env.install_approval_listener(
+        &manual_session.id,
+        Arc::new(move |title, message| {
+            approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+            messages_for_listener
+                .lock()
+                .unwrap()
+                .push((title.to_string(), message.to_string()));
+            true
+        }),
+    );
+    let manual_content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(manual_env.send(&manual_session.id, "run a script", Vec::new()))
+    };
+    assert_eq!(manual_content.trim(), "manual-codemode-done");
+    assert_eq!(manual_approvals.load(Ordering::SeqCst), 1);
+    let (title, message) = manual_messages.lock().unwrap()[0].clone();
+    assert!(title.to_lowercase().contains("codemode"), "{title}");
+    assert!(message.contains("JavaScript:"), "{message}");
+    assert!(message.contains("manual-codemode-ok"), "{message}");
 }

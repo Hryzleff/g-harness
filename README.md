@@ -42,6 +42,13 @@ back to mock data.
   the agent reads the full text on demand.
 - **MCP servers** — an owned SQLite catalog with manual JSON import, real stdio and HTTP
   servers, health checks, enable/disable, and per-session selection. No on-disk discovery.
+  A server can use `exposure: "codemode"` so its tool schemas stay out of the prompt and are
+  reached from JavaScript batches instead.
+- **Experimental codemode** — off by default. When enabled, pi's built-in QuickJS sandbox runs
+  one JavaScript script that batches reads and MCP calls with `Promise.all` and returns only the
+  summary. Settings > Built-in tools marks it `Experimental`; project overrides can enable it
+  per project. Nested `tools.*` calls still pass through the permission extension and the path
+  sandbox.
 - **Interface scale** — 85–135% in 5% steps, persisted in SQLite and bound to
   `Ctrl+=` / `Ctrl+-` / `Ctrl+0`.
 - **Session memory** — a built-in `search_sessions` tool searches the current and past chats.
@@ -103,7 +110,10 @@ stored keys are preserved but ignored.
 
 The MCP catalog is owned SQLite state. Settings > MCP imports pasted JSON: servers are appended
 with fresh `mcp-<uuid>` IDs, are enabled, and are not assigned to projects or chats
-automatically; existing rows are never replaced. There is no on-disk MCP discovery.
+automatically; existing rows are never replaced. There is no on-disk MCP discovery. Each server
+has an `exposure` setting: `direct` (default) declares its tools to the model, while `codemode`
+keeps them callable from codemode scripts only. While the session's codemode switch is off, a
+`codemode` server is written to `mcp.json` as `direct`; G Harness never hides a selected server.
 
 The interface scale is 85–135% in 5% steps and is persisted in SQLite. Settings > Appearance
 offers presets and −/+ controls; `Ctrl+=` / `Ctrl++` zoom in, `Ctrl+-` zooms out, and `Ctrl+0`
@@ -148,12 +158,13 @@ cargo build --release --features tauri/custom-protocol --manifest-path src-tauri
 npm run verify:gui
 ```
 
-`verify:harness` runs nine live scenarios against the installed `pi`, the real permission
+`verify:harness` runs thirteen live scenarios against the installed `pi`, the real permission
 extension, the real `g-harness --mcp-memory` server, and a loopback OpenAI-compatible SSE
 server: full system prompt, memory MCP, sandbox containment, readonly/smart/auto, thinking
 levels, multi-turn reuse with intermediate text, a late-turn attachment on the same live
-process, hermetic isolation, and the `/learn` round-trip. A missing `pi` or binary is a hard
-failure, never a skip.
+process, hermetic isolation, the `/learn` round-trip, and four codemode scenarios (default-off,
+parallel reads in one model step, sandbox-escape denial in smart and auto, and
+readonly/smart/manual approvals). A missing `pi` or binary is a hard failure, never a skip.
 
 `verify:gui` launches the release `g-harness.exe`, connects to its WebView2 through CDP, and
 drives the real UI: model connection, project + folder, a write approval, the real file, `/learn`,
@@ -187,8 +198,13 @@ environment plus the protocol variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, o
 `pi` runs with its working directory set to the project folder (or the session workspace when
 no folder is attached). The `--tools` gate follows the execution mode: `readonly` grants only
 `read,grep,find,ls`, while `manual`, `smart`, and `auto` grant read, `edit`, `write`, and `bash`
-plus `mcp__*`. The generated permission extension is the second line of defense: it enforces
-the canonical path allowlists in all four modes and asks for confirmation in `manual`/`smart`.
+plus `mcp__*`. When the effective built-in policy enables `codemode`, the bridge adds
+`codemode` to `--tools` and loads `-e builtin:codemode`; when it is off, neither appears. The
+generated permission extension is the second line of defense: it enforces the canonical path
+allowlists in all four modes and asks for confirmation in `manual`/`smart`. pi 1.8.0 routes
+every nested `tools.*` call from a codemode script back through the same `tool_call` pipeline,
+so the sandbox and mode checks apply to each inner call. `manual` shows the JS script before
+running it; `smart`, `readonly`, and `auto` do not double-confirm codemode itself.
 An optional warm spare (`pi_warm_spare=1`, off by default) keeps
 one extra configured process ready for the newest working directory. The full RPC contract is
 documented in [`docs/pi-rpc.md`](docs/pi-rpc.md).
