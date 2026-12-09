@@ -5,7 +5,6 @@ import type {
   Attachment,
   AuditEvent,
   Bootstrap,
-  ChatMessage,
   ContextPreviewInput,
   ContextStats,
   CreateProjectInput,
@@ -25,6 +24,7 @@ import type {
   PromptRecord,
   SendPromptResult,
   Session,
+  SessionMessages,
   SideQuestion,
   Skill,
   SkillScopeInput,
@@ -66,8 +66,8 @@ export async function listSessions(): Promise<Session[]> {
   return call<Session[]>("list_sessions", { query: null, mcp: null });
 }
 
-export async function getMessages(sessionId: string): Promise<ChatMessage[]> {
-  return call<ChatMessage[]>("get_messages", { sessionId });
+export async function getMessages(sessionId: string): Promise<SessionMessages> {
+  return call<SessionMessages>("get_session_messages", { sessionId });
 }
 
 export async function createSession(input: CreateSessionInput): Promise<Session> {
@@ -396,10 +396,12 @@ export async function setSessionGoal(
 
 export async function applyLearningProposal(
   sessionId: string,
+  messageId: string,
   proposalJson: string,
 ): Promise<LearningApplyReport> {
   return call<LearningApplyReport>("apply_learning_proposal", {
     sessionId,
+    messageId,
     proposalJson,
   });
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -181,6 +181,13 @@ impl Db {
                 attachments TEXT NOT NULL DEFAULT '[]',
                 status      TEXT NOT NULL DEFAULT 'done',
                 created_at  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS applied_proposals (
+                message_id  TEXT PRIMARY KEY,
+                session_id  TEXT NOT NULL,
+                report_json TEXT NOT NULL,
+                applied_at  TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS tool_calls (
@@ -972,6 +979,100 @@ impl Db {
         Ok(messages)
     }
 
+    pub fn message_belongs_to_session(
+        &self,
+        message_id: &str,
+        session_id: &str,
+    ) -> Result<bool, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT session_id FROM messages WHERE id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.as_deref() == Some(session_id))
+    }
+
+    pub fn applied_proposal(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<crate::learn::ApplyReport>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT report_json FROM applied_proposals WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|raw| parse_applied_report(message_id, &raw))
+            .transpose()
+    }
+
+    pub fn applied_proposals(
+        &self,
+    ) -> Result<HashMap<String, crate::learn::ApplyReport>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT message_id, report_json FROM applied_proposals ORDER BY rowid")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut reports = HashMap::new();
+        for row in rows {
+            let (message_id, raw) = row?;
+            reports.insert(message_id.clone(), parse_applied_report(&message_id, &raw)?);
+        }
+        Ok(reports)
+    }
+
+    pub fn applied_proposals_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<HashMap<String, crate::learn::ApplyReport>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT message_id, report_json FROM applied_proposals
+             WHERE session_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut reports = HashMap::new();
+        for row in rows {
+            let (message_id, raw) = row?;
+            reports.insert(message_id.clone(), parse_applied_report(&message_id, &raw)?);
+        }
+        Ok(reports)
+    }
+
+    pub fn record_applied_proposal(
+        &self,
+        message_id: &str,
+        session_id: &str,
+        report_json: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        let result = conn.execute(
+            "INSERT INTO applied_proposals (message_id, session_id, report_json, applied_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![message_id, session_id, report_json, now_iso()],
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(code, _))
+                if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(AppError::Other(
+                    "This learning proposal was already applied".into(),
+                ))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn insert_message(
         &self,
         session_id: &str,
@@ -1408,6 +1509,12 @@ impl Db {
         )
     }
 
+    /// Replaces the whole global enablement list. Used by rollback to restore
+    /// the exact pre-apply state.
+    pub fn set_global_enabled_skill_ids(&self, ids: &[String]) -> Result<(), AppError> {
+        self.set_setting(GLOBAL_ENABLED_SKILL_IDS_KEY, &serde_json::to_string(ids)?)
+    }
+
     /// Writes one skill ID into a project's enabled list. Discovery and the
     /// commands own validation; this method only persists the JSON array.
     pub fn set_project_skill_enabled(
@@ -1429,6 +1536,21 @@ impl Db {
         conn.execute(
             "UPDATE projects SET enabled_skill_ids = ?2, updated_at = ?3 WHERE id = ?1",
             params![project_id, serde_json::to_string(&enabled_ids)?, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces a project's whole enablement list. Used by rollback to restore
+    /// the exact pre-apply state.
+    pub fn set_project_enabled_skill_ids(
+        &self,
+        project_id: &str,
+        ids: &[String],
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE projects SET enabled_skill_ids = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id, serde_json::to_string(ids)?, now_iso()],
         )?;
         Ok(())
     }
@@ -2098,6 +2220,17 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
+fn parse_applied_report(
+    message_id: &str,
+    raw: &str,
+) -> Result<crate::learn::ApplyReport, AppError> {
+    serde_json::from_str(raw).map_err(|error| {
+        AppError::Other(format!(
+            "applied proposal report for message {message_id} is invalid: {error}"
+        ))
+    })
+}
+
 fn row_to_message(row: &Row<'_>) -> rusqlite::Result<ChatMessage> {
     let attachments: String = row.get("attachments")?;
     Ok(ChatMessage {
@@ -2488,6 +2621,62 @@ mod tests {
         );
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn applied_proposals_persist_reports_and_reject_duplicate_message_ids() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Applied",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        let other = db
+            .insert_session(&NewSession {
+                title: "Other",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("other session");
+        let message = db
+            .insert_message(&session.id, "assistant", "proposal", None, &[], "done")
+            .expect("message");
+
+        assert!(db
+            .message_belongs_to_session(&message.id, &session.id)
+            .expect("ownership"));
+        assert!(!db
+            .message_belongs_to_session(&message.id, &other.id)
+            .expect("foreign ownership"));
+        assert!(db.applied_proposals().expect("empty").is_empty());
+
+        let report = r#"{"summary":"ok","applied":1,"items":[]}"#;
+        db.record_applied_proposal(&message.id, &session.id, report)
+            .expect("record");
+        let stored = db
+            .applied_proposals_for_session(&session.id)
+            .expect("session reports");
+        assert_eq!(stored[&message.id].summary, "ok");
+        assert_eq!(stored[&message.id].applied, 1);
+        assert_eq!(db.applied_proposals().expect("all reports").len(), 1);
+
+        let duplicate = db
+            .record_applied_proposal(&message.id, &session.id, report)
+            .expect_err("duplicate");
+        assert_eq!(
+            duplicate.to_string(),
+            "This learning proposal was already applied"
+        );
     }
 
     #[test]

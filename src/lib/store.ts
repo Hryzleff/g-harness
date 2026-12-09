@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   ContextStats,
   CreatePromptInput,
+  LearningApplyReport,
   McpServer,
   McpServerInput,
   MaskingPolicy,
@@ -145,6 +146,8 @@ type AppStore = {
   skills: Skill[];
   /** Global rules Markdown; project rules live on each `Project`. */
   globalRules: string;
+  /** Applied learning proposals keyed by their assistant message id. */
+  appliedProposals: Record<string, LearningApplyReport>;
   prompts: PromptRecord[];
   projectContexts: Record<string, ProjectContextBreakdown>;
   /** Masking categories per project id, loaded when project settings open. */
@@ -236,8 +239,9 @@ type AppStore = {
   setGlobalRules: (markdown: string) => Promise<void>;
   applyLearningProposal: (
     sessionId: string,
+    messageId: string,
     proposalJson: string,
-  ) => Promise<import("./types").LearningApplyReport>;
+  ) => Promise<LearningApplyReport>;
   /** `projectId = null` lists global prompts only. */
   refreshPrompts: (projectId?: string | null) => Promise<void>;
   createPrompt: (input: CreatePromptInput) => Promise<void>;
@@ -398,6 +402,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   projects: [],
   skills: [],
   globalRules: "",
+  appliedProposals: {},
   prompts: [],
   projectContexts: {},
   maskingPolicies: {},
@@ -470,6 +475,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         projects: data.projects,
         skills: data.skills,
         globalRules: data.globalRulesMarkdown,
+        appliedProposals: data.appliedProposals,
         prompts: [],
         dbPath: data.dbPath,
         activeProjectId,
@@ -1056,14 +1062,18 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
-  applyLearningProposal: async (sessionId, proposalJson) => {
+  applyLearningProposal: async (sessionId, messageId, proposalJson) => {
     try {
-      const report = await api.applyLearningProposal(sessionId, proposalJson);
+      const report = await api.applyLearningProposal(sessionId, messageId, proposalJson);
+      set({
+        appliedProposals: { ...get().appliedProposals, [messageId]: report },
+      });
       const data = await api.getBootstrap();
       set({
         globalRules: data.globalRulesMarkdown,
         projects: data.projects,
         skills: data.skills,
+        appliedProposals: data.appliedProposals,
       });
       await get().refreshPrompts(get().activeProjectId);
       await get().refreshSlashCommands();
@@ -1330,11 +1340,12 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   refreshSessionHistory: async (id, keepMessageId) => {
     try {
-      const [messages, side, stats] = await Promise.all([
+      const [sessionMessages, side, stats] = await Promise.all([
         api.getMessages(id),
         api.listSideQuestions(id).catch(() => []),
         api.getSessionContextStats(id).catch(() => null),
       ]);
+      const messages = sessionMessages.messages;
       const current = get();
       const known = new Set(messages.map((item) => item.id));
       // A `send` that raced this read owns messages SQLite has not seen yet:
@@ -1350,6 +1361,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         ...withTranscript(current, id, live.length > 0 ? [...messages, ...live] : messages),
         ...(current.activeSessionId === id ? { loadingMessages: false } : {}),
+        appliedProposals: {
+          ...current.appliedProposals,
+          ...sessionMessages.appliedProposals,
+        },
         sideQuestions: { ...current.sideQuestions, [id]: side },
         ...(stats ? { contextStats: { ...current.contextStats, [id]: stats } } : {}),
       });

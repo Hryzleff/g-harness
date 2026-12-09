@@ -101,6 +101,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         projects,
         skills,
         global_rules_markdown,
+        applied_proposals: state.db.applied_proposals()?,
         db_path: state.config_dir.join("g-harness.db").display().to_string(),
     })
 }
@@ -114,12 +115,29 @@ pub fn list_sessions(
     state.db.list_sessions(query.as_deref(), mcp.as_deref())
 }
 
+fn load_session_messages(db: &Db, session_id: &str) -> Result<SessionMessages, AppError> {
+    Ok(SessionMessages {
+        messages: db.messages(session_id)?,
+        applied_proposals: db.applied_proposals_for_session(session_id)?,
+    })
+}
+
 #[tauri::command]
 pub fn get_messages(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Vec<ChatMessage>, AppError> {
     state.db.messages(&session_id)
+}
+
+/// Transcript plus the applied-proposal state for one chat. The older
+/// `get_messages` command keeps its plain transcript response.
+#[tauri::command]
+pub fn get_session_messages(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionMessages, AppError> {
+    load_session_messages(&state.db, &session_id)
 }
 
 /// Current context composition for the session, based on the last real pi usage.
@@ -1597,14 +1615,37 @@ fn learn_focus(text: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn apply_learning_proposal_once(
+    db: &Db,
+    session_id: &str,
+    message_id: &str,
+    proposal_json: &str,
+) -> Result<learn::ApplyReport, AppError> {
+    if !db.message_belongs_to_session(message_id, session_id)? {
+        return Err(AppError::Other(
+            "Learning proposal message does not belong to this session".into(),
+        ));
+    }
+    if db.applied_proposal(message_id)?.is_some() {
+        return Err(AppError::Other(
+            "This learning proposal was already applied".into(),
+        ));
+    }
+    let session = db.get_session(session_id)?;
+    let report = learn::apply(db, &session, proposal_json)?;
+    let report_json = serde_json::to_string(&report)?;
+    db.record_applied_proposal(message_id, session_id, &report_json)?;
+    Ok(report)
+}
+
 #[tauri::command]
 pub fn apply_learning_proposal(
     state: State<'_, AppState>,
     session_id: String,
+    message_id: String,
     proposal_json: String,
 ) -> Result<learn::ApplyReport, AppError> {
-    let session = state.db.get_session(&session_id)?;
-    learn::apply(&state.db, &session, &proposal_json)
+    apply_learning_proposal_once(&state.db, &session_id, &message_id, &proposal_json)
 }
 
 #[tauri::command]
@@ -2723,6 +2764,42 @@ mod tests {
             !source.contains(replace.as_str()),
             "the bootstrap source still names {replace}"
         );
+    }
+
+    #[test]
+    fn apply_learning_proposal_rejects_duplicate_and_foreign_messages() {
+        let db = Db::open_in_memory().expect("db");
+        let session = local_session(&db);
+        let other = local_session(&db);
+        let message = db
+            .insert_message(&session.id, "assistant", "proposal", None, &[], "done")
+            .expect("message");
+        let json = serde_json::json!({
+            "version": 1,
+            "summary": "one rule",
+            "items": [{
+                "kind": "global_rule",
+                "operation": "append",
+                "content": "Durable rule.",
+                "rationale": "the user corrected it",
+                "validation": "the next prompt contains it"
+            }]
+        })
+        .to_string();
+
+        let report = apply_learning_proposal_once(&db, &session.id, &message.id, &json)
+            .expect("first apply");
+        assert_eq!(report.applied, 1);
+        assert_eq!(
+            apply_learning_proposal_once(&db, &session.id, &message.id, &json)
+                .expect_err("duplicate")
+                .to_string(),
+            "This learning proposal was already applied"
+        );
+        let foreign = apply_learning_proposal_once(&db, &other.id, &message.id, &json)
+            .expect_err("foreign message");
+        assert!(foreign.to_string().contains("does not belong"), "{foreign}");
+        assert_eq!(db.global_rules_markdown().unwrap(), "Durable rule.");
     }
 
     #[test]

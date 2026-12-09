@@ -322,7 +322,15 @@ export type Bootstrap = {
   skills: Skill[];
   /** Global rules Markdown; empty when the user has not saved any. */
   globalRulesMarkdown: string;
+  /** Applied learning proposals keyed by their assistant message id. */
+  appliedProposals: Record<string, LearningApplyReport>;
   dbPath: string;
+};
+
+export type SessionMessages = {
+  messages: ChatMessage[];
+  /** Applied learning proposals keyed by their assistant message id. */
+  appliedProposals: Record<string, LearningApplyReport>;
 };
 
 export type CreateSessionInput = {

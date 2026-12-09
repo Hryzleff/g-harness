@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -278,7 +278,17 @@ pub struct Bootstrap {
     pub skills: Vec<Skill>,
     /// Global rules Markdown; empty when the user has not saved any.
     pub global_rules_markdown: String,
+    /// Applied learning proposals keyed by their assistant message id.
+    pub applied_proposals: HashMap<String, crate::learn::ApplyReport>,
     pub db_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessages {
+    pub messages: Vec<ChatMessage>,
+    /// Applied learning proposals keyed by their assistant message id.
+    pub applied_proposals: HashMap<String, crate::learn::ApplyReport>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

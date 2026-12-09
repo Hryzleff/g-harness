@@ -13,6 +13,8 @@ const PROJECT_RULE = "GUI learned rule marker: always name the source.";
 const PROJECT_RULE_2 = "GUI learned rule marker: run the release GUI gate last.";
 const SKILL_NAME = "GUI Learned Skill";
 const SKILL_DESCRIPTION = "Created by the live GUI E2E";
+const GLOBAL_SKILL_NAME = "GUI Global Skill";
+const GLOBAL_SKILL_DESCRIPTION = "Global skill created from the project chat";
 
 if (!existsSync(BIN)) {
   throw new Error(
@@ -107,6 +109,26 @@ function proposalReply() {
           ].join("\n"),
           rationale: "the same check repeats",
           validation: "the next system prompt lists the skill",
+        },
+        {
+          kind: "global_skill",
+          operation: "create",
+          slug: "gui-global-skill",
+          name: GLOBAL_SKILL_NAME,
+          description: GLOBAL_SKILL_DESCRIPTION,
+          content: [
+            `# ${GLOBAL_SKILL_NAME}`,
+            "",
+            "```bash",
+            "npm.cmd run check",
+            "```",
+            "",
+            "```html",
+            '<span data-testid="global-release">Global</span>',
+            "```",
+          ].join("\n"),
+          rationale: "the global lesson applies to every project",
+          validation: "the current project sees the skill on the next turn",
         },
       ],
     },
@@ -325,8 +347,36 @@ try {
   await page.locator("#composer-input").fill("/learn");
   await page.getByRole("button", { name: "Отправить" }).click();
   await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Применить изменения" }).click();
+  const skillCounter = page.getByRole("button", { name: /^Скиллы: \d+ активных$/ });
+  const skillsBefore = await skillCounter.getAttribute("aria-label");
+  const countSkills = (label) => Number(label?.match(/(\d+)/)?.[1] ?? -1);
+  await page.getByRole("button", { name: /Применить выбранные \(4\)/ }).click();
   await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
+  let skillsAfter = skillsBefore;
+  const skillDeadline = Date.now() + 30_000;
+  while (Date.now() < skillDeadline && countSkills(skillsAfter) <= countSkills(skillsBefore)) {
+    skillsAfter = await skillCounter.getAttribute("aria-label");
+    if (countSkills(skillsAfter) > countSkills(skillsBefore)) break;
+    await sleep(100);
+  }
+  if (countSkills(skillsAfter) <= countSkills(skillsBefore)) {
+    throw new Error(`Skill counter did not grow: ${skillsBefore} -> ${skillsAfter}`);
+  }
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#composer-input").waitFor({ timeout: 30_000 });
+  const sessionTitle = await page.evaluate(async (expectedProjectId) => {
+    const data = await window.__TAURI_INTERNALS__.invoke("get_bootstrap");
+    const session = data.sessions.find((item) => item.projectId === expectedProjectId);
+    if (!session) throw new Error("The learn chat was not persisted");
+    return session.title;
+  }, projectId);
+  await page.getByText(sessionTitle, { exact: true }).first().click();
+  await page.getByText("Предложение обучения").first().waitFor({ timeout: 30_000 });
+  await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
+  if ((await page.getByRole("button", { name: /Применить выбранные/ }).count()) !== 0) {
+    throw new Error("The apply button returned after a reload");
+  }
 
   await page.getByLabel("Настройки проекта GUI E2E").click();
   await page.locator("#project-rules textarea").waitFor({ timeout: 20_000 });
@@ -335,6 +385,7 @@ try {
     throw new Error(`Project rules do not contain both learned rules: ${rules}`);
   }
   await page.getByText(SKILL_NAME).first().waitFor({ timeout: 20_000 });
+  await page.getByText(GLOBAL_SKILL_NAME).first().waitFor({ timeout: 20_000 });
 
   await page.getByRole("button", { name: "К чатам" }).click();
   await page.locator("#composer-input").waitFor({ state: "visible", timeout: 20_000 });
@@ -359,12 +410,16 @@ try {
         hasRule: systemText(request).includes(PROJECT_RULE),
         hasSecondRule: systemText(request).includes(PROJECT_RULE_2),
         hasSkill: systemText(request).includes(SKILL_NAME),
+        hasGlobalSkill: systemText(request).includes(GLOBAL_SKILL_NAME),
       })),
     );
     throw new Error("The next live request did not carry both learned project rules");
   }
   if (!system.includes(SKILL_NAME) || !system.includes(SKILL_DESCRIPTION)) {
-    throw new Error("The next live request did not carry the learned skill");
+    throw new Error("The next live request did not carry the learned project skill");
+  }
+  if (!system.includes(GLOBAL_SKILL_NAME) || !system.includes(GLOBAL_SKILL_DESCRIPTION)) {
+    throw new Error("The next live request did not carry the auto-enabled global skill");
   }
 
   console.log(
@@ -374,7 +429,8 @@ try {
         mockRequests: requests.length,
         projectFile: written,
         learnedRules: [PROJECT_RULE, PROJECT_RULE_2],
-        learnedSkill: SKILL_NAME,
+        learnedSkills: [SKILL_NAME, GLOBAL_SKILL_NAME],
+        skillCounter: { before: skillsBefore, after: skillsAfter },
       },
       null,
       2,

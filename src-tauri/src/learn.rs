@@ -45,7 +45,7 @@ pub struct LearningItem {
     pub validation: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppliedItem {
     pub kind: String,
@@ -57,7 +57,7 @@ pub struct AppliedItem {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReport {
     pub summary: String,
@@ -581,6 +581,10 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
     let old_project_rules = project
         .as_ref()
         .map(|project| project.rules_markdown.clone());
+    let old_global_enabled_skill_ids = db.global_enabled_skill_ids()?;
+    let old_project_enabled_skill_ids = project
+        .as_ref()
+        .map(|project| project.enabled_skill_ids.clone());
     let mut reports = Vec::with_capacity(proposal.items.len());
 
     let result = (|| -> Result<(), AppError> {
@@ -617,15 +621,15 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
                 "global_skill" | "project_skill" => {
                     let slug = item.slug.as_deref().unwrap_or_default();
                     let is_global = item.kind == "global_skill";
-                    let project = if is_global {
+                    let target_project = if is_global {
                         None
                     } else {
                         Some(project.as_ref().ok_or_else(|| {
                             AppError::Other("project skill needs a project".into())
                         })?)
                     };
-                    let project_id = project.map(|project| project.id.as_str());
-                    let existing = find_skill(db, project, scope, project_id, slug)?;
+                    let project_id = target_project.map(|project| project.id.as_str());
+                    let existing = find_skill(db, target_project, scope, project_id, slug)?;
                     let name = item
                         .name
                         .clone()
@@ -651,7 +655,7 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
                     } else {
                         item.content.trim().to_string()
                     };
-                    match existing {
+                    let skill_id = match existing {
                         Some(existing) if item.operation != "create" => {
                             let path = existing
                                 .path
@@ -668,11 +672,7 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
                                 &description,
                                 &instructions,
                             )?;
-                            if is_global {
-                                db.set_global_skill_enabled(&existing.id, true)?;
-                            } else if let Some(project_id) = project_id {
-                                db.set_project_skill_enabled(project_id, &existing.id, true)?;
-                            }
+                            existing.id
                         }
                         _ if item.operation == "create" => {
                             let created = skills::create(
@@ -693,11 +693,7 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
                                     });
                                 }
                             }
-                            if is_global {
-                                db.set_global_skill_enabled(&created.id, true)?;
-                            } else if let Some(project_id) = project_id {
-                                db.set_project_skill_enabled(project_id, &created.id, true)?;
-                            }
+                            created.id
                         }
                         _ => {
                             return Err(AppError::Other(format!(
@@ -705,6 +701,16 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
                                 item.operation
                             )));
                         }
+                    };
+                    if is_global {
+                        db.set_global_skill_enabled(&skill_id, true)?;
+                        // A global skill created from a project chat must be
+                        // visible to that project on its very next turn.
+                        if let Some(project) = project.as_ref() {
+                            db.set_project_skill_enabled(&project.id, &skill_id, true)?;
+                        }
+                    } else if let Some(project_id) = project_id {
+                        db.set_project_skill_enabled(project_id, &skill_id, true)?;
                     }
                     reports.push(report(item, scope, project_id, "skill stored and enabled"));
                 }
@@ -789,8 +795,14 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
     if let Err(error) = result {
         restore(&snapshots);
         db.set_global_rules(&old_global_rules)?;
-        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules) {
-            set_project_rules(db, &project.id, &old)?;
+        db.set_global_enabled_skill_ids(&old_global_enabled_skill_ids)?;
+        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules.as_ref()) {
+            set_project_rules(db, &project.id, old)?;
+        }
+        if let (Some(project), Some(old)) =
+            (project.as_ref(), old_project_enabled_skill_ids.as_ref())
+        {
+            db.set_project_enabled_skill_ids(&project.id, old)?;
         }
         return Err(error);
     }
@@ -808,8 +820,14 @@ pub fn apply(db: &Db, session: &Session, proposal_json: &str) -> Result<ApplyRep
     ) {
         restore(&snapshots);
         db.set_global_rules(&old_global_rules)?;
-        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules) {
-            set_project_rules(db, &project.id, &old)?;
+        db.set_global_enabled_skill_ids(&old_global_enabled_skill_ids)?;
+        if let (Some(project), Some(old)) = (project.as_ref(), old_project_rules.as_ref()) {
+            set_project_rules(db, &project.id, old)?;
+        }
+        if let (Some(project), Some(old)) =
+            (project.as_ref(), old_project_enabled_skill_ids.as_ref())
+        {
+            db.set_project_enabled_skill_ids(&project.id, old)?;
         }
         return Err(error);
     }
@@ -1026,6 +1044,82 @@ mod tests {
             "{message}"
         );
         assert_eq!(db.global_rules_markdown().unwrap(), "Keep me.");
+    }
+
+    #[test]
+    fn global_skill_is_enabled_globally_and_in_the_current_project() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "P".into(),
+                description: String::new(),
+                folders: vec![],
+                mcp_ids: vec![],
+            })
+            .expect("project");
+        let session = session(&db, Some(&project.id));
+        let json = proposal(&[(
+            "global_skill",
+            "create",
+            Some("project-visible"),
+            "# Project visible\n",
+        )]);
+        let report = apply(&db, &session, &json).expect("apply");
+        assert_eq!(report.applied, 1);
+
+        let skill_id = "global:project-visible";
+        assert!(db
+            .global_enabled_skill_ids()
+            .unwrap()
+            .iter()
+            .any(|id| id == skill_id));
+        assert!(db
+            .project(&project.id)
+            .unwrap()
+            .enabled_skill_ids
+            .iter()
+            .any(|id| id == skill_id));
+    }
+
+    #[test]
+    fn rollback_restores_global_and_project_skill_enablement() {
+        let db = Db::open_in_memory().expect("db");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "P".into(),
+                description: String::new(),
+                folders: vec![],
+                mcp_ids: vec![],
+            })
+            .expect("project");
+        db.set_global_skill_enabled("global:keep", true)
+            .expect("global keep");
+        db.set_project_skill_enabled(&project.id, "global:keep", true)
+            .expect("project keep");
+        let session = session(&db, Some(&project.id));
+        let json = proposal(&[
+            ("global_skill", "create", Some("fresh-skill"), "# Fresh\n"),
+            (
+                "global_skill",
+                "update",
+                Some("missing-skill"),
+                "# Missing\n",
+            ),
+        ]);
+        assert!(apply(&db, &session, &json).is_err());
+        assert_eq!(
+            db.global_enabled_skill_ids().unwrap(),
+            vec!["global:keep".to_string()]
+        );
+        assert_eq!(
+            db.project(&project.id).unwrap().enabled_skill_ids,
+            vec!["global:keep".to_string()]
+        );
+        assert!(
+            !skills::discover(db.config_dir(), Some(&db.project(&project.id).unwrap()))
+                .iter()
+                .any(|skill| skill.slug == "fresh-skill")
+        );
     }
 
     #[test]

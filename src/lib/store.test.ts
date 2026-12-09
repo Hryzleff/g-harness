@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Bootstrap,
   ChatMessage,
+  LearningApplyReport,
   McpServer,
   ModelConnection,
   Project,
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   setUiScale: vi.fn(),
   getContextPreview: vi.fn(),
   getBootstrap: vi.fn(),
+  applyLearningProposal: vi.fn(),
   onPiEvents: vi.fn(),
 }));
 
@@ -150,6 +152,7 @@ function bootstrapRow(overrides: Partial<Bootstrap> = {}): Bootstrap {
     projects: [],
     skills: [],
     globalRulesMarkdown: "",
+    appliedProposals: {},
     dbPath: "",
     ...overrides,
   };
@@ -220,7 +223,7 @@ const approvalB = { approvalId: "ap-b", title: "Allow tool: bash", message: "pwd
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
-  mocks.getMessages.mockResolvedValue([]);
+  mocks.getMessages.mockResolvedValue({ messages: [], appliedProposals: {} });
   mocks.listSideQuestions.mockResolvedValue([]);
   mocks.getSessionContextStats.mockResolvedValue(null);
   mocks.listSlashCommands.mockResolvedValue([]);
@@ -243,6 +246,7 @@ beforeEach(() => {
     skills: [],
     prompts: [],
     globalRules: "",
+    appliedProposals: {},
     uiScale: 1,
   });
 });
@@ -522,9 +526,10 @@ describe("per-session transcripts", () => {
       },
     });
     // SQLite holds the masked, authoritative row for the finished turn.
-    mocks.getMessages.mockResolvedValue([
-      message("m-b", "b", { content: "password: ••••••", status: "done" }),
-    ]);
+    mocks.getMessages.mockResolvedValue({
+      messages: [message("m-b", "b", { content: "password: ••••••", status: "done" })],
+      appliedProposals: {},
+    });
 
     handlePiEvent(
       { sessionId: "b", event: { type: "done", messageId: "m-b", stopped: false } },
@@ -850,20 +855,23 @@ describe("turn completion", () => {
         },
       },
     });
-    mocks.getMessages.mockResolvedValue([
-      {
-        id: "u1",
-        sessionId: "b",
-        role: "user",
-        content: "hello",
-        thinking: null,
-        toolCalls: [],
-        attachments: [],
-        createdAt: "2026-12-07T00:00:00.000Z",
-        status: "done",
-      },
-      message("m-b", "b", { content: "live", status: "done" }),
-    ]);
+    mocks.getMessages.mockResolvedValue({
+      messages: [
+        {
+          id: "u1",
+          sessionId: "b",
+          role: "user",
+          content: "hello",
+          thinking: null,
+          toolCalls: [],
+          attachments: [],
+          createdAt: "2026-12-07T00:00:00.000Z",
+          status: "done",
+        },
+        message("m-b", "b", { content: "live", status: "done" }),
+      ],
+      appliedProposals: {},
+    });
 
     handlePiEvent(
       { sessionId: "b", event: { type: "done", messageId: "m-b", stopped: false } },
@@ -1534,6 +1542,32 @@ describe("project profile composer defaults", () => {
       activeModelId: "m1",
       thinkingLevel: "medium",
       executionMode: "smart",
+    });
+  });
+
+  it("loads applied proposal state from bootstrap and records a new one", async () => {
+    vi.resetModules();
+    const fresh = (await import("./store")).useApp;
+    const first: LearningApplyReport = { summary: "first", applied: 1, items: [] };
+    const second: LearningApplyReport = { summary: "second", applied: 2, items: [] };
+    mocks.getBootstrap.mockResolvedValue(
+      bootstrapRow({ appliedProposals: { "message-1": first } }),
+    );
+    mocks.onPiEvents.mockResolvedValue(() => {});
+
+    await fresh.getState().init();
+    expect(fresh.getState().appliedProposals).toEqual({ "message-1": first });
+
+    mocks.applyLearningProposal.mockResolvedValue(second);
+    mocks.getBootstrap.mockResolvedValue(
+      bootstrapRow({ appliedProposals: { "message-1": first, "message-2": second } }),
+    );
+    await fresh.getState().applyLearningProposal("session", "message-2", "{}");
+
+    expect(mocks.applyLearningProposal).toHaveBeenCalledWith("session", "message-2", "{}");
+    expect(fresh.getState().appliedProposals).toEqual({
+      "message-1": first,
+      "message-2": second,
     });
   });
 

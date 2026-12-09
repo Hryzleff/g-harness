@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Eye,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -20,6 +21,13 @@ import {
 import { isImageAttachment } from "@/lib/api";
 import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
 import { parseLearningProposal } from "@/lib/learning-proposal";
+import {
+  buildSelectedProposalJson,
+  defaultLearningSelections,
+  retargetLearningKind,
+  selectedCount,
+  type LearningSelection,
+} from "@/lib/learning-proposal-selection";
 import { useApp } from "@/lib/store";
 import type { ChatMessage } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
@@ -105,11 +113,14 @@ function proposalKindLabel(kind: string): string {
 
 function AssistantMessage({ message, modelName }: { message: ChatMessage; modelName: string }) {
   const [copied, setCopied] = useState(false);
-  const [proposalState, setProposalState] = useState<
-    "idle" | "applying" | "applied" | "error"
-  >("idle");
+  const [proposalState, setProposalState] = useState<"idle" | "applying" | "error">("idle");
   const [proposalError, setProposalError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Record<number, LearningSelection>>({});
   const applyProposal = useApp((state) => state.applyLearningProposal);
+  const appliedReport = useApp((state) => state.appliedProposals[message.id]);
+  const hasProject = useApp((state) =>
+    Boolean(state.sessions.find((session) => session.id === message.sessionId)?.projectId),
+  );
   // The gate belongs to the message's own chat: a learn proposal must not be
   // clickable while *that* session already has a turn in flight.
   const busy = useApp((state) => state.isSessionBusy(message.sessionId));
@@ -142,6 +153,31 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const showBody =
     displayContent.length > 0 &&
     (message.status !== "error" || displayContent !== errorText);
+
+  const defaults = parsedProposal
+    ? defaultLearningSelections(parsedProposal.proposal.items)
+    : [];
+  const selections = defaults.map((fallback, index) => selection[index] ?? fallback);
+  const chosenCount = selectedCount(selections);
+  const projectScopeUnavailable =
+    !hasProject &&
+    selections.some((item) => item.selected && item.scope === "project");
+  const canApply =
+    Boolean(parsedProposal) &&
+    !appliedReport &&
+    !busy &&
+    proposalState !== "applying" &&
+    chosenCount > 0 &&
+    !projectScopeUnavailable;
+
+  const updateSelection = (index: number, patch: Partial<LearningSelection>) => {
+    const fallback = defaults[index];
+    if (!fallback) return;
+    setSelection((current) => ({
+      ...current,
+      [index]: { ...(current[index] ?? fallback), ...patch },
+    }));
+  };
 
   const onCopy = async () => {
     if (await copyText(content)) {
@@ -269,11 +305,16 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                 <button
                   type="button"
                   onClick={async () => {
+                    const filteredJson = buildSelectedProposalJson(
+                      parsedProposal.proposal,
+                      selections,
+                    );
+                    if (!filteredJson) return;
                     setProposalState("applying");
                     setProposalError(null);
                     try {
-                      await applyProposal(message.sessionId, parsedProposal.json);
-                      setProposalState("applied");
+                      await applyProposal(message.sessionId, message.id, filteredJson);
+                      setProposalState("idle");
                     } catch (error) {
                       setProposalState("error");
                       setProposalError(
@@ -281,7 +322,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                       );
                     }
                   }}
-                  disabled={busy || proposalState === "applying" || proposalState === "applied"}
+                  disabled={!canApply}
                   className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                 >
                   {proposalState === "applying" ? (
@@ -289,34 +330,121 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                   ) : (
                     <Check className="size-4" />
                   )}
-                  {proposalState === "applied" ? "Применено" : "Применить изменения"}
+                  {appliedReport
+                    ? "Применено"
+                    : proposalState === "applying"
+                      ? "Применение…"
+                      : `Применить выбранные (${chosenCount})`}
                 </button>
               </div>
             </div>
             <div className="divide-y divide-border/50 border-t border-border/50">
-              {parsedProposal.proposal.items.map((item, index) => (
-                <div key={`${item.kind}-${item.slug ?? index}`} className="px-3 py-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <Badge variant="outline" size="xs">
-                      {proposalScope(item.kind)}
-                    </Badge>
-                    <span className="font-medium text-foreground">
-                      {proposalKindLabel(item.kind)}
-                    </span>
-                    <span className="font-mono text-muted-foreground">{item.operation}</span>
-                    {item.slug ? (
-                      <span className="font-mono text-muted-foreground">/{item.slug}</span>
-                    ) : null}
+              {parsedProposal.proposal.items.map((item, index) => {
+                const choice = selections[index];
+                if (!choice) return null;
+                const scopedKind = retargetLearningKind(item.kind, choice.scope);
+                return (
+                  <div key={`${item.kind}-${item.slug ?? index}`} className="px-3 py-2">
+                    <div className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`Выбрать ${proposalKindLabel(scopedKind)}`}
+                        checked={choice.selected}
+                        disabled={Boolean(appliedReport)}
+                        onChange={(event) =>
+                          updateSelection(index, { selected: event.target.checked })
+                        }
+                        className="mt-0.5 size-3.5 shrink-0 accent-primary"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <Badge variant="outline" size="xs">
+                            {proposalScope(scopedKind)}
+                          </Badge>
+                          <span className="font-medium text-foreground">
+                            {proposalKindLabel(scopedKind)}
+                          </span>
+                          <span className="font-mono text-muted-foreground">
+                            {item.operation}
+                          </span>
+                          {item.slug ? (
+                            <span className="font-mono text-muted-foreground">
+                              /{item.slug}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">Scope:</span>
+                          <div className="flex items-center gap-0.5 rounded-md border border-border/60 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => updateSelection(index, { scope: "global" })}
+                              disabled={Boolean(appliedReport)}
+                              className={
+                                choice.scope === "global"
+                                  ? "rounded bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-foreground"
+                                  : "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                              }
+                            >
+                              Global
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateSelection(index, { scope: "project" })}
+                              disabled={!hasProject || Boolean(appliedReport)}
+                              title={hasProject ? undefined : "В этом чате нет активного проекта"}
+                              className={
+                                choice.scope === "project"
+                                  ? "rounded bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-foreground"
+                                  : "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
+                              }
+                            >
+                              Project
+                            </button>
+                          </div>
+                        </div>
+                        {!hasProject && choice.scope === "project" ? (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning">
+                            <AlertTriangle className="size-3.5 shrink-0" />
+                            <span>В этом чате нет активного проекта.</span>
+                            <button
+                              type="button"
+                              onClick={() => updateSelection(index, { scope: "global" })}
+                              className="font-medium underline underline-offset-2 hover:text-foreground"
+                            >
+                              Перевести в Global
+                            </button>
+                          </div>
+                        ) : null}
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                          {item.rationale}
+                        </p>
+                        <Collapsible defaultOpen={false} className="mt-1.5">
+                          <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">
+                            <Eye className="size-3.5" />
+                            <span>Показать текст</span>
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <pre className="mt-1 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-xs leading-relaxed">{item.content}</pre>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      </div>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {item.rationale}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
-            {proposalState === "applied" ? (
+            {projectScopeUnavailable ? (
+              <div className="border-t border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                Выбранные пункты с Project нельзя применить без активного проекта. Переведите
+                их в Global.
+              </div>
+            ) : null}
+            {appliedReport ? (
               <div className="border-t border-border/50 px-3 py-2 text-xs text-success">
-                Изменения записаны. Следующий ход подхватит их автоматически.
+                Применено: {appliedReport.applied}{" "}
+                {plural(appliedReport.applied, ["пункт", "пункта", "пунктов"])}. Изменения
+                записаны и подхватятся на следующем ходу.
               </div>
             ) : null}
             {proposalState === "error" && proposalError ? (

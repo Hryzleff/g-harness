@@ -71,6 +71,7 @@ pub fn run() {
             commands::get_bootstrap,
             commands::list_sessions,
             commands::get_messages,
+            commands::get_session_messages,
             commands::get_session_context_stats,
             commands::get_context_preview,
             commands::compact_session_context,
