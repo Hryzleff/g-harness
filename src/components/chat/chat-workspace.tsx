@@ -134,6 +134,7 @@ export function ChatWorkspace() {
                   element.scrollHeight - element.scrollTop - element.clientHeight;
                 stick.current = distance < 140;
               }}
+              id="message-list"
               className="relative flex-1 overflow-y-auto"
             >
               <div className="mx-auto w-full max-w-[58rem] px-8 pb-6 pt-6">
