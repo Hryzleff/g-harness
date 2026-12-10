@@ -2,6 +2,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ClipboardList,
   Cpu,
+  Download,
+  Loader2,
   MessageSquareText,
   Plug,
   RefreshCw,
@@ -10,6 +12,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  Trash2,
   Type,
   Wrench,
 } from "lucide-react";
@@ -28,9 +31,16 @@ import * as api from "@/lib/api";
 import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
 import { duplicateSlug as nextDuplicateSlug, isValidSlug } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
-import type { AuditEvent, MaskingPolicy, PromptRecord, Skill } from "@/lib/types";
+import type {
+  AuditEvent,
+  DlpDownloadProgress,
+  MaskingPolicy,
+  PromptRecord,
+  Skill,
+  SmartDlpStatus,
+} from "@/lib/types";
 import { stepUiScale, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, formatBytes } from "@/lib/utils";
 
 type SettingsSection =
   | "connections"
@@ -1470,37 +1480,85 @@ function RulesSection() {
   );
 }
 
+function dlpStageLabel(stage: string, t: ReturnType<typeof useT>["t"]): string {
+  switch (stage) {
+    case "runtime":
+      return t("settings.masking.smartCard.stage.runtime");
+    case "tokenizer":
+      return t("settings.masking.smartCard.stage.tokenizer");
+    case "model":
+      return t("settings.masking.smartCard.stage.model");
+    case "weights":
+      return t("settings.masking.smartCard.stage.weights");
+    case "done":
+      return t("settings.masking.smartCard.stage.done");
+    default:
+      return stage;
+  }
+}
+
 function MaskingSection() {
   const { t } = useT();
   const [policy, setPolicy] = useState<MaskingPolicy | null>(null);
   const [saving, setSaving] = useState(false);
+  const [dlpStatus, setDlpStatus] = useState<SmartDlpStatus | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [progress, setProgress] = useState<DlpDownloadProgress | null>(null);
+  const setGlobalMaskingPolicy = useApp((state) => state.setGlobalMaskingPolicy);
+  const refreshSmartDlpStatus = useApp((state) => state.refreshSmartDlpStatus);
 
   useEffect(() => {
     let alive = true;
     void api
       .getMaskingPolicy(null)
       .then((loaded) => {
-        if (alive) setPolicy(loaded);
+        if (alive) {
+          setPolicy(loaded);
+          setGlobalMaskingPolicy(loaded);
+        }
       })
       .catch((error: unknown) => {
         toast.error(t("settings.masking.loadError"), {
           description: error instanceof Error ? error.message : String(error),
         });
       });
+    void api
+      .getSmartDlpStatus()
+      .then((loaded) => {
+        if (alive) setDlpStatus(loaded);
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | null = null;
+    void api
+      .onDlpDownloadProgress((payload) => {
+        if (alive) setProgress(payload);
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
     return () => {
       alive = false;
+      unlisten?.();
     };
-  }, [t]);
+  }, [t, setGlobalMaskingPolicy]);
 
   const update = async (patch: Partial<MaskingPolicy>) => {
     if (!policy || saving) return;
-    const next = { ...policy, ...patch };
+    const next: MaskingPolicy = { ...policy, ...patch };
+    if (patch.reversible === false) next.smartEntities = false;
+    if (patch.smartEntities === true) next.reversible = true;
     const previous = policy;
     setPolicy(next);
     setSaving(true);
     try {
       const saved = await api.setMaskingPolicy(null, next);
       setPolicy(saved);
+      setGlobalMaskingPolicy(saved);
     } catch (error) {
       setPolicy(previous);
       toast.error(t("settings.masking.saveError"), {
@@ -1508,6 +1566,45 @@ function MaskingSection() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const installModel = async () => {
+    if (installing || removing) return;
+    setInstalling(true);
+    setProgress({ stage: "runtime", percent: 2 });
+    try {
+      const installed = await api.installSmartDlpModel();
+      setDlpStatus(installed);
+      await refreshSmartDlpStatus();
+      toast.success(t("settings.masking.smartCard.installSuccess"));
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.installError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setInstalling(false);
+      setProgress(null);
+    }
+  };
+
+  const removeModel = async () => {
+    if (installing || removing) return;
+    setRemoving(true);
+    try {
+      const nextStatus = await api.removeSmartDlpModel();
+      setDlpStatus(nextStatus);
+      await refreshSmartDlpStatus();
+      if (policy?.smartEntities) {
+        await update({ smartEntities: false });
+      }
+      toast.success(t("settings.masking.smartCard.removeSuccess"));
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.removeError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -1532,40 +1629,141 @@ function MaskingSection() {
       t("settings.masking.personalId.label"),
       t("settings.masking.personalId.description"),
     ],
+    [
+      "reversible",
+      t("settings.masking.reversible.label"),
+      t("settings.masking.reversible.description"),
+    ],
+    [
+      "smartEntities",
+      t("settings.masking.smartEntities.label"),
+      t("settings.masking.smartEntities.description"),
+    ],
   ];
 
+  const modelInstalled = dlpStatus?.installed ?? false;
+
   return (
-    <Card
-      title={t("settings.masking.cardTitle")}
-      description={t("settings.masking.cardDescription")}
-      action={
-        <Badge variant={policy?.secrets ? "success" : "outline"} size="xs">
-          {policy === null
-            ? "…"
-            : policy.secrets
-              ? t("settings.masking.secretsHidden")
-              : t("settings.masking.secretsVisible")}
-        </Badge>
-      }
-    >
-      <div className="divide-y divide-border/60">
-        {rows.map(([key, label, detail]) => (
-          <SettingRow
-            key={key}
-            label={label}
-            description={detail}
-            control={
-              <Switch
-                checked={policy?.[key] ?? false}
-                disabled={policy === null || saving}
-                onCheckedChange={(checked) => void update({ [key]: checked } as Partial<MaskingPolicy>)}
-                aria-label={label}
+    <div className="space-y-4">
+      <Card
+        title={t("settings.masking.cardTitle")}
+        description={t("settings.masking.cardDescription")}
+        action={
+          <Badge variant={policy?.secrets ? "success" : "outline"} size="xs">
+            {policy === null
+              ? "…"
+              : policy.secrets
+                ? t("settings.masking.secretsHidden")
+                : t("settings.masking.secretsVisible")}
+          </Badge>
+        }
+      >
+        <div className="divide-y divide-border/60">
+          {rows.map(([key, label, detail]) => {
+            const disabled =
+              policy === null ||
+              saving ||
+              (key === "smartEntities" && !modelInstalled && !policy.smartEntities);
+            return (
+              <SettingRow
+                key={key}
+                label={label}
+                description={detail}
+                control={
+                  <Switch
+                    checked={policy?.[key] ?? false}
+                    disabled={disabled}
+                    onCheckedChange={(checked) =>
+                      void update({ [key]: checked } as Partial<MaskingPolicy>)
+                    }
+                    aria-label={label}
+                  />
+                }
               />
-            }
-          />
-        ))}
-      </div>
-    </Card>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Card
+        title={t("settings.masking.smartCard.title")}
+        description={t("settings.masking.smartCard.description")}
+        action={
+          <Badge variant={modelInstalled ? "success" : "outline"} size="xs">
+            {dlpStatus === null
+              ? "…"
+              : !dlpStatus.supportedPlatform
+                ? t("settings.masking.smartCard.unsupported")
+                : modelInstalled
+                  ? t("settings.masking.smartCard.installed", {
+                      size: formatBytes(dlpStatus.diskBytes),
+                    })
+                  : t("settings.masking.smartCard.notInstalled")}
+          </Badge>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="font-mono text-xs text-muted-foreground">
+              {dlpStatus?.modelName ?? "gliner_multi_pii-v1-q8w"}
+            </div>
+            {installing && progress ? (
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{dlpStageLabel(progress.stage, t)}</span>
+                  <span className="font-mono tabular-nums">{progress.percent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {!modelInstalled ? (
+              <Button
+                size="sm"
+                variant="default"
+                disabled={installing || !(dlpStatus?.supportedPlatform ?? true)}
+                onClick={() => void installModel()}
+              >
+                {installing ? (
+                  <>
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                    {t("settings.masking.smartCard.downloading", {
+                      percent: progress?.percent ?? 0,
+                    })}
+                  </>
+                ) : (
+                  <>
+                    <Download className="mr-1.5 size-3.5" />
+                    {t("settings.masking.smartCard.download")}
+                  </>
+                )}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={removing || installing}
+                onClick={() => void removeModel()}
+              >
+                {removing ? (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="mr-1.5 size-3.5" />
+                )}
+                {t("settings.masking.smartCard.remove")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </Card>
+    </div>
   );
 }
 

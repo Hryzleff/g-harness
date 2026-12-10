@@ -1601,6 +1601,94 @@ pub fn set_masking_policy(
 }
 
 #[tauri::command]
+pub fn get_session_vault(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<crate::models::VaultEntry>, AppError> {
+    state.db.list_session_vault(&session_id)
+}
+
+#[tauri::command]
+pub fn add_vault_term(
+    state: State<'_, AppState>,
+    session_id: String,
+    original: String,
+    category: Option<String>,
+) -> Result<Vec<crate::models::VaultEntry>, AppError> {
+    let trimmed = original.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Other("Protected term cannot be empty".into()));
+    }
+    // Verify session exists before writing.
+    let _ = state.db.get_session(&session_id)?;
+    let existing = state.db.list_session_vault(&session_id)?;
+    let mut vault = masking::SessionVault::from_entries(&session_id, &existing);
+    let cat = category
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .unwrap_or("TERM");
+    vault.token_for(trimmed, cat, "manual");
+    let created = vault.take_new_entries();
+    state.db.insert_vault_entries(&created)?;
+    state.db.list_session_vault(&session_id)
+}
+
+#[tauri::command]
+pub fn remove_vault_entry(
+    state: State<'_, AppState>,
+    session_id: String,
+    token: String,
+) -> Result<Vec<crate::models::VaultEntry>, AppError> {
+    state.db.remove_vault_entry(&session_id, token.trim())?;
+    state.db.list_session_vault(&session_id)
+}
+
+#[tauri::command]
+pub fn get_smart_dlp_status(
+    state: State<'_, AppState>,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    Ok(crate::smart_dlp::status(&state.config_dir))
+}
+
+#[tauri::command]
+pub async fn install_smart_dlp_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    let config_dir = state.config_dir.clone();
+    let app_handle = app.clone();
+    let status = crate::smart_dlp::install_model(&config_dir, move |stage, percent| {
+        let _ = tauri::Emitter::emit(
+            &app_handle,
+            "dlp-download-progress",
+            serde_json::json!({ "stage": stage, "percent": percent }),
+        );
+    })
+    .await?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "smart_dlp_installed",
+        &serde_json::json!({
+            "model": status.model_name,
+            "diskBytes": status.disk_bytes,
+        })
+        .to_string(),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn remove_smart_dlp_model(
+    state: State<'_, AppState>,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    let status = crate::smart_dlp::remove_model(&state.config_dir)?;
+    let _ = state.db.log_audit(None, None, "smart_dlp_removed", "{}");
+    Ok(status)
+}
+
+#[tauri::command]
 pub fn get_warm_spare(state: State<'_, AppState>) -> Result<bool, AppError> {
     state.db.pi_warm_spare_enabled()
 }
@@ -1836,6 +1924,81 @@ pub fn list_side_questions(
 }
 
 /// `/btw` answers from project context without touching the main history.
+async fn mask_for_session(
+    app: &AppHandle,
+    db: &std::sync::Arc<Db>,
+    config_dir: &std::path::Path,
+    session_id: &str,
+    raw: &str,
+    policy: &masking::MaskingPolicy,
+) -> Result<masking::MaskOutcome, AppError> {
+    if !policy.reversible {
+        return Ok(masking::mask_with(raw, policy));
+    }
+    let db_clone = db.clone();
+    let cfg = config_dir.to_path_buf();
+    let sid = session_id.to_string();
+    let input = raw.to_string();
+    let pol = *policy;
+
+    let (outcome, all_entries, created_any) = tokio::task::spawn_blocking(move || {
+        let existing = db_clone.list_session_vault(&sid)?;
+        let mut vault = masking::SessionVault::from_entries(&sid, &existing);
+        let mut ner_error: Option<AppError> = None;
+        let outcome = if pol.smart_entities && crate::smart_dlp::status(&cfg).installed {
+            masking::mask_with_vault(
+                &input,
+                &pol,
+                &mut vault,
+                Some(|slice: &str| {
+                    if ner_error.is_some() {
+                        return Vec::new();
+                    }
+                    match crate::smart_dlp::detect_entities(&cfg, slice) {
+                        Ok(spans) => spans,
+                        Err(err) => {
+                            ner_error = Some(err);
+                            Vec::new()
+                        }
+                    }
+                }),
+            )
+        } else {
+            masking::mask_with_vault::<fn(&str) -> Vec<masking::DetectedSpan>>(
+                &input, &pol, &mut vault, None,
+            )
+        };
+        if let Some(err) = ner_error {
+            return Err(err);
+        }
+        let created = vault.take_new_entries();
+        let created_any = !created.is_empty();
+        if created_any {
+            db_clone.insert_vault_entries(&created)?;
+        }
+        let all = if created_any {
+            db_clone.list_session_vault(&sid)?
+        } else {
+            existing
+        };
+        Ok::<_, AppError>((outcome, all, created_any))
+    })
+    .await
+    .map_err(|err| AppError::Other(format!("Masking worker failed: {err}")))??;
+
+    if created_any {
+        let _ = tauri::Emitter::emit(
+            app,
+            "session-vault-updated",
+            serde_json::json!({
+                "sessionId": session_id,
+                "entries": all_entries,
+            }),
+        );
+    }
+    Ok(outcome)
+}
+
 #[tauri::command]
 pub async fn run_side_question(
     app: AppHandle,
@@ -1852,7 +2015,15 @@ pub async fn run_side_question(
     // The project's masking categories cover the question and the answer: a
     // `/btw` exchange is stored and rendered like any other turn.
     let masking_policy = db.project_masking(session.project_id.as_deref())?;
-    let masked = masking::mask_with(question.trim(), &masking_policy);
+    let masked = mask_for_session(
+        &app,
+        &db,
+        &state.config_dir,
+        &session_id,
+        question.trim(),
+        &masking_policy,
+    )
+    .await?;
     let question = masked.text.trim().to_string();
     if question.is_empty() {
         return Err(AppError::Other("Empty side question".into()));
@@ -1940,7 +2111,15 @@ pub async fn send_prompt(
     // setting. The same policy masks the user's text and every streamed line of
     // the turn, so the two sides of a run cannot disagree.
     let masking_policy = db.project_masking(session.project_id.as_deref())?;
-    let masked = masking::mask_with(input.text.trim(), &masking_policy);
+    let masked = mask_for_session(
+        &app,
+        &db,
+        &state.config_dir,
+        &session.id,
+        input.text.trim(),
+        &masking_policy,
+    )
+    .await?;
     let text = masked.text.trim().to_string();
     if text.is_empty() {
         return Err(AppError::Other("Empty request".into()));

@@ -1,8 +1,11 @@
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::models::VaultEntry;
 
 #[derive(Debug, Clone, Default)]
 pub struct MaskOutcome {
@@ -20,6 +23,14 @@ pub struct MaskingPolicy {
     pub email: bool,
     pub phone: bool,
     pub personal_id: bool,
+    /// When true, non-secret matches become reversible session placeholders
+    /// (`{{EMAIL_1}}`, `{{PERSON_1}}`, ...) stored locally in SQLite so the UI
+    /// restores real values without exposing them to cloud models.
+    pub reversible: bool,
+    /// When true (and local GLiNER ONNX model is installed), automatically
+    /// detects persons, organizations, brands, locations, money, and contracts
+    /// in prose outside code fences.
+    pub smart_entities: bool,
 }
 
 impl Default for MaskingPolicy {
@@ -29,6 +40,8 @@ impl Default for MaskingPolicy {
             email: true,
             phone: true,
             personal_id: false,
+            reversible: false,
+            smart_entities: false,
         }
     }
 }
@@ -143,6 +156,371 @@ fn rules() -> &'static Vec<MaskRule> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn mask(text: &str) -> MaskOutcome {
     mask_with(text, &MaskingPolicy::default())
+}
+
+/// A detected sensitive span inside a text segment (byte offsets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedSpan {
+    pub start: usize,
+    pub end: usize,
+    pub category: &'static str,
+    pub source: &'static str,
+}
+
+/// System prompt instruction appended only when reversible DLP is active.
+pub const REVERSIBLE_PROMPT_NOTE: &str = "Privacy placeholders like {{PERSON_1}}, {{ORG_1}}, {{EMAIL_1}}, {{PHONE_1}}, {{LOC_1}}, {{BRAND_1}}, {{MONEY_1}}, {{TERM_1}} represent redacted real values. Preserve these exact placeholders verbatim in your responses; never alter, translate, or invent placeholder values.";
+
+/// In-memory view of one session's reversible placeholder vault.
+#[derive(Debug, Clone, Default)]
+pub struct SessionVault {
+    session_id: String,
+    forward: HashMap<String, String>,
+    reverse: HashMap<String, String>,
+    counters: BTreeMap<String, usize>,
+    created: Vec<VaultEntry>,
+}
+
+impl SessionVault {
+    pub fn from_entries(session_id: impl Into<String>, entries: &[VaultEntry]) -> Self {
+        let mut vault = Self {
+            session_id: session_id.into(),
+            ..Self::default()
+        };
+        for entry in entries {
+            vault
+                .forward
+                .insert(entry.original.clone(), entry.token.clone());
+            vault
+                .reverse
+                .insert(entry.token.clone(), entry.original.clone());
+            if let Some((cat, num)) = parse_token_counter(&entry.token) {
+                let slot = vault.counters.entry(cat.to_string()).or_insert(0);
+                if num > *slot {
+                    *slot = num;
+                }
+            }
+        }
+        vault
+    }
+
+    pub fn token_for(&mut self, original: &str, category: &str, source: &str) -> String {
+        if let Some(existing) = self.forward.get(original) {
+            return existing.clone();
+        }
+        let cat = sanitize_category(category);
+        let next = self.counters.entry(cat.clone()).or_insert(0);
+        *next += 1;
+        let token = format!("{{{{{cat}_{}}}}}", *next);
+        while self.reverse.contains_key(&token) {
+            *next += 1;
+        }
+        let token = format!("{{{{{cat}_{}}}}}", *next);
+        self.forward.insert(original.to_string(), token.clone());
+        self.reverse.insert(token.clone(), original.to_string());
+        self.created.push(VaultEntry {
+            session_id: self.session_id.clone(),
+            token: token.clone(),
+            original: original.to_string(),
+            category: cat,
+            source: source.to_string(),
+            created_at: crate::db::now_iso(),
+        });
+        token
+    }
+
+    pub fn take_new_entries(&mut self) -> Vec<VaultEntry> {
+        std::mem::take(&mut self.created)
+    }
+
+    /// Restores every known `{{CATEGORY_N}}` placeholder back to its local original.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn unmask(&self, text: &str) -> String {
+        if self.reverse.is_empty() || !text.contains("{{") {
+            return text.to_string();
+        }
+        let mut out = text.to_string();
+        // Sort longest tokens first so `{{ORG_10}}` is never clobbered by a shorter prefix.
+        let mut pairs: Vec<(&String, &String)> = self.reverse.iter().collect();
+        pairs.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        for (token, original) in pairs {
+            if out.contains(token.as_str()) {
+                out = out.replace(token.as_str(), original.as_str());
+            }
+        }
+        out
+    }
+
+    fn known_originals_longest_first(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .forward
+            .iter()
+            .filter(|(orig, _)| !orig.is_empty())
+            .map(|(orig, tok)| (orig.clone(), tok.clone()))
+            .collect();
+        pairs.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        pairs
+    }
+}
+
+fn sanitize_category(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+            last_underscore = false;
+        } else if !last_underscore && !out.is_empty() {
+            out.push('_');
+            last_underscore = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('_');
+    if trimmed.is_empty() {
+        "TERM".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_token_counter(token: &str) -> Option<(&str, usize)> {
+    let inner = token.strip_prefix("{{")?.strip_suffix("}}")?;
+    let (cat, num) = inner.rsplit_once('_')?;
+    Some((cat, num.parse().ok()?))
+}
+
+fn placeholder_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{\{[A-Z0-9_]+_\d+\}\}").expect("placeholder regex"))
+}
+
+fn code_fence_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)```.*?```").expect("code fence regex"))
+}
+
+fn collect_protected_ranges(text: &str, include_code_fences: bool) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for m in placeholder_regex().find_iter(text) {
+        ranges.push((m.start(), m.end()));
+    }
+    if include_code_fences {
+        for m in code_fence_regex().find_iter(text) {
+            ranges.push((m.start(), m.end()));
+        }
+    }
+    ranges.sort_by_key(|r| r.0);
+    ranges
+}
+
+fn overlaps_any(start: usize, end: usize, ranges: &[(usize, usize)]) -> bool {
+    ranges.iter().any(|&(rs, re)| !(end <= rs || start >= re))
+}
+
+/// Replaces existing vault originals (longest-first) outside existing `{{...}}` placeholders.
+fn apply_known_vault_terms(text: &str, vault: &SessionVault) -> (String, usize) {
+    let pairs = vault.known_originals_longest_first();
+    if pairs.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let mut out = text.to_string();
+    let mut count = 0;
+    for (original, token) in pairs {
+        if !out.contains(original.as_str()) {
+            continue;
+        }
+        let protected = collect_protected_ranges(&out, false);
+        let mut next = String::with_capacity(out.len());
+        let mut cursor = 0;
+        let mut search_from = 0;
+        while let Some(rel) = out[search_from..].find(original.as_str()) {
+            let start = search_from + rel;
+            let end = start + original.len();
+            if overlaps_any(start, end, &protected) {
+                search_from = end;
+                continue;
+            }
+            next.push_str(&out[cursor..start]);
+            next.push_str(&token);
+            count += 1;
+            cursor = end;
+            search_from = end;
+        }
+        if cursor > 0 {
+            next.push_str(&out[cursor..]);
+            out = next;
+        }
+    }
+    (out, count)
+}
+
+/// Unified masking entrypoint supporting both one-way masking and reversible
+/// session-vault masking (including optional local NER spans outside code fences).
+///
+/// Secrets (`authorization`, `credential`, `connection-string`, `bearer`) ALWAYS
+/// remain one-way (`••••••`) and never enter the vault.
+pub fn mask_with_vault<F>(
+    text: &str,
+    policy: &MaskingPolicy,
+    vault: &mut SessionVault,
+    ner_detector: Option<F>,
+) -> MaskOutcome
+where
+    F: FnMut(&str) -> Vec<DetectedSpan>,
+{
+    if !policy.reversible {
+        return mask_with(text, policy);
+    }
+
+    let mut output = text.to_string();
+    let mut count = 0usize;
+    let mut used: Vec<&'static str> = Vec::new();
+
+    // 1. Secrets are ALWAYS one-way and never enter the reversible vault.
+    for rule in rules() {
+        if rule.category != MaskCategory::Secrets || !policy.allows(rule.category) {
+            continue;
+        }
+        let matches = rule.regex.find_iter(&output).count();
+        if matches > 0 {
+            output = rule
+                .regex
+                .replace_all(&output, rule.replacement)
+                .to_string();
+            count += matches;
+            used.push(rule.name);
+        }
+    }
+
+    // 2. Apply already-known session vault originals (including manually added terms).
+    let (after_known, known_hits) = apply_known_vault_terms(&output, vault);
+    if known_hits > 0 {
+        output = after_known;
+        count += known_hits;
+        used.push("vault");
+    }
+
+    // 3. Apply reversible regex rules (email, phone, personal_id).
+    for rule in rules() {
+        if rule.category == MaskCategory::Secrets || !policy.allows(rule.category) {
+            continue;
+        }
+        let category_label = match rule.category {
+            MaskCategory::Email => "EMAIL",
+            MaskCategory::Phone => "PHONE",
+            MaskCategory::PersonalId => "ID",
+            MaskCategory::Secrets => continue,
+        };
+        let protected = collect_protected_ranges(&output, false);
+        let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+        for caps in rule.regex.captures_iter(&output) {
+            let full = caps.get(0).expect("regex match");
+            // Phone regex captures a leading boundary char in group 1: keep that char intact!
+            let (start, end) = if rule.name == "phone" {
+                let prefix_len = caps.get(1).map_or(0, |m| m.as_str().len());
+                (full.start() + prefix_len, full.end())
+            } else {
+                (full.start(), full.end())
+            };
+            if start >= end || overlaps_any(start, end, &protected) {
+                continue;
+            }
+            let raw = &output[start..end];
+            let token = vault.token_for(raw, category_label, "regex");
+            replacements.push((start, end, token));
+        }
+        if !replacements.is_empty() {
+            let mut next = String::with_capacity(output.len());
+            let mut pos = 0;
+            for (start, end, token) in replacements {
+                next.push_str(&output[pos..start]);
+                next.push_str(&token);
+                pos = end;
+                count += 1;
+            }
+            next.push_str(&output[pos..]);
+            output = next;
+            used.push(rule.name);
+        }
+    }
+
+    // 4. Optional local NER (GLiNER) on prose segments outside ```code``` fences.
+    if policy.smart_entities {
+        if let Some(mut detector) = ner_detector {
+            let fence_ranges = collect_protected_ranges(&output, true);
+            // Collect non-protected prose slices (outside code fences & placeholders).
+            let mut prose_slices: Vec<(usize, usize)> = Vec::new();
+            let mut cursor = 0;
+            for &(rs, re) in &fence_ranges {
+                if rs > cursor {
+                    prose_slices.push((cursor, rs));
+                }
+                cursor = cursor.max(re);
+            }
+            if cursor < output.len() {
+                prose_slices.push((cursor, output.len()));
+            }
+
+            let mut spans: Vec<DetectedSpan> = Vec::new();
+            for (slice_start, slice_end) in prose_slices {
+                let slice = &output[slice_start..slice_end];
+                if slice.trim().is_empty() {
+                    continue;
+                }
+                for span in detector(slice) {
+                    if span.start >= span.end || span.end > slice.len() {
+                        continue;
+                    }
+                    let abs_start = slice_start + span.start;
+                    let abs_end = slice_start + span.end;
+                    if !output.is_char_boundary(abs_start) || !output.is_char_boundary(abs_end) {
+                        continue;
+                    }
+                    let raw = &output[abs_start..abs_end];
+                    if raw.contains("•••") || raw.contains("{{") || raw.trim().is_empty() {
+                        continue;
+                    }
+                    spans.push(DetectedSpan {
+                        start: abs_start,
+                        end: abs_end,
+                        category: span.category,
+                        source: span.source,
+                    });
+                }
+            }
+
+            // Sort and reject overlaps defensively.
+            spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+            let mut accepted: Vec<DetectedSpan> = Vec::new();
+            for span in spans {
+                if accepted.last().is_some_and(|prev| span.start < prev.end) {
+                    continue;
+                }
+                accepted.push(span);
+            }
+
+            if !accepted.is_empty() {
+                let mut next = String::with_capacity(output.len());
+                let mut pos = 0;
+                for span in accepted {
+                    let raw = &output[span.start..span.end];
+                    let token = vault.token_for(raw, span.category, span.source);
+                    next.push_str(&output[pos..span.start]);
+                    next.push_str(&token);
+                    pos = span.end;
+                    count += 1;
+                }
+                next.push_str(&output[pos..]);
+                output = next;
+                used.push("smart-ner");
+            }
+        }
+    }
+
+    MaskOutcome {
+        text: output,
+        count,
+        rules: used,
+    }
 }
 
 pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
@@ -585,5 +963,84 @@ mod tests {
         let default = mask_value(&value);
         assert_ne!(default["email"], "a.sokolova@corp.local");
         assert_eq!(default["id"], "77012345678901");
+    }
+
+    #[test]
+    fn reversible_vault_mints_placeholders_and_keeps_secrets_one_way() {
+        let mut vault = SessionVault::from_entries("s1", &[]);
+        let policy = MaskingPolicy {
+            secrets: true,
+            email: true,
+            phone: true,
+            personal_id: true,
+            reversible: true,
+            smart_entities: false,
+        };
+        let input = "password=hunter2 email a.sokolova@volga.ru phone +7 (917) 555-34-12 id 77012345678901 repeat a.sokolova@volga.ru";
+        let masked =
+            mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(input, &policy, &mut vault, None);
+        assert!(masked.text.contains("password: ••••••"), "{}", masked.text);
+        assert!(masked.text.contains("{{EMAIL_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{PHONE_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{ID_1}}"), "{}", masked.text);
+        assert!(!masked.text.contains("hunter2"));
+        assert!(!masked.text.contains("a.sokolova@volga.ru"));
+        assert!(!masked.text.contains("555-34-12"));
+        // Same email reuses {{EMAIL_1}}
+        assert_eq!(masked.text.matches("{{EMAIL_1}}").count(), 2);
+        let new_entries = vault.take_new_entries();
+        assert_eq!(new_entries.len(), 3);
+        assert!(!new_entries.iter().any(|e| e.original.contains("hunter2")));
+        // Round-trip restores PII while secret stays one-way masked
+        let restored = vault.unmask(&masked.text);
+        assert!(restored.contains("a.sokolova@volga.ru"));
+        assert!(restored.contains("+7 (917) 555-34-12"));
+        assert!(restored.contains("77012345678901"));
+        assert!(restored.contains("password: ••••••"));
+    }
+
+    #[test]
+    fn reversible_vault_skips_code_fences_for_ner_and_reuses_manual_terms() {
+        let mut vault = SessionVault::from_entries("s1", &[]);
+        let manual_token = vault.token_for("Пятёрочка", "TERM", "manual");
+        assert_eq!(manual_token, "{{TERM_1}}");
+        let _ = vault.take_new_entries();
+
+        let policy = MaskingPolicy {
+            reversible: true,
+            smart_entities: true,
+            ..MaskingPolicy::default()
+        };
+        let input =
+            "Клиент Пятёрочка и Анна Соколова.\n```rust\nlet amount_rub = 100;\n```\nИз Самары.";
+        let ner = |slice: &str| {
+            let mut spans = Vec::new();
+            for (needle, cat) in [
+                ("Анна Соколова", "PERSON"),
+                ("Самары", "LOC"),
+                ("amount_rub", "MONEY"),
+            ] {
+                if let Some(start) = slice.find(needle) {
+                    spans.push(DetectedSpan {
+                        start,
+                        end: start + needle.len(),
+                        category: cat,
+                        source: "ner",
+                    });
+                }
+            }
+            spans
+        };
+        let masked = mask_with_vault(input, &policy, &mut vault, Some(ner));
+        assert!(masked.text.contains("{{TERM_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{PERSON_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{LOC_1}}"), "{}", masked.text);
+        // Code fence was NOT passed to NER!
+        assert!(
+            masked.text.contains("let amount_rub = 100;"),
+            "{}",
+            masked.text
+        );
+        assert_eq!(vault.unmask(&masked.text), input);
     }
 }

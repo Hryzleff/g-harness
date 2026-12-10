@@ -127,7 +127,8 @@ describe("desktop context menus", () => {
   });
 
   it("lets a message be copied by right-click", () => {
-    expect(messageItem).toContain('openContextMenu({ kind: "message", text: message.content }, event)');
+    expect(messageItem).toContain('openContextMenu({ kind: "message", text: renderedContent }, event)');
+    expect(messageItem).toContain('openContextMenu({ kind: "message", text: content }, event)');
   });
 });
 

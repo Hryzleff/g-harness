@@ -19,6 +19,7 @@ import {
 } from "@/components/reui/collapsible";
 import { isImageAttachment } from "@/lib/api";
 import { openContextMenu } from "@/lib/context-menu";
+import { unmaskWithVault } from "@/lib/dlp";
 import { formatPlural, useT } from "@/lib/i18n";
 import { chatPlurals } from "@/lib/i18n/messages/chat";
 import { parseLearningProposal } from "@/lib/learning-proposal";
@@ -30,11 +31,13 @@ import {
   type LearningSelection,
 } from "@/lib/learning-proposal-selection";
 import { useApp } from "@/lib/store";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, VaultEntry } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime } from "@/lib/utils";
 import { ActivityBlock } from "./activity-block";
 import { Markdown } from "./markdown";
 import { StepsCard } from "./steps-card";
+
+const EMPTY_VAULT: VaultEntry[] = [];
 
 export function MessageItem({
   message,
@@ -46,13 +49,20 @@ export function MessageItem({
   userInitials: string;
 }) {
   const { t } = useT();
+  const vaultEntries = useApp(
+    (state) => state.sessionVaults[message.sessionId] ?? EMPTY_VAULT,
+  );
+  const showCloudView = useApp((state) => state.showCloudView);
   if (message.role === "user") {
+    const renderedContent = showCloudView
+      ? message.content
+      : unmaskWithVault(message.content, vaultEntries);
     return (
       <div
         className="flex animate-rise-in justify-end gap-2.5"
         onContextMenu={(event) => {
           event.preventDefault();
-          openContextMenu({ kind: "message", text: message.content }, event);
+          openContextMenu({ kind: "message", text: renderedContent }, event);
         }}
       >
         <div className="flex max-w-[78%] flex-col items-end gap-1.5">
@@ -80,7 +90,7 @@ export function MessageItem({
             </div>
           ) : null}
           <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-secondary/60 px-3.5 py-2.5 text-[0.9375rem] leading-[1.7] text-foreground">
-            {message.content}
+            {renderedContent}
           </div>
           <span className="pr-0.5 text-xs text-muted-foreground/50">
             {formatTime(message.createdAt)}
@@ -151,8 +161,14 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const runThinking = useApp((state) =>
     streamTarget ? (state.runStates[streamTarget]?.thinking ?? "") : "",
   );
-  const content = streaming && buffered ? buffered : message.content;
-  const thinking = streaming && runThinking ? runThinking : (message.thinking ?? "");
+  const vaultEntries = useApp(
+    (state) => state.sessionVaults[message.sessionId] ?? EMPTY_VAULT,
+  );
+  const showCloudView = useApp((state) => state.showCloudView);
+  const rawContent = streaming && buffered ? buffered : message.content;
+  const rawThinking = streaming && runThinking ? runThinking : (message.thinking ?? "");
+  const content = showCloudView ? rawContent : unmaskWithVault(rawContent, vaultEntries);
+  const thinking = showCloudView ? rawThinking : unmaskWithVault(rawThinking, vaultEntries);
   const proposalResult =
     !streaming && message.status !== "error" ? parseLearningProposal(content) : null;
   const parsedProposal = proposalResult?.status === "valid" ? proposalResult : null;
@@ -202,7 +218,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
       className="group flex animate-rise-in gap-3"
       onContextMenu={(event) => {
         event.preventDefault();
-        openContextMenu({ kind: "message", text: message.content }, event);
+        openContextMenu({ kind: "message", text: content }, event);
       }}
     >
       <LogoMark className="mt-0.5 size-6 rounded-md" />

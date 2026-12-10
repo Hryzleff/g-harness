@@ -25,6 +25,7 @@ mod security;
 mod shell_env;
 mod skills;
 mod slash;
+mod smart_dlp;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -136,6 +137,12 @@ pub fn run() {
             commands::set_warm_spare,
             commands::get_masking_policy,
             commands::set_masking_policy,
+            commands::get_session_vault,
+            commands::add_vault_term,
+            commands::remove_vault_entry,
+            commands::get_smart_dlp_status,
+            commands::install_smart_dlp_model,
+            commands::remove_smart_dlp_model,
             commands::upsert_model_connection,
             commands::delete_model_connection,
             commands::fetch_remote_models,

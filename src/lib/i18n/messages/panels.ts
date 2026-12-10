@@ -372,6 +372,30 @@ export const panelMessages = defineMessages({
     "settings.masking.personalId.label": "Long identifiers",
     "settings.masking.personalId.description":
       "11+ digit numbers; off by default to avoid masking timestamps and IDs",
+    "settings.masking.reversible.label": "Reversible local vault",
+    "settings.masking.reversible.description":
+      "Replace emails, phones, IDs, and entities with {{TOKEN_1}} for cloud models and restore real values locally in your chat. Secrets always stay one-way hidden.",
+    "settings.masking.smartEntities.label": "Smart entities (Local AI)",
+    "settings.masking.smartEntities.description":
+      "Automatically detect names, companies, brands, cities, amounts, and contract numbers on your CPU outside code blocks (requires reversible vault and local model).",
+    "settings.masking.smartCard.title": "Local entity detector",
+    "settings.masking.smartCard.description":
+      "Optional offline model (~395 MB, runs on CPU, never sends data outside your PC). Skips code blocks automatically.",
+    "settings.masking.smartCard.installed": "Installed · {size}",
+    "settings.masking.smartCard.notInstalled": "Not installed",
+    "settings.masking.smartCard.unsupported": "Unavailable on this platform",
+    "settings.masking.smartCard.download": "Download model (~395 MB)",
+    "settings.masking.smartCard.downloading": "Downloading… {percent}%",
+    "settings.masking.smartCard.remove": "Remove model",
+    "settings.masking.smartCard.stage.runtime": "Downloading ONNX runtime…",
+    "settings.masking.smartCard.stage.tokenizer": "Downloading tokenizer…",
+    "settings.masking.smartCard.stage.model": "Downloading model graph…",
+    "settings.masking.smartCard.stage.weights": "Downloading model weights (~375 MB)…",
+    "settings.masking.smartCard.stage.done": "Installed",
+    "settings.masking.smartCard.installSuccess": "Local entity detector installed",
+    "settings.masking.smartCard.installError": "Failed to install local entity detector",
+    "settings.masking.smartCard.removeSuccess": "Local entity detector removed",
+    "settings.masking.smartCard.removeError": "Failed to remove local entity detector",
     "settings.masking.cardTitle": "Masking policy",
     "settings.masking.cardDescription":
       "Default categories for chats outside projects. Projects can override these in their settings; the active policy applies to inputs, streams, tool results, and database records.",
@@ -427,6 +451,12 @@ export const panelMessages = defineMessages({
     "project.masking.personalId.label": "Personal IDs",
     "project.masking.personalId.description":
       "Long digit sequences: tax IDs, national IDs, document numbers",
+    "project.masking.reversible.label": "Reversible local vault",
+    "project.masking.reversible.description":
+      "Send {{TOKEN_1}} placeholders to the cloud and restore real values locally in chat",
+    "project.masking.smartEntities.label": "Smart entities (Local AI)",
+    "project.masking.smartEntities.description":
+      "Detect names, companies, brands, cities, amounts, and contracts locally on CPU (install model in Settings → Masking)",
     "project.masking.footnote":
       "Personal IDs are off by default: long numeric sequences are often ordinary business metrics.",
     "project.notFound": "Project not found",
@@ -917,6 +947,30 @@ export const panelMessages = defineMessages({
     "settings.masking.personalId.label": "Длинные идентификаторы",
     "settings.masking.personalId.description":
       "номера из 11+ цифр; по умолчанию выключено, чтобы не портить таймстампы и ID",
+    "settings.masking.reversible.label": "Обратимый локальный сейф",
+    "settings.masking.reversible.description":
+      "Заменять email, телефоны, ID и сущности на {{TOKEN_1}} для облака и подставлять реальные значения обратно локально в чате. Пароли и ключи всегда скрываются необратимо.",
+    "settings.masking.smartEntities.label": "Умный поиск сущностей (локальный ИИ)",
+    "settings.masking.smartEntities.description":
+      "Автоматически находить ФИО, компании, бренды, города, суммы и номера договоров на CPU вне блоков кода (нужен обратимый сейф и локальная модель).",
+    "settings.masking.smartCard.title": "Локальный детектор сущностей",
+    "settings.masking.smartCard.description":
+      "Опциональная офлайн-модель (~395 МБ, работает на CPU, ничего не отправляет наружу). Автоматически пропускает блоки кода.",
+    "settings.masking.smartCard.installed": "Установлена · {size}",
+    "settings.masking.smartCard.notInstalled": "Не установлена",
+    "settings.masking.smartCard.unsupported": "Недоступно на этой платформе",
+    "settings.masking.smartCard.download": "Скачать модель (~395 МБ)",
+    "settings.masking.smartCard.downloading": "Загрузка… {percent}%",
+    "settings.masking.smartCard.remove": "Удалить модель",
+    "settings.masking.smartCard.stage.runtime": "Скачиваю движок ONNX…",
+    "settings.masking.smartCard.stage.tokenizer": "Скачиваю токенизатор…",
+    "settings.masking.smartCard.stage.model": "Скачиваю граф модели…",
+    "settings.masking.smartCard.stage.weights": "Скачиваю веса модели (~375 МБ)…",
+    "settings.masking.smartCard.stage.done": "Установлено",
+    "settings.masking.smartCard.installSuccess": "Локальный детектор сущностей установлен",
+    "settings.masking.smartCard.installError": "Не удалось установить локальный детектор",
+    "settings.masking.smartCard.removeSuccess": "Локальный детектор удалён",
+    "settings.masking.smartCard.removeError": "Не удалось удалить локальный детектор",
     "settings.masking.cardTitle": "Политика маскирования",
     "settings.masking.cardDescription":
       "Категории по умолчанию для чатов вне проектов. Проект может переопределить их в своих настройках; применённая политика действует на ввод, стрим, результаты инструментов и записи в базе.",
@@ -972,6 +1026,12 @@ export const panelMessages = defineMessages({
     "project.masking.personalId.label": "Личные идентификаторы",
     "project.masking.personalId.description":
       "Длинные последовательности цифр: ИНН, СНИЛС, номера документов",
+    "project.masking.reversible.label": "Обратимый локальный сейф",
+    "project.masking.reversible.description":
+      "Отправлять в облако метки {{TOKEN_1}} и восстанавливать реальные значения локально в чате",
+    "project.masking.smartEntities.label": "Умный поиск сущностей (локальный ИИ)",
+    "project.masking.smartEntities.description":
+      "Находить ФИО, компании, бренды, города, суммы и договоры локально на CPU (модель скачивается в Настройках → Маскирование)",
     "project.masking.footnote":
       "Личные идентификаторы выключены по умолчанию: длинные числовые последовательности часто оказываются обычными бизнес-показателями.",
     "project.notFound": "Проект не найден",

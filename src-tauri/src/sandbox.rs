@@ -76,6 +76,7 @@ pub fn forbidden_roots(config_dir: &Path, runtime_dir: &Path, session_id: &str) 
     vec![
         session_root.join("agent"),
         session_root.join("sessions"),
+        config_root.join("dlp"),
         config_root.join("g-harness.db"),
         config_root.join("g-harness.db-wal"),
         config_root.join("g-harness.db-shm"),

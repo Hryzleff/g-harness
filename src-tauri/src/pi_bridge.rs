@@ -3906,6 +3906,8 @@ fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
         email: false,
         phone: false,
         personal_id: false,
+        reversible: false,
+        smart_entities: false,
     };
     match value
         .get("type")

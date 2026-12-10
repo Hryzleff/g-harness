@@ -51,6 +51,7 @@ export const commonMessages = defineMessages({
     "sidebar.selectProjectHint":
       "Select a project or start a standalone chat under Outside projects.",
     "sidebar.outsideProjectsHint": "Standalone questions not tied to any folder.",
+    "sidebar.newStandaloneChat": "New chat outside projects",
     "sidebar.mcpConnectors": "MCP connectors",
     "sidebar.settings": "Settings",
     "sidebar.account": "Account",
@@ -310,6 +311,7 @@ export const commonMessages = defineMessages({
     "sidebar.selectProjectHint":
       "Выберите проект или начните разовый чат в разделе «Вне проектов».",
     "sidebar.outsideProjectsHint": "Разовые вопросы без привязки к папкам.",
+    "sidebar.newStandaloneChat": "Новый чат вне проектов",
     "sidebar.mcpConnectors": "MCP-коннекторы",
     "sidebar.settings": "Настройки",
     "sidebar.account": "Учётная запись",

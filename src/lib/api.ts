@@ -12,6 +12,7 @@ import type {
   CreatePromptInput,
   CreateSessionInput,
   CreateSkillInput,
+  DlpDownloadProgress,
   DroppedFiles,
   LearningApplyReport,
   McpServer,
@@ -35,9 +36,11 @@ import type {
   Skill,
   SkillScopeInput,
   SlashCommand,
+  SmartDlpStatus,
   UpdateProjectInput,
   UpdatePromptInput,
   UpdateSkillInput,
+  VaultEntry,
 } from "./types";
 
 /**
@@ -381,6 +384,38 @@ export async function setMaskingPolicy(
   return call<MaskingPolicy>("set_masking_policy", { projectId, policy });
 }
 
+export async function getSessionVault(sessionId: string): Promise<VaultEntry[]> {
+  return call<VaultEntry[]>("get_session_vault", { sessionId });
+}
+
+export async function addVaultTerm(
+  sessionId: string,
+  original: string,
+  category?: string,
+): Promise<VaultEntry[]> {
+  return call<VaultEntry[]>("add_vault_term", {
+    sessionId,
+    original,
+    category: category ?? null,
+  });
+}
+
+export async function removeVaultEntry(sessionId: string, token: string): Promise<VaultEntry[]> {
+  return call<VaultEntry[]>("remove_vault_entry", { sessionId, token });
+}
+
+export async function getSmartDlpStatus(): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("get_smart_dlp_status");
+}
+
+export async function installSmartDlpModel(): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("install_smart_dlp_model");
+}
+
+export async function removeSmartDlpModel(): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("remove_smart_dlp_model");
+}
+
 export async function getWarmSpare(): Promise<boolean> {
   return call<boolean>("get_warm_spare");
 }
@@ -489,6 +524,22 @@ export async function onPiEvents(
 ): Promise<() => void> {
   requireTauri();
   return listen<PiEventsEnvelope>("pi://events", (event) => handler(event.payload));
+}
+
+export async function onSessionVaultUpdated(
+  handler: (payload: { sessionId: string; entries: VaultEntry[] }) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<{ sessionId: string; entries: VaultEntry[] }>("session-vault-updated", (event) =>
+    handler(event.payload),
+  );
+}
+
+export async function onDlpDownloadProgress(
+  handler: (payload: DlpDownloadProgress) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<DlpDownloadProgress>("dlp-download-progress", (event) => handler(event.payload));
 }
 
 function extensionOf(name: string): string {

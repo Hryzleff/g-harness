@@ -325,6 +325,8 @@ export type MaskingPolicy = {
   email: boolean;
   phone: boolean;
   personalId: boolean;
+  reversible: boolean;
+  smartEntities: boolean;
 };
 
 export const defaultMaskingPolicy: MaskingPolicy = {
@@ -332,6 +334,33 @@ export const defaultMaskingPolicy: MaskingPolicy = {
   email: true,
   phone: true,
   personalId: false,
+  reversible: false,
+  smartEntities: false,
+};
+
+/** One reversible local DLP placeholder mapping for a session. */
+export type VaultEntry = {
+  sessionId: string;
+  token: string;
+  original: string;
+  category: string;
+  source: "regex" | "ner" | "manual" | string;
+  createdAt: string;
+};
+
+/** Availability of the optional local ONNX GLiNER NER engine. */
+export type SmartDlpStatus = {
+  installed: boolean;
+  loaded: boolean;
+  modelName: string;
+  diskBytes: number;
+  supportedPlatform: boolean;
+  error?: string | null;
+};
+
+export type DlpDownloadProgress = {
+  stage: "runtime" | "tokenizer" | "model" | "weights" | "done" | string;
+  percent: number;
 };
 
 export type Skill = {

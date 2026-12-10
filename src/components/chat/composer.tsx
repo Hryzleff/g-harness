@@ -54,6 +54,7 @@ import {
 import { previewQuoteLine } from "@/lib/selection-quote";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
+import { DlpVaultPill } from "./dlp-vault-pill";
 import { THINKING_LEVELS, type SlashCommand } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 
@@ -900,6 +901,7 @@ export function Composer() {
             </div>
 
             <div className="flex shrink-0 items-center gap-0.5">
+              <DlpVaultPill sessionId={activeSessionId} projectId={activeProjectId} />
               <ContextUsage
                 stats={activeSessionId ? contextStats : draftContextStats}
                 loading={activeSessionId ? loadingMessages : draftContextLoading}

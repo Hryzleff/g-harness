@@ -251,6 +251,26 @@ export const chatMessages = defineMessages({
     "tool.result": "Result",
     "tool.errorEmpty": "The tool returned an error. See the call log for details.",
     "tool.emptyResult": "The tool returned no data.",
+
+    // Reversible DLP Vault inspector
+    "dlp.vault.pillTitle": "Privacy vault",
+    "dlp.vault.cloudViewActive": "Cloud view",
+    "dlp.vault.showCloudView": "Show cloud view",
+    "dlp.vault.showLocalView": "Show restored view",
+    "dlp.vault.header": "Protected in this chat",
+    "dlp.vault.subtitle":
+      "Cloud models only see placeholders like {{PERSON_1}}. Real values are restored locally.",
+    "dlp.vault.empty":
+      "Reversible protection is active. Detected names, companies, emails, and custom terms appear here.",
+    "dlp.vault.addPlaceholder": "Protect a word or brand (e.g. Acme)…",
+    "dlp.vault.add": "Add",
+    "dlp.vault.remove": "Remove from vault",
+    "dlp.vault.addError": "Could not add protected term",
+    "dlp.vault.removeError": "Could not remove vault entry",
+    "dlp.vault.source.regex": "Pattern",
+    "dlp.vault.source.ner": "Local AI",
+    "dlp.vault.source.manual": "Manual",
+    "dlp.vault.noSessionHint": "Send a message first to manage protected terms for this chat.",
   },
   ru: {
     // Activity
@@ -502,6 +522,26 @@ export const chatMessages = defineMessages({
     "tool.result": "Результат",
     "tool.errorEmpty": "Инструмент вернул ошибку. Подробности — в логе вызовов.",
     "tool.emptyResult": "Инструмент не вернул данных.",
+
+    // Reversible DLP Vault inspector
+    "dlp.vault.pillTitle": "Сейф маскирования",
+    "dlp.vault.cloudViewActive": "Вид облака",
+    "dlp.vault.showCloudView": "Показать вид облака",
+    "dlp.vault.showLocalView": "Показать реальные значения",
+    "dlp.vault.header": "Защищено в этом чате",
+    "dlp.vault.subtitle":
+      "Облачная модель видит только метки вида {{PERSON_1}}. Реальные значения подставляются обратно локально.",
+    "dlp.vault.empty":
+      "Обратимое маскирование включено. Найденные имена, компании, email и ваши слова появятся здесь.",
+    "dlp.vault.addPlaceholder": "Защитить слово или бренд (напр. Пятёрочка)…",
+    "dlp.vault.add": "Добавить",
+    "dlp.vault.remove": "Убрать из сейфа",
+    "dlp.vault.addError": "Не удалось добавить термин",
+    "dlp.vault.removeError": "Не удалось удалить запись из сейфа",
+    "dlp.vault.source.regex": "Шаблон",
+    "dlp.vault.source.ner": "Локальный ИИ",
+    "dlp.vault.source.manual": "Вручную",
+    "dlp.vault.noSessionHint": "Отправьте первое сообщение, чтобы управлять списком защищённых слов чата.",
   },
 });
 

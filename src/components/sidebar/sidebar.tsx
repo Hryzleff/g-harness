@@ -65,6 +65,7 @@ export function Sidebar() {
   const toggleProjectsExpanded = useApp((state) => state.toggleProjectsExpanded);
   const createProject = useApp((state) => state.createProject);
   const newChat = useApp((state) => state.newChat);
+  const newStandaloneChat = useApp((state) => state.newStandaloneChat);
   const newChatInProject = useApp((state) => state.newChatInProject);
   const togglePin = useApp((state) => state.togglePin);
   const removeSession = useApp((state) => state.removeSession);
@@ -303,9 +304,20 @@ export function Sidebar() {
           <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
             {t("common.outsideProjects")}
           </span>
-          <span className="font-mono text-xs text-muted-foreground/40">
-            {conversations.length}
-          </span>
+          <div className="flex items-center gap-1">
+            <span className="font-mono text-xs text-muted-foreground/40">
+              {conversations.length}
+            </span>
+            <button
+              type="button"
+              onClick={newStandaloneChat}
+              aria-label={t("sidebar.newStandaloneChat")}
+              title={t("sidebar.newStandaloneChat")}
+              className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Plus className="size-3.5" />
+            </button>
+          </div>
         </div>
         {conversations.length > 0 ? (
           <div className="space-y-0.5">

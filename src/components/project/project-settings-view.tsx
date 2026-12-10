@@ -56,6 +56,8 @@ const MASKING_KEYS: readonly (keyof MaskingPolicy)[] = [
   "email",
   "phone",
   "personalId",
+  "reversible",
+  "smartEntities",
 ];
 
 function executionLabel(t: ReturnType<typeof useT>["t"], mode: string): string {
@@ -132,6 +134,16 @@ function maskingRowCopy(
         label: t("project.masking.personalId.label"),
         description: t("project.masking.personalId.description"),
       };
+    case "reversible":
+      return {
+        label: t("project.masking.reversible.label"),
+        description: t("project.masking.reversible.description"),
+      };
+    case "smartEntities":
+      return {
+        label: t("project.masking.smartEntities.label"),
+        description: t("project.masking.smartEntities.description"),
+      };
   }
 }
 
@@ -165,6 +177,7 @@ export function ProjectSettingsView() {
   const projects = useApp((state) => state.projects);
   const projectContexts = useApp((state) => state.projectContexts);
   const maskingPolicies = useApp((state) => state.maskingPolicies);
+  const smartDlpStatus = useApp((state) => state.smartDlpStatus);
   const refreshMaskingPolicy = useApp((state) => state.refreshMaskingPolicy);
   const setProjectMasking = useApp((state) => state.setProjectMasking);
   const skills = useApp((state) => state.skills);
@@ -944,9 +957,17 @@ export function ProjectSettingsView() {
                       </div>
                       <Switch
                         checked={masking[key]}
-                        onCheckedChange={(value) =>
-                          void setProjectMasking(project.id, { ...masking, [key]: value })
+                        disabled={
+                          key === "smartEntities" &&
+                          !(smartDlpStatus?.installed ?? false) &&
+                          !masking.smartEntities
                         }
+                        onCheckedChange={(value) => {
+                          const next: MaskingPolicy = { ...masking, [key]: value };
+                          if (key === "reversible" && !value) next.smartEntities = false;
+                          if (key === "smartEntities" && value) next.reversible = true;
+                          void setProjectMasking(project.id, next);
+                        }}
                         aria-label={row.label}
                       />
                     </div>

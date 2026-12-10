@@ -27,12 +27,15 @@ import type {
   SideQuestion,
   Skill,
   SlashCommand,
+  SmartDlpStatus,
   ThinkingLevel,
   ToolCall,
   UpdateProjectInput,
   UpdatePromptInput,
   UpdateSkillInput,
+  VaultEntry,
 } from "./types";
+import { defaultMaskingPolicy } from "./types";
 import {
   applyPiEvent,
   approvalFor,
@@ -220,6 +223,14 @@ type AppStore = {
   projectContexts: Record<string, ProjectContextBreakdown>;
   /** Masking categories per project id, loaded when project settings open. */
   maskingPolicies: Record<string, MaskingPolicy>;
+  /** Global fallback masking policy for chats without a project. */
+  globalMaskingPolicy: MaskingPolicy;
+  /** Reversible DLP placeholder mappings keyed by session id. */
+  sessionVaults: Record<string, VaultEntry[]>;
+  /** When true, chat displays raw masked tokens (`{{PERSON_1}}`) that went to the cloud. */
+  showCloudView: boolean;
+  /** Local ONNX GLiNER smart entities model status. */
+  smartDlpStatus: SmartDlpStatus | null;
   projectsExpanded: boolean;
   slashCommands: SlashCommand[];
   sideQuestions: Record<string, SideQuestion[]>;
@@ -284,6 +295,7 @@ type AppStore = {
   closeProjectSettings: () => void;
   toggleProjectsExpanded: () => void;
   newChat: () => void;
+  newStandaloneChat: () => void;
   setDraft: (draft: string) => void;
   addComposerQuote: (text: string) => void;
   removeComposerQuote: (id: string) => void;
@@ -325,6 +337,13 @@ type AppStore = {
   refreshProjectContext: (projectId: string) => Promise<void>;
   refreshMaskingPolicy: (projectId: string) => Promise<void>;
   setProjectMasking: (projectId: string, policy: MaskingPolicy) => Promise<void>;
+  refreshGlobalMaskingPolicy: () => Promise<void>;
+  setGlobalMaskingPolicy: (policy: MaskingPolicy) => void;
+  refreshSessionVault: (sessionId: string) => Promise<void>;
+  addVaultTerm: (sessionId: string, original: string, category?: string) => Promise<void>;
+  removeVaultEntry: (sessionId: string, token: string) => Promise<void>;
+  toggleShowCloudView: () => void;
+  refreshSmartDlpStatus: () => Promise<void>;
   refreshSlashCommands: () => Promise<void>;
   /** Authoritative global enablement from `list_skills(None)`. */
   refreshGlobalSkills: () => Promise<void>;
@@ -421,6 +440,7 @@ type AppStore = {
 };
 
 let unsubscribe: (() => void) | null = null;
+let unsubscribeVault: (() => void) | null = null;
 let initializing = false;
 
 async function ensureSession(
@@ -550,6 +570,10 @@ export const useApp = create<AppStore>()((set, get) => ({
   prompts: [],
   projectContexts: {},
   maskingPolicies: {},
+  globalMaskingPolicy: defaultMaskingPolicy,
+  sessionVaults: {},
+  showCloudView: false,
+  smartDlpStatus: null,
   projectsExpanded: false,
   slashCommands: [],
   sideQuestions: {},
@@ -647,9 +671,18 @@ export const useApp = create<AppStore>()((set, get) => ({
       // enablement as false; reload the authoritative global list.
       void get().refreshGlobalSkills();
       void get().refreshSlashCommands();
+      void get().refreshGlobalMaskingPolicy();
+      void get().refreshSmartDlpStatus();
 
       if (!unsubscribe) {
         unsubscribe = await api.onPiEvents((payload) => handlePiEvents(payload, get, set));
+      }
+      if (!unsubscribeVault) {
+        unsubscribeVault = await api.onSessionVaultUpdated(({ sessionId, entries }) => {
+          set((state) => ({
+            sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
+          }));
+        });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -686,7 +719,11 @@ export const useApp = create<AppStore>()((set, get) => ({
     });
     if (session?.projectId) {
       void get().refreshProjectContext(session.projectId);
+      if (!get().maskingPolicies[session.projectId]) {
+        void get().refreshMaskingPolicy(session.projectId);
+      }
     }
+    void get().refreshSessionVault(id);
     void get().refreshSlashCommands();
     // A live turn owns its transcript: SQLite only knows the settled part, and
     // reloading now would drop the in-flight placeholder and its buffer.
@@ -718,6 +755,27 @@ export const useApp = create<AppStore>()((set, get) => ({
             ? []
             : Array.from(enabled),
     });
+  },
+
+  newStandaloneChat: () => {
+    const enabled = Array.from(
+      new Set(get().servers.filter((server) => server.enabled).map((server) => server.id)),
+    );
+    set({
+      ...composerStateForProject(get(), null),
+      activeProjectId: null,
+      activeSessionId: null,
+      projectSettingsId: null,
+      messages: [],
+      draft: "",
+      composerQuotes: [],
+      sideQuestionComposer: null,
+      attachments: [],
+      loadingMessages: false,
+      pendingSideQuestion: null,
+      sessionMcp: enabled,
+    });
+    void get().refreshSlashCommands();
   },
 
   setDraft: (draft) => set({ draft }),
@@ -1294,6 +1352,72 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error(t("store.saveMaskingError"), {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  refreshGlobalMaskingPolicy: async () => {
+    try {
+      const policy = await api.getMaskingPolicy(null);
+      set({ globalMaskingPolicy: policy });
+    } catch {
+      // Settings panel surfaces explicit errors when opened.
+    }
+  },
+
+  setGlobalMaskingPolicy: (policy) => {
+    // Drop cached project policies so projects without an override pick up the new global default.
+    set({ globalMaskingPolicy: policy, maskingPolicies: {} });
+  },
+
+  refreshSessionVault: async (sessionId) => {
+    try {
+      const entries = await api.getSessionVault(sessionId);
+      set((state) => ({
+        sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
+      }));
+    } catch {
+      // Non-critical on switch; chat renders without unmasking if backend errors.
+    }
+  },
+
+  addVaultTerm: async (sessionId, original, category) => {
+    const trimmed = original.trim();
+    if (!trimmed) return;
+    try {
+      const entries = await api.addVaultTerm(sessionId, trimmed, category);
+      set((state) => ({
+        sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
+      }));
+    } catch (error) {
+      toast.error(t("dlp.vault.addError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  removeVaultEntry: async (sessionId, token) => {
+    try {
+      const entries = await api.removeVaultEntry(sessionId, token);
+      set((state) => ({
+        sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
+      }));
+    } catch (error) {
+      toast.error(t("dlp.vault.removeError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  toggleShowCloudView: () => {
+    set((state) => ({ showCloudView: !state.showCloudView }));
+  },
+
+  refreshSmartDlpStatus: async () => {
+    try {
+      const status = await api.getSmartDlpStatus();
+      set({ smartDlpStatus: status });
+    } catch {
+      // Non-critical at startup.
     }
   },
 

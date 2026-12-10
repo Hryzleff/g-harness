@@ -895,6 +895,32 @@ pub struct SideQuestion {
     pub created_at: String,
 }
 
+/// One reversible DLP placeholder mapping stored locally per session.
+/// Never sent to the model: cloud receives `token`, UI restores `original`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultEntry {
+    pub session_id: String,
+    pub token: String,
+    pub original: String,
+    pub category: String,
+    pub source: String,
+    pub created_at: String,
+}
+
+/// Availability of the optional local ONNX NER engine (`gliner_multi_pii-v1-q8w`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartDlpStatus {
+    pub installed: bool,
+    pub loaded: bool,
+    pub model_name: String,
+    pub disk_bytes: u64,
+    pub supported_platform: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

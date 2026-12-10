@@ -299,6 +299,17 @@ impl Db {
                 updated_at               TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS session_vault (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                token      TEXT NOT NULL,
+                original   TEXT NOT NULL,
+                category   TEXT NOT NULL,
+                source     TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, token),
+                UNIQUE (session_id, original)
+            );
+
             CREATE TABLE IF NOT EXISTS projects (
                 id                          TEXT PRIMARY KEY,
                 name                        TEXT NOT NULL,
@@ -1005,6 +1016,67 @@ impl Db {
         Ok(side)
     }
 
+    pub fn list_session_vault(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::models::VaultEntry>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, token, original, category, source, created_at
+             FROM session_vault
+             WHERE session_id = ?1
+             ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(crate::models::VaultEntry {
+                    session_id: row.get(0)?,
+                    token: row.get(1)?,
+                    original: row.get(2)?,
+                    category: row.get(3)?,
+                    source: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn insert_vault_entries(
+        &self,
+        entries: &[crate::models::VaultEntry],
+    ) -> Result<(), AppError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "INSERT OR IGNORE INTO session_vault
+                (session_id, token, original, category, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for entry in entries {
+            stmt.execute(params![
+                entry.session_id,
+                entry.token,
+                entry.original,
+                entry.category,
+                entry.source,
+                entry.created_at
+            ])?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_vault_entry(&self, session_id: &str, token: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM session_vault WHERE session_id = ?1 AND token = ?2",
+            params![session_id, token],
+        )?;
+        Ok(())
+    }
+
     pub fn touch_session(
         &self,
         id: &str,
@@ -1498,7 +1570,7 @@ impl Db {
     /// part of "cannot read": it is a typo that would otherwise leave a category
     /// at its default.
     pub fn project_masking(&self, project_id: Option<&str>) -> Result<MaskingPolicy, AppError> {
-        let raw = match project_id {
+        let project_raw = match project_id {
             Some(project_id) => {
                 let conn = self.conn.lock().unwrap();
                 conn.query_row(
@@ -1507,10 +1579,20 @@ impl Db {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?
+                .filter(|raw| {
+                    let trimmed = raw.trim();
+                    !trimmed.is_empty() && trimmed != "{}"
+                })
             }
-            None => self.get_setting(MASKING_SETTING)?,
+            None => None,
         };
-        let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
+        let raw = match project_raw {
+            Some(raw) => Some(raw),
+            None => self
+                .get_setting(MASKING_SETTING)?
+                .filter(|raw| !raw.trim().is_empty()),
+        };
+        let Some(raw) = raw else {
             return Ok(MaskingPolicy::default());
         };
         parse_masking_policy(&raw)
@@ -3720,6 +3802,8 @@ mod tests {
             email: true,
             phone: false,
             personal_id: true,
+            reversible: true,
+            smart_entities: false,
         };
         db.set_project_masking(&masked.id, &policy)
             .expect("save project policy");
@@ -3744,10 +3828,64 @@ mod tests {
         )
         .expect("save global");
         assert_eq!(db.project_masking(None).expect("global read"), policy);
+        assert_eq!(
+            db.project_masking(Some(&other.id))
+                .expect("unoverridden project inherits global"),
+            policy
+        );
         // A partial document fills the missing categories from the defaults.
         db.set_setting(MASKING_SETTING, r#"{"personalId":true}"#)
             .expect("partial global");
         assert!(db.project_masking(None).expect("partial read").personal_id);
+    }
+
+    #[test]
+    fn session_vault_persists_deduplicates_and_cascades_on_delete() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Vault test",
+                project_id: None,
+                connection_id: "c1",
+                model_id: "m1",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+            })
+            .expect("session");
+        let entries = vec![
+            crate::models::VaultEntry {
+                session_id: session.id.clone(),
+                token: "{{PERSON_1}}".into(),
+                original: "Анна Соколова".into(),
+                category: "PERSON".into(),
+                source: "ner".into(),
+                created_at: now_iso(),
+            },
+            crate::models::VaultEntry {
+                session_id: session.id.clone(),
+                token: "{{ORG_1}}".into(),
+                original: "ООО «Волга-Трейд»".into(),
+                category: "ORG".into(),
+                source: "ner".into(),
+                created_at: now_iso(),
+            },
+        ];
+        db.insert_vault_entries(&entries).expect("insert");
+        db.insert_vault_entries(&entries).expect("re-insert");
+        let loaded = db.list_session_vault(&session.id).expect("list");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].original, "Анна Соколова");
+
+        db.remove_vault_entry(&session.id, "{{ORG_1}}")
+            .expect("remove one");
+        assert_eq!(db.list_session_vault(&session.id).expect("list").len(), 1);
+
+        db.delete_session(&session.id).expect("delete session");
+        assert!(db
+            .list_session_vault(&session.id)
+            .expect("empty")
+            .is_empty());
     }
 
     #[test]

@@ -48,11 +48,13 @@ pub fn build_global(db: &Db, mcp_ids: &[String]) -> Result<ProjectContextSnapsho
     for skill in &mut skills {
         skill.enabled = enabled.iter().any(|id| id == &skill.id);
     }
+    let reversible = db.project_masking(None)?.reversible;
     build_from(
         None,
         global_rules,
         skills,
         crate::mcp_registry::active_servers(db, mcp_ids)?,
+        reversible,
     )
 }
 
@@ -63,11 +65,13 @@ fn build_project(
 ) -> Result<ProjectContextSnapshot, AppError> {
     let global_rules = db.global_rules_markdown()?;
     let skills = crate::skills::discover(db.config_dir(), Some(project));
+    let reversible = db.project_masking(Some(project.id.as_str()))?.reversible;
     build_from(
         Some(project),
         global_rules,
         skills,
         crate::mcp_registry::active_servers(db, mcp_ids)?,
+        reversible,
     )
 }
 
@@ -76,6 +80,7 @@ fn build_from(
     global_rules: String,
     all_skills: Vec<Skill>,
     all_servers: Vec<McpServer>,
+    reversible_masking: bool,
 ) -> Result<ProjectContextSnapshot, AppError> {
     let active_skills: Vec<Skill> = all_skills
         .iter()
@@ -224,7 +229,7 @@ fn build_from(
         .unwrap_or_default();
     let working_dir = folders.iter().map(PathBuf::from).find(|path| path.is_dir());
 
-    let system_prompt = compose_system_prompt(
+    let mut system_prompt = compose_system_prompt(
         project,
         &global_rules,
         &rule_items,
@@ -233,6 +238,12 @@ fn build_from(
         &project_servers,
         working_dir.as_deref(),
     );
+    if reversible_masking {
+        if !system_prompt.is_empty() {
+            system_prompt.push_str("\n\n");
+        }
+        system_prompt.push_str(crate::masking::REVERSIBLE_PROMPT_NOTE);
+    }
 
     Ok(ProjectContextSnapshot {
         breakdown: ProjectContextBreakdown {
@@ -658,8 +669,8 @@ mod tests {
         std::fs::create_dir_all(&root).expect("root");
         let project = project_in(&root);
 
-        let snapshot =
-            build_from(Some(&project), String::new(), Vec::new(), Vec::new()).expect("context");
+        let snapshot = build_from(Some(&project), String::new(), Vec::new(), Vec::new(), false)
+            .expect("context");
 
         assert!(!snapshot.system_prompt.contains("## Sandbox limits"));
         assert!(!snapshot
@@ -933,8 +944,8 @@ mod tests {
         let db = Db::open_in_memory().expect("db");
 
         let disabled = crate::skills::discover(db.config_dir(), Some(&project));
-        let snapshot =
-            build_from(Some(&project), String::new(), disabled, Vec::new()).expect("context");
+        let snapshot = build_from(Some(&project), String::new(), disabled, Vec::new(), false)
+            .expect("context");
         assert!(!snapshot.system_prompt.contains("Quick CSV audit"));
         assert!(!snapshot.system_prompt.contains("Hidden skill"));
 
@@ -943,7 +954,7 @@ mod tests {
         // The same file can be reported twice when folders overlap.
         skills.extend(crate::skills::discover(db.config_dir(), Some(&project)));
         let snapshot =
-            build_from(Some(&project), String::new(), skills, Vec::new()).expect("context");
+            build_from(Some(&project), String::new(), skills, Vec::new(), false).expect("context");
         let path = skill_md.display().to_string();
         assert_eq!(snapshot.system_prompt.matches(&path).count(), 1);
         assert!(snapshot.system_prompt.contains("Quick CSV audit"));
