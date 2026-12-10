@@ -1,6 +1,7 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import * as React from "react";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export const Sheet = DialogPrimitive.Root;
@@ -22,6 +23,7 @@ export function SheetContent({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  const { t } = useT();
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-[1.5px] animate-fade-in" />
@@ -49,7 +51,7 @@ export function SheetContent({
           </div>
           <DialogPrimitive.Close className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
             <X className="size-4" />
-            <span className="sr-only">Закрыть</span>
+            <span className="sr-only">{t("sheet.close")}</span>
           </DialogPrimitive.Close>
         </div>
 

@@ -3,6 +3,7 @@ import { Check, MessageSquare, ShieldAlert, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import { ProjectSettingsView } from "@/components/project/project-settings-view";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import type { SessionTask } from "@/lib/tasks";
 import { initials } from "@/lib/utils";
@@ -28,6 +29,7 @@ const VIRTUALIZE_THRESHOLD = 40;
 const NO_TASKS: SessionTask[] = [];
 
 export function ChatWorkspace() {
+  const { t } = useT();
   const messages = useApp((state) => state.messages);
   const activeSessionId = useApp((state) => state.activeSessionId);
   const projectSettingsId = useApp((state) => state.projectSettingsId);
@@ -68,7 +70,7 @@ export function ChatWorkspace() {
   const session = sessions.find((item) => item.id === activeSessionId);
   const modelName =
     modelConnections.find((connection) => connection.id === session?.connectionId)?.name ??
-    "Модель не выбрана";
+    t("chat.noModel");
   const userInitials = initials(userName);
   const sides = activeSessionId ? (sideQuestions[activeSessionId] ?? []) : [];
   const pendingSide =
@@ -156,10 +158,11 @@ export function ChatWorkspace() {
                       <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
                         <MessageSquare className="size-4" />
                       </div>
-                      <div className="mt-3 text-[0.9375rem] font-medium text-foreground">Диалог пуст</div>
+                      <div className="mt-3 text-[0.9375rem] font-medium text-foreground">
+                        {t("chat.empty.title")}
+                      </div>
                       <p className="mt-1 max-w-[22rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
-                        Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
-                        вызов инструмента.
+                        {t("chat.empty.description")}
                       </p>
                     </div>
                   ) : virtualize ? (
@@ -236,10 +239,10 @@ export function ChatWorkspace() {
                     <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
                     <div className="min-w-0 flex-1">
                       <div className="text-[0.8125rem] font-medium text-foreground">
-                        {approvalToolName(pendingApproval.title)} ждёт подтверждения
+                        {approvalHeading(pendingApproval.title, t)}
                       </div>
                       <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                        Режим manual/smart требует явного разрешения перед вызовом инструмента.
+                        {t("chat.approval.description")}
                       </p>
                       {pendingApproval.message ? (
                         <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
@@ -254,7 +257,7 @@ export function ChatWorkspace() {
                         className="flex h-8 items-center gap-1.5 rounded-md bg-success/90 px-2.5 text-xs font-medium text-white hover:bg-success"
                       >
                         <Check className="size-4" />
-                        Разрешить
+                        {t("chat.approval.allow")}
                       </button>
                       <button
                         type="button"
@@ -262,7 +265,7 @@ export function ChatWorkspace() {
                         className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
                       >
                         <X className="size-4" />
-                        Отклонить
+                        {t("chat.approval.deny")}
                       </button>
                     </div>
                   </div>
@@ -285,9 +288,11 @@ export function ChatWorkspace() {
   );
 }
 
-function approvalToolName(title: string): string {
+function approvalHeading(title: string, t: ReturnType<typeof useT>["t"]): string {
   const tool = /^Allow tool:\s*(.+)$/.exec(title)?.[1]?.trim();
-  return tool ? `Инструмент «${tool}»` : title;
+  return tool
+    ? t("chat.approval.toolTitle", { tool })
+    : t("chat.approval.genericTitle", { title });
 }
 
 function MessageSkeleton() {

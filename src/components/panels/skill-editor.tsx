@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
+import { pluralEn, pluralRu, useT } from "@/lib/i18n";
 import { isValidSlug, slugify } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { Skill } from "@/lib/types";
@@ -27,6 +28,7 @@ export function SkillEditor({
   onClose: () => void;
   onSaved: (skill: Skill) => void | Promise<void>;
 }) {
+  const { t, locale } = useT();
   const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
   const toggleProjectSkill = useApp((state) => state.toggleProjectSkill);
   const updateProjectSkill = useApp((state) => state.updateProjectSkill);
@@ -55,22 +57,36 @@ export function SkillEditor({
 
   const editing = initial !== null;
   const tokenEstimate = Math.ceil(instructions.length / 4);
+  const tokenCountLabel = t(
+    locale === "ru"
+      ? (pluralRu(
+          tokenEstimate,
+          "skills.editor.tokens.one",
+          "skills.editor.tokens.few",
+          "skills.editor.tokens.many",
+        ) as
+          | "skills.editor.tokens.one"
+          | "skills.editor.tokens.few"
+          | "skills.editor.tokens.many")
+      : (pluralEn(tokenEstimate, "skills.editor.tokens.one", "skills.editor.tokens.many") as
+          | "skills.editor.tokens.one"
+          | "skills.editor.tokens.many"),
+    { count: tokenEstimate },
+  );
 
   const submit = async () => {
     const trimmedName = name.trim();
     const trimmedSlug = slug.trim();
     if (!trimmedName) {
-      setError("Укажите название скилла.");
+      setError(t("skills.editor.errorNameRequired"));
       return;
     }
     if (!editing && !isValidSlug(trimmedSlug)) {
-      setError(
-        "Слаг: 1–64 символа, строчные латинские буквы, цифры и дефис; первый символ — буква или цифра.",
-      );
+      setError(t("skills.editor.errorInvalidSlug"));
       return;
     }
     if (!editing && scope === "project" && !projectId) {
-      setError("Не выбран проект для скилла.");
+      setError(t("skills.editor.errorNoProject"));
       return;
     }
     setBusy(true);
@@ -122,8 +138,8 @@ export function SkillEditor({
             await onSaved(created);
             setError(
               scope === "global"
-                ? "Скилл создан, но включить его по умолчанию не удалось. Включите его в списке."
-                : "Скилл создан, но включить его в проекте не удалось. Включите его в списке.",
+                ? t("skills.editor.errorEnableGlobal")
+                : t("skills.editor.errorEnableProject"),
             );
             return;
           }
@@ -143,12 +159,17 @@ export function SkillEditor({
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-foreground">
           {editing
-            ? "Редактировать скилл"
+            ? t("skills.editor.titleEdit")
             : scope === "global"
-              ? "Новый глобальный скилл"
-              : "Новый скилл проекта"}
+              ? t("skills.editor.titleNewGlobal")
+              : t("skills.editor.titleNewProject")}
         </span>
-        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Закрыть редактор скилла">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onClose}
+          aria-label={t("skills.editor.closeAria")}
+        >
           <X />
         </Button>
       </div>
@@ -156,7 +177,9 @@ export function SkillEditor({
       <div className="space-y-2">
         <div className="grid gap-2 sm:grid-cols-2">
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Название</div>
+            <div className="mb-1 text-xs text-muted-foreground">
+              {t("skills.editor.nameLabel")}
+            </div>
             <Input
               value={name}
               onChange={(event) => {
@@ -164,12 +187,14 @@ export function SkillEditor({
                 setName(next);
                 if (!editing && !slugTouched) setSlug(slugify(next));
               }}
-              placeholder="Например, Code review"
+              placeholder={t("skills.editor.namePlaceholder")}
               autoFocus
             />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Слаг</div>
+            <div className="mb-1 text-xs text-muted-foreground">
+              {t("skills.editor.slugLabel")}
+            </div>
             <Input
               value={editing ? (initial?.slug ?? "") : slug}
               readOnly={editing}
@@ -190,23 +215,25 @@ export function SkillEditor({
         </div>
 
         <div>
-          <div className="mb-1 text-xs text-muted-foreground">Описание</div>
+          <div className="mb-1 text-xs text-muted-foreground">
+            {t("skills.editor.descriptionLabel")}
+          </div>
           <Input
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="Одна строка о том, когда применять скилл"
+            placeholder={t("skills.editor.descriptionPlaceholder")}
           />
         </div>
 
         <div>
           <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>Инструкции (Markdown)</span>
-            <span className="font-mono">{tokenEstimate} токенов</span>
+            <span>{t("skills.editor.instructionsLabel")}</span>
+            <span className="font-mono">{tokenCountLabel}</span>
           </div>
           <Textarea
             value={instructions}
             onChange={(event) => setInstructions(event.target.value)}
-            placeholder={"# Порядок работы\n\n1. …"}
+            placeholder={t("skills.editor.instructionsPlaceholder")}
             rows={8}
             className="font-mono text-sm"
           />
@@ -217,10 +244,16 @@ export function SkillEditor({
             <Switch
               checked={defaultEnabled}
               onCheckedChange={setDefaultEnabled}
-              aria-label={scope === "global" ? "Включён по умолчанию" : "Включить в проекте"}
+              aria-label={
+                scope === "global"
+                  ? t("skills.editor.enableGlobal")
+                  : t("skills.editor.enableProject")
+              }
             />
             <span className="text-xs text-muted-foreground">
-              {scope === "global" ? "Включён по умолчанию" : "Включить в проекте"}
+              {scope === "global"
+                ? t("skills.editor.enableGlobal")
+                : t("skills.editor.enableProject")}
             </span>
           </div>
         ) : null}
@@ -234,10 +267,14 @@ export function SkillEditor({
 
       <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
         <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
-          Отмена
+          {t("skills.editor.cancel")}
         </Button>
         <Button size="sm" onClick={() => void submit()} disabled={busy}>
-          {busy ? "Сохраняю…" : editing ? "Сохранить" : "Создать"}
+          {busy
+            ? t("skills.editor.saving")
+            : editing
+              ? t("skills.editor.save")
+              : t("skills.editor.create")}
         </Button>
       </div>
     </div>

@@ -5,7 +5,6 @@ import * as api from "@/lib/api";
 import {
   applyOAuthEvent,
   emptyOAuthState,
-  oauthStatusLabel,
   type OAuthCardState,
 } from "@/lib/oauth-events";
 import { ProviderIcon, resolveProviderIcon } from "@/components/brand/provider-icons";
@@ -13,6 +12,7 @@ import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
+import { pluralEn, pluralRu, useT } from "@/lib/i18n";
 import { formatModelWindow, modelWindow } from "@/lib/model-metadata";
 import { PROTOCOLS, protocolMeta } from "@/lib/protocols";
 import {
@@ -87,6 +87,7 @@ const EMPTY_FORM: FormState = {
 };
 
 export function ModelConnectionsEditor() {
+  const { t, locale } = useT();
   const connections = useApp((state) => state.modelConnections);
   const saveModelConnection = useApp((state) => state.saveModelConnection);
   const deleteModelConnection = useApp((state) => state.deleteModelConnection);
@@ -201,7 +202,7 @@ export function ModelConnectionsEditor() {
       await api.submitProviderOAuth(oauth.provider, oauthValue.trim());
       setOauthValue("");
     } catch (error) {
-      toast.error("Не удалось отправить код", {
+      toast.error(t("models.toast.oauthSubmitFailed"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -226,7 +227,7 @@ export function ModelConnectionsEditor() {
       }));
       setOauth(null);
     } catch (error) {
-      toast.error("Не удалось выйти", {
+      toast.error(t("models.toast.logoutFailed"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -253,7 +254,7 @@ export function ModelConnectionsEditor() {
       : null;
     const trimmedKey = presetDraft.apiKey.trim();
     if (presetDraft.preset.needsKey && !trimmedKey && !existing?.apiKeySet) {
-      toast.error("Вставьте API-ключ");
+      toast.error(t("models.toast.apiKeyRequired"));
       return;
     }
     setPresetBusy(true);
@@ -295,11 +296,11 @@ export function ModelConnectionsEditor() {
       const parsed = new URL(url);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error();
     } catch {
-      toast.error("Base URL должен начинаться с http:// или https://");
+      toast.error(t("models.toast.invalidBaseUrl"));
       return;
     }
     if (!form.name.trim() || form.models.length === 0) {
-      toast.error("Заполните Name и добавьте хотя бы одну модель");
+      toast.error(t("models.toast.nameAndModelRequired"));
       return;
     }
     const contextWindow = form.contextWindow.trim()
@@ -309,7 +310,7 @@ export function ModelConnectionsEditor() {
       contextWindow != null &&
       (!Number.isFinite(contextWindow) || contextWindow <= 0)
     ) {
-      toast.error("Context window должен быть положительным числом");
+      toast.error(t("models.toast.invalidContextWindow"));
       return;
     }
     setSaving(true);
@@ -345,7 +346,7 @@ export function ModelConnectionsEditor() {
       );
       setRemoteModels(catalog);
     } catch (error) {
-      toast.error("Не удалось загрузить модели", {
+      toast.error(t("models.toast.loadModelsFailed"), {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -403,13 +404,44 @@ export function ModelConnectionsEditor() {
         connection.provider === preset.id && connection.protocol === preset.protocol,
     );
 
+  const oauthBadgeLabel = (status: OAuthCardState["status"]): string => {
+    switch (status) {
+      case "running":
+        return t("models.oauth.status.running");
+      case "ready":
+        return t("models.oauth.status.connected");
+      case "error":
+        return t("models.oauth.status.error");
+      default:
+        return t("models.oauth.status.idle");
+    }
+  };
+
+  const formatModelCount = (count: number): string =>
+    t(
+      locale === "ru"
+        ? (pluralRu(
+            count,
+            "models.list.count.one",
+            "models.list.count.few",
+            "models.list.count.many",
+          ) as
+            | "models.list.count.one"
+            | "models.list.count.few"
+            | "models.list.count.many")
+        : (pluralEn(count, "models.list.count.one", "models.list.count.many") as
+            | "models.list.count.one"
+            | "models.list.count.many"),
+      { count },
+    );
+
   return (
     <div className="space-y-4">
       <section className="space-y-1.5">
         <div>
-          <h3 className="text-sm font-medium text-foreground">Аккаунты и подписки</h3>
+          <h3 className="text-sm font-medium text-foreground">{t("models.oauth.title")}</h3>
           <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
-            OAuth через `pi auth`. Креды хранятся только в auth.json G Harness.
+            {t("models.oauth.description")}
           </p>
         </div>
         <div className="grid gap-1.5 sm:grid-cols-2">
@@ -444,12 +476,12 @@ export function ModelConnectionsEditor() {
                   size="xs"
                 >
                   {connected
-                    ? "подключено"
+                    ? t("models.oauth.status.connected")
                     : running
-                      ? "вход…"
+                      ? t("models.oauth.status.running")
                       : oauthStatuses[preset.id]?.status === "not_ready"
-                        ? "войти"
-                        : "OAuth"}
+                        ? t("models.oauth.status.signIn")
+                        : t("models.oauth.status.idle")}
                 </Badge>
               </button>
             );
@@ -475,14 +507,14 @@ export function ModelConnectionsEditor() {
                 }
                 size="xs"
               >
-                {oauthStatusLabel(oauth.status)}
+                {oauthBadgeLabel(oauth.status)}
               </Badge>
             </div>
             <button
               type="button"
               onClick={() => void cancelOauth()}
               className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="Закрыть OAuth"
+              aria-label={t("models.oauth.closeAria")}
             >
               <X className="size-3.5" />
             </button>
@@ -500,7 +532,7 @@ export function ModelConnectionsEditor() {
           {oauth.userCode ? (
             <div className="mt-1.5 flex items-center gap-2">
               <span className="text-[0.8125rem] text-muted-foreground/70">
-                Код устройства:
+                {t("models.oauth.deviceCode")}
               </span>
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-foreground">
                 {oauth.userCode}
@@ -518,7 +550,7 @@ export function ModelConnectionsEditor() {
                     void submitOauth();
                   }
                 }}
-                placeholder="Вставьте redirect URL или код"
+                placeholder={t("models.oauth.inputPlaceholder")}
                 className="h-8 flex-1 font-mono text-[0.8125rem]"
               />
               <Button
@@ -527,7 +559,7 @@ export function ModelConnectionsEditor() {
                 onClick={() => void submitOauth()}
                 disabled={!oauthValue.trim()}
               >
-                Отправить
+                {t("models.oauth.submit")}
               </Button>
               <Button
                 variant="outline"
@@ -535,7 +567,7 @@ export function ModelConnectionsEditor() {
                 className="h-8"
                 onClick={() => void cancelOauth()}
               >
-                Отмена
+                {t("models.oauth.cancel")}
               </Button>
             </div>
           ) : null}
@@ -560,7 +592,7 @@ export function ModelConnectionsEditor() {
                 size="sm"
                 onClick={() => void logout(oauth.provider)}
               >
-                Выйти
+                {t("models.oauth.logout")}
               </Button>
             </div>
           ) : null}
@@ -569,10 +601,9 @@ export function ModelConnectionsEditor() {
 
       <section className="space-y-1.5">
         <div>
-          <h3 className="text-sm font-medium text-foreground">AI-провайдеры</h3>
+          <h3 className="text-sm font-medium text-foreground">{t("models.providers.title")}</h3>
           <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
-            Один ключ. Base URL и протокол принадлежат pi; каталог моделей и окна
-            приходят от провайдера.
+            {t("models.providers.description")}
           </p>
         </div>
         <div className="grid gap-1.5 sm:grid-cols-2">
@@ -598,14 +629,18 @@ export function ModelConnectionsEditor() {
                   </span>
                   <span className="block truncate font-mono text-[0.8125rem] text-muted-foreground/50">
                     {preset.kind === "ollama"
-                      ? "127.0.0.1:11434 · без ключа"
+                      ? t("models.providers.ollamaSubtitle")
                       : preset.kind === "ollama-cloud"
                         ? "ollama.com/v1"
                         : preset.envVar}
                   </span>
                 </span>
                 <Badge variant={connected ? "success" : "outline"} size="xs">
-                  {connected ? "подключено" : preset.needsKey ? "ключ" : "локально"}
+                  {connected
+                    ? t("models.oauth.status.connected")
+                    : preset.needsKey
+                      ? t("models.providers.badgeKey")
+                      : t("models.providers.badgeLocal")}
                 </Badge>
               </button>
             );
@@ -623,7 +658,7 @@ export function ModelConnectionsEditor() {
               type="button"
               onClick={() => setPresetDraft(null)}
               className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="Закрыть"
+              aria-label={t("models.preset.closeAria")}
             >
               <X className="size-3.5" />
             </button>
@@ -634,7 +669,7 @@ export function ModelConnectionsEditor() {
               onChange={(event) =>
                 setPresetDraft({ ...presetDraft, name: event.target.value })
               }
-              placeholder="Название"
+              placeholder={t("models.preset.namePlaceholder")}
               className="h-8 text-sm"
             />
             {presetDraft.preset.needsKey ? (
@@ -654,21 +689,20 @@ export function ModelConnectionsEditor() {
               />
             ) : (
               <p className="text-[0.8125rem] text-muted-foreground/60">
-                Локальному Ollama ключ не нужен. После подключения нажмите
-                «Обновить модели».
+                {t("models.preset.ollamaNoKeyHint")}
               </p>
             )}
             <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/50">
               {presetDraft.preset.kind === "native"
-                ? "pi сам сходит в каталог провайдера; окна моделей будут реальными."
+                ? t("models.preset.nativeHint")
                 : presetDraft.preset.kind === "oauth"
-                  ? "После входа модели подтянутся из каталога pi."
-                  : "Модели и окна подтянутся с эндпоинта автоматически."}
+                  ? t("models.preset.oauthHint")
+                  : t("models.preset.endpointHint")}
             </p>
           </div>
           <div className="mt-2 flex justify-end gap-1.5">
             <Button variant="ghost" size="sm" onClick={() => setPresetDraft(null)}>
-              Отмена
+              {t("models.form.cancel")}
             </Button>
             <Button
               size="sm"
@@ -680,7 +714,7 @@ export function ModelConnectionsEditor() {
                   !presetDraft.connectionId)
               }
             >
-              {presetBusy ? "Подключаю…" : "Подключить"}
+              {presetBusy ? t("models.preset.connecting") : t("models.preset.connect")}
             </Button>
           </div>
         </div>
@@ -690,15 +724,15 @@ export function ModelConnectionsEditor() {
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-medium text-foreground">
-              Custom / корпоративный шлюз
+              {t("models.custom.title")}
             </h3>
             <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/70">
-              Base URL, протокол, ключ, ручной override окна и обнаружение моделей.
+              {t("models.custom.description")}
             </p>
           </div>
           <Button size="sm" className="h-8 px-2.5 text-sm" onClick={startAdd}>
             <Plus className="size-3.5" />
-            Custom
+            {t("models.custom.addButton")}
           </Button>
         </div>
       </section>
@@ -707,13 +741,13 @@ export function ModelConnectionsEditor() {
         <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-medium text-foreground">
-              {form.id ? "Редактировать подключение" : "Новое подключение"}
+              {form.id ? t("models.form.titleEdit") : t("models.form.titleNew")}
             </span>
             <button
               type="button"
               onClick={() => setForm(null)}
               className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="Закрыть форму"
+              aria-label={t("models.form.closeAria")}
             >
               <X className="size-3.5" />
             </button>
@@ -721,7 +755,7 @@ export function ModelConnectionsEditor() {
 
           <div className="space-y-1.5">
             <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-              Name
+              {t("models.form.nameLabel")}
             </label>
             <Input
               value={form.name}
@@ -733,7 +767,7 @@ export function ModelConnectionsEditor() {
             <div className="grid grid-cols-2 gap-1.5">
               <div>
                 <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-                  Provider
+                  {t("models.form.providerLabel")}
                 </label>
                 <select
                   value={form.provider}
@@ -749,7 +783,7 @@ export function ModelConnectionsEditor() {
               </div>
               <div>
                 <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-                  Protocol
+                  {t("models.form.protocolLabel")}
                 </label>
                 <select
                   value={form.protocol}
@@ -768,7 +802,7 @@ export function ModelConnectionsEditor() {
             </div>
 
             <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-              Base URL
+              {t("models.form.baseUrlLabel")}
             </label>
             <Input
               value={form.baseUrl}
@@ -778,18 +812,18 @@ export function ModelConnectionsEditor() {
             />
 
             <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-              Context window · optional
+              {t("models.form.contextWindowLabel")}
             </label>
             <Input
               value={form.contextWindow}
               onChange={(event) => setForm({ ...form, contextWindow: event.target.value })}
-              placeholder="Необязательно. Пусто = окно провайдера, иначе pi использует 128k по умолчанию"
+              placeholder={t("models.form.contextWindowPlaceholder")}
               inputMode="numeric"
               className="h-8 font-mono text-[0.8125rem]"
             />
 
             <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-              API Key
+              {t("models.form.apiKeyLabel")}
             </label>
             <div className="flex gap-1.5">
               <div className="relative flex-1">
@@ -798,7 +832,9 @@ export function ModelConnectionsEditor() {
                   value={form.apiKey}
                   onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
                   placeholder={
-                    form.apiKeySet ? `Сохранён: ${form.maskedKey}` : "sk-..."
+                    form.apiKeySet
+                      ? t("models.form.apiKeySavedPlaceholder", { masked: form.maskedKey })
+                      : "sk-..."
                   }
                   className="h-8 pr-8 font-mono text-[0.8125rem]"
                   autoComplete="new-password"
@@ -807,23 +843,23 @@ export function ModelConnectionsEditor() {
                   type="button"
                   onClick={() => setShowKey((value) => !value)}
                   className="absolute right-1 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-                  aria-label={showKey ? "Скрыть ключ" : "Показать ключ"}
+                  aria-label={showKey ? t("models.form.hideKeyAria") : t("models.form.showKeyAria")}
                 >
                   {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                 </button>
               </div>
               {form.apiKeySet ? (
                 <Badge variant="success" size="xs" className="self-center">
-                  сохранён
+                  {t("models.form.apiKeySavedBadge")}
                 </Badge>
               ) : null}
             </div>
             <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/50">
-              Пустое поле при редактировании сохраняет текущий ключ.
+              {t("models.form.apiKeyKeepHint")}
             </p>
 
             <label className="block text-xs uppercase tracking-[0.08em] text-muted-foreground/60">
-              Модели подключения
+              {t("models.form.modelsLabel")}
             </label>
             <div className="flex gap-1.5">
               <Input
@@ -835,7 +871,7 @@ export function ModelConnectionsEditor() {
                     addModel(form.modelInput);
                   }
                 }}
-                placeholder="Добавить ID модели вручную"
+                placeholder={t("models.form.addModelPlaceholder")}
                 className="h-8 flex-1 font-mono text-[0.8125rem]"
               />
               <Button
@@ -855,7 +891,7 @@ export function ModelConnectionsEditor() {
                 disabled={loadingModels || !form.baseUrl.trim()}
               >
                 <RefreshCw className={cn("size-4", loadingModels && "animate-spin")} />
-                Загрузить
+                {t("models.form.loadModels")}
               </Button>
             </div>
 
@@ -874,7 +910,7 @@ export function ModelConnectionsEditor() {
                         ? "text-warning"
                         : "text-muted-foreground/35 hover:text-warning",
                     )}
-                    aria-label={`Сделать ${model} моделью по умолчанию`}
+                    aria-label={t("models.form.setDefaultAria", { model })}
                   >
                     <Star className="size-3.5" fill={form.defaultModelId === model ? "currentColor" : "none"} />
                   </button>
@@ -893,26 +929,26 @@ export function ModelConnectionsEditor() {
                         )}
                         title={
                           window.source === "default"
-                            ? "Провайдер не сообщил окно; pi использует 128k по умолчанию"
+                            ? t("models.form.windowDefaultTitleForm")
                             : window.source === "override"
-                              ? "Ручной override"
-                              : "Окно от провайдера"
+                              ? t("models.form.windowOverrideTitle")
+                              : t("models.form.windowProviderTitle")
                         }
                       >
                         {window.source === "default"
-                          ? "128k default"
+                          ? t("models.form.windowDefaultBadge")
                           : formatModelWindow(window.tokens)}
                       </Badge>
                     );
                   })()}
                   {form.defaultModelId === model ? (
-                    <Badge variant="outline" size="xs">default</Badge>
+                    <Badge variant="outline" size="xs">{t("models.form.defaultBadge")}</Badge>
                   ) : null}
                   <button
                     type="button"
                     onClick={() => removeModel(model)}
                     className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/40 hover:bg-destructive/10 hover:text-destructive"
-                    aria-label={`Убрать ${model}`}
+                    aria-label={t("models.form.removeModelAria", { model })}
                   >
                     <X className="size-3.5" />
                   </button>
@@ -920,7 +956,7 @@ export function ModelConnectionsEditor() {
               ))}
               {form.models.length === 0 ? (
                 <div className="rounded-md border border-dashed border-border px-2 py-2 text-center text-[0.8125rem] text-muted-foreground/55">
-                  Добавьте модели вручную или загрузите с эндпоинта.
+                  {t("models.form.noModels")}
                 </div>
               ) : null}
             </div>
@@ -930,7 +966,7 @@ export function ModelConnectionsEditor() {
                 <Input
                   value={modelSearch}
                   onChange={(event) => setModelSearch(event.target.value)}
-                  placeholder="Поиск по загруженным моделям"
+                  placeholder={t("models.form.searchModelsPlaceholder")}
                   className="mb-1.5 h-8 text-sm"
                 />
                 <div className="max-h-[8.25rem] space-y-0.5 overflow-y-auto">
@@ -963,7 +999,7 @@ export function ModelConnectionsEditor() {
                   })}
                   {filteredRemoteModels.length === 0 ? (
                     <div className="px-1 py-2 text-center text-[0.8125rem] text-muted-foreground/55">
-                      Ничего не найдено.
+                      {t("models.form.nothingFound")}
                     </div>
                   ) : null}
                 </div>
@@ -973,10 +1009,10 @@ export function ModelConnectionsEditor() {
 
           <div className="mt-2 flex justify-end gap-1.5">
             <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
-              Отмена
+              {t("models.form.cancel")}
             </Button>
             <Button size="sm" onClick={() => void submit()} disabled={saving}>
-              {saving ? "Сохраняю…" : "Сохранить изменения"}
+              {saving ? t("models.form.saving") : t("models.form.saveChanges")}
             </Button>
           </div>
         </div>
@@ -1005,7 +1041,7 @@ export function ModelConnectionsEditor() {
               </Badge>
               {connection.apiKeySet ? (
                 <Badge variant="success" size="xs">
-                  key
+                  {t("models.list.keyBadge")}
                 </Badge>
               ) : null}
               <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -1013,8 +1049,8 @@ export function ModelConnectionsEditor() {
                   type="button"
                   onClick={() => void discoverProviderModels(connection.id)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
-                  aria-label={`Обновить модели ${connection.name}`}
-                  title="Обновить модели и окна"
+                  aria-label={t("models.list.refreshAria", { name: connection.name })}
+                  title={t("models.list.refreshTitle")}
                 >
                   <RefreshCw className="size-4" />
                 </button>
@@ -1024,7 +1060,7 @@ export function ModelConnectionsEditor() {
                     type="button"
                     onClick={() => startEdit(connection)}
                     className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
-                    aria-label={`Редактировать ${connection.name}`}
+                    aria-label={t("models.list.editAria", { name: connection.name })}
                   >
                     <Pencil className="size-4" />
                   </button>
@@ -1032,7 +1068,7 @@ export function ModelConnectionsEditor() {
                 <InlineConfirmButton
                   onConfirm={() => void deleteModelConnection(connection.id)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground/50 hover:bg-destructive/10 hover:text-destructive"
-                  ariaLabel={`Удалить ${connection.name}`}
+                  ariaLabel={t("models.list.deleteAria", { name: connection.name })}
                 >
                   <Trash2 className="size-4" />
                 </InlineConfirmButton>
@@ -1040,10 +1076,10 @@ export function ModelConnectionsEditor() {
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[0.8125rem] text-muted-foreground/50">
               <span className="truncate">
-                {connection.defaultModelId ?? connection.models[0] ?? "no model"}
+                {connection.defaultModelId ?? connection.models[0] ?? t("models.list.noModel")}
               </span>
               <span className="text-border">·</span>
-              <span className="shrink-0">{connection.models.length} моделей</span>
+              <span className="shrink-0">{formatModelCount(connection.models.length)}</span>
               <span className="text-border">·</span>
               {(() => {
                 const defaultModel =
@@ -1059,14 +1095,14 @@ export function ModelConnectionsEditor() {
                     )}
                     title={
                       window.source === "default"
-                        ? "Окно не сообщено провайдером; 128k — только fallback pi"
+                        ? t("models.form.windowDefaultTitleList")
                         : window.source === "override"
-                          ? "Ручной override"
-                          : "Окно от провайдера"
+                          ? t("models.form.windowOverrideTitle")
+                          : t("models.form.windowProviderTitle")
                     }
                   >
                     {window.source === "default"
-                      ? "128k default"
+                      ? t("models.form.windowDefaultBadge")
                       : formatModelWindow(window.tokens)}
                   </Badge>
                 );
@@ -1086,7 +1122,7 @@ export function ModelConnectionsEditor() {
         ))}
         {connections.length === 0 ? (
           <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-[0.8125rem] text-muted-foreground/60">
-            Подключений нет. Добавьте провайдера и модель.
+            {t("models.list.empty")}
           </div>
         ) : null}
       </div>

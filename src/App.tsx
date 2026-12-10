@@ -11,10 +11,12 @@ import { TemplatesPanel } from "@/components/panels/templates-panel";
 import { Sidebar } from "@/components/sidebar/sidebar";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { stepUiScale, UI_SCALE_STEP } from "@/lib/types";
 
 export default function App() {
+  const { t } = useT();
   const ready = useApp((state) => state.ready);
   const bootError = useApp((state) => state.bootError);
   const theme = useApp((state) => state.theme);
@@ -138,12 +140,12 @@ export default function App() {
           <AlertTriangle className="size-5" />
         </div>
         <div className="max-w-[26.25rem] text-center">
-          <div className="text-sm font-medium text-foreground">Не удалось запустить клиент</div>
+          <div className="text-sm font-medium text-foreground">{t("app.bootErrorTitle")}</div>
           <p className="mt-1.5 text-[0.8125rem] leading-relaxed text-muted-foreground">{bootError}</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
           <RefreshCw className="size-3.5" />
-          Перезапустить
+          {t("app.restart")}
         </Button>
       </div>
     );
@@ -155,7 +157,9 @@ export default function App() {
         <LogoMark className="size-11 rounded-xl" />
         <div className="text-center">
           <div className="text-sm font-medium text-foreground">G Harness</div>
-          <div className="mt-1 text-[0.8125rem] text-muted-foreground">Загружаем рабочую область…</div>
+          <div className="mt-1 text-[0.8125rem] text-muted-foreground">
+            {t("app.loadingWorkspace")}
+          </div>
         </div>
         <div className="h-0.5 w-36 overflow-hidden rounded-full bg-muted">
           <div className="h-full w-1/2 animate-pulse rounded-full bg-primary/70" />

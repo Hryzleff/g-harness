@@ -1,9 +1,11 @@
-import type { ChatMessage, PlanStep, TimelineSegment, ToolCall } from "./types";
+import { formatPlural, getLocale, t, type Locale } from "./i18n";
+import { chatPlurals } from "./i18n/messages/chat";
 import { toolSummary } from "./tool-summary";
-import { plural } from "./utils";
+import type { ChatMessage, PlanStep, TimelineSegment, ToolCall } from "./types";
 
-/** Built-in read tools that one label can summarize: "4 чтения". */
+/** Built-in read tools summarized under one group label (e.g. "4 reads"). */
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const READ_GROUP_KEY = "__read__";
 
 /** Tools whose output belongs in the task drawer: they run something. */
 const TASK_TOOLS = new Set(["bash", "codemode"]);
@@ -28,7 +30,9 @@ export function activityItems(
   const segments = timeline
     .map((segment, index) => ({ segment, index }))
     .filter((item) => item.segment.text.trim().length > 0)
-    .sort((left, right) => left.segment.afterTools - right.segment.afterTools || left.index - right.index);
+    .sort(
+      (left, right) => left.segment.afterTools - right.segment.afterTools || left.index - right.index,
+    );
   const items: ActivityItem[] = [];
   let cursor = 0;
   let emittedTools = 0;
@@ -58,18 +62,25 @@ export function itemsOf(message: ChatMessage): ActivityItem[] {
   return activityItems(message.timeline, message.toolCalls);
 }
 
-export function formatDuration(ms: number): string {
+export function formatDuration(ms: number, locale: Locale = getLocale()): string {
   if (!Number.isFinite(ms) || ms <= 0) return "";
-  if (ms < 1000) return `${Math.round(ms)} мс`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} с`;
+  if (ms < 1000) return t("activity.duration.ms", { value: Math.round(ms) }, locale);
+  if (ms < 60_000) return t("activity.duration.s", { value: (ms / 1000).toFixed(1) }, locale);
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
-  return `${minutes} мин ${seconds} с`;
+  return t("activity.duration.minSec", { minutes, seconds }, locale);
 }
 
-function toolLabel(call: ToolCall): string {
+function toolGroupKey(call: ToolCall): string {
   const name = call.toolName.trim();
-  return READ_TOOLS.has(name.toLowerCase()) ? "чтения" : name;
+  return READ_TOOLS.has(name.toLowerCase()) ? READ_GROUP_KEY : name;
+}
+
+function formatGroupLabel(key: string, count: number, locale: Locale): string {
+  if (key === READ_GROUP_KEY) {
+    return formatPlural(count, chatPlurals.read, locale);
+  }
+  return key;
 }
 
 export type ActivitySummary = {
@@ -82,38 +93,43 @@ export type ActivitySummary = {
   durationMs: number;
   /** Top tool labels with their counts, largest first. */
   groups: Array<{ label: string; count: number }>;
-  /** `24 действия · 18 bash, 4 чтения · 1 ошибка · 42 с` */
+  /** e.g. `24 actions · 18 bash, 4 reads · 1 error · 42.0s` */
   label: string;
 };
 
-export function summarizeActivity(message: ChatMessage): ActivitySummary | null {
+export function summarizeActivity(
+  message: ChatMessage,
+  locale: Locale = getLocale(),
+): ActivitySummary | null {
   const items = itemsOf(message);
   const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
-  // A thought is context, not a step: it must not inflate "шаг N" or the label.
+  // A thought is context, not a step: it must not inflate "step N" or the label.
   const steps = items.filter((item) => item.kind !== "thought").length;
   if (calls.length === 0 && steps === 0) return null;
 
   const counts = new Map<string, number>();
   for (const call of calls) {
-    const label = toolLabel(call);
-    counts.set(label, (counts.get(label) ?? 0) + 1);
+    const key = toolGroupKey(call);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const groups = [...counts.entries()]
-    .map(([label, count]) => ({ label, count }))
+    .map(([key, count]) => ({ label: formatGroupLabel(key, count, locale), count }))
     .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
     .slice(0, 3);
 
   const errors = calls.filter((call) => call.status === "error").length;
   const running = calls.some((call) => call.status === "running");
   const durationMs = calls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0);
-  const duration = formatDuration(durationMs);
+  const duration = formatDuration(durationMs, locale);
 
-  const parts = [`${calls.length} ${plural(calls.length, ["действие", "действия", "действий"])}`];
+  const actionWord = formatPlural(calls.length, chatPlurals.action, locale);
+  const parts = [`${calls.length} ${actionWord}`];
   if (groups.length > 0) {
     parts.push(groups.map((group) => `${group.count} ${group.label}`).join(", "));
   }
   if (errors > 0) {
-    parts.push(`${errors} ${plural(errors, ["ошибка", "ошибки", "ошибок"])}`);
+    const errorWord = formatPlural(errors, chatPlurals.error, locale);
+    parts.push(`${errors} ${errorWord}`);
   }
   if (duration) parts.push(duration);
 
@@ -148,4 +164,16 @@ export function stepsProgress(steps: PlanStep[]): { done: number; total: number 
 /** Whether a call opens the task output drawer instead of expanding inline. */
 export function isTaskTool(call: ToolCall): boolean {
   return TASK_TOOLS.has(call.toolName.trim()) || call.serverId !== "pi";
+}
+
+/** Human-readable server label for a tool call, localizing built-in tools. */
+export function toolServerLabel(call: ToolCall, locale: Locale = getLocale()): string {
+  if (
+    call.serverId === "pi" ||
+    call.serverName === "pi · built-in tool" ||
+    call.serverName === "Built-in"
+  ) {
+    return t("tool.builtin", undefined, locale);
+  }
+  return call.serverName;
 }

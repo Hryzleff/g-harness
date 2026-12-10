@@ -13,7 +13,7 @@ function call(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
     id: "c1",
     serverId: "pi",
-    serverName: "pi · built-in tool",
+    serverName: "Built-in",
     toolName: "bash",
     args: { command: 'cd "C:/p" && npm.cmd test' },
     status: "running",

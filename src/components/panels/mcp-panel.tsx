@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import type { McpServer, McpServerInput } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
@@ -68,6 +69,7 @@ function pairsToText(value: Record<string, string> | null | undefined): string {
 }
 
 export function McpPanel() {
+  const { t } = useT();
   const open = useApp((state) => state.panel === "mcp");
   const closePanel = useApp((state) => state.closePanel);
   const servers = useApp((state) => state.servers);
@@ -82,15 +84,15 @@ export function McpPanel() {
 
   const options: FilterOption[] = useMemo(
     () => [
-      { value: "enabled", label: "Включённые", count: enabledCount },
-      { value: "key", label: "С env/headers", count: missingKeys },
+      { value: "enabled", label: t("mcp.filter.enabled"), count: enabledCount },
+      { value: "key", label: t("mcp.filter.withEnvHeaders"), count: missingKeys },
       {
         value: "online",
-        label: "Доступные",
+        label: t("mcp.filter.online"),
         count: servers.filter((server) => server.status === "online").length,
       },
     ],
-    [servers, enabledCount, missingKeys],
+    [servers, enabledCount, missingKeys, t],
   );
 
   const filtered = servers.filter((server) => {
@@ -154,35 +156,41 @@ export function McpPanel() {
   return (
     <Sheet open={open} onOpenChange={(value) => !value && closePanel()}>
       <SheetContent
-        title="MCP-коннекторы"
-        description="Внешние MCP-серверы из конфигурации и добавленные вручную."
+        title={t("mcp.panel.title")}
+        description={t("mcp.panel.description")}
         icon={<Plug className="size-4" />}
         footer={
           <div className="flex items-start gap-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
             <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success/80" />
-            <span>
-              Здесь только внешние MCP-транспорты. Встроенные инструменты рантайма
-              настраиваются отдельно. Env-значения с {"${VARS}"} передаются процессу pi из
-              окружения.
-            </span>
+            <span>{t("mcp.panel.footer")}</span>
           </div>
         }
       >
         <div className="mb-4 grid grid-cols-3 gap-2">
-          <Stat label="Всего" value={String(servers.length)} tone="primary" />
-          <Stat label="Активно" value={`${enabledCount}/${servers.length}`} tone="success" />
+          <Stat label={t("mcp.stats.total")} value={String(servers.length)} tone="primary" />
           <Stat
-            label="Доступно"
+            label={t("mcp.stats.active")}
+            value={`${enabledCount}/${servers.length}`}
+            tone="success"
+          />
+          <Stat
+            label={t("mcp.stats.online")}
             value={String(servers.filter((server) => server.status === "online").length)}
             tone="muted"
           />
         </div>
 
         <div className="mb-3 flex items-center justify-between gap-2">
-          <FilterChips options={options} value={filter} onChange={setFilter} total={servers.length} />
+          <FilterChips
+            options={options}
+            value={filter}
+            onChange={setFilter}
+            allLabel={t("mcp.filter.all")}
+            total={servers.length}
+          />
           <Button size="sm" className="h-8 shrink-0 px-2.5 text-sm" onClick={startAdd}>
             <Plus className="size-3.5" />
-            Добавить
+            {t("mcp.action.add")}
           </Button>
         </div>
 
@@ -190,13 +198,13 @@ export function McpPanel() {
           <div className="mb-4 rounded-lg border border-primary/25 bg-primary/5 p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-sm font-medium text-foreground">
-                {form.id ? "Настроить MCP-сервер" : "Новый MCP-сервер"}
+                {form.id ? t("mcp.form.titleEdit") : t("mcp.form.titleNew")}
               </span>
               <button
                 type="button"
                 onClick={() => setForm(null)}
                 className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                aria-label="Закрыть форму"
+                aria-label={t("mcp.form.closeAria")}
               >
                 <X className="size-4" />
               </button>
@@ -205,7 +213,7 @@ export function McpPanel() {
               <Input
                 value={form.name}
                 onChange={(event) => setForm({ ...form, name: event.target.value })}
-                placeholder="Имя сервера"
+                placeholder={t("mcp.form.namePlaceholder")}
                 className="h-8 text-sm"
               />
               <div className="flex gap-1.5">
@@ -244,21 +252,21 @@ export function McpPanel() {
               </div>
               <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                 {form.exposure === "codemode"
-                  ? "Инструменты доступны только скриптам codemode; при выключенном codemode сервер отправляется как direct."
-                  : "Инструменты объявляются модели напрямую."}
+                  ? t("mcp.form.exposureCodemodeHint")
+                  : t("mcp.form.exposureDirectHint")}
               </p>
               {form.transport === "stdio" ? (
                 <>
                   <Input
                     value={form.command}
                     onChange={(event) => setForm({ ...form, command: event.target.value })}
-                    placeholder="Команда, например npx"
+                    placeholder={t("mcp.form.commandPlaceholder")}
                     className="h-8 font-mono text-[0.8125rem]"
                   />
                   <textarea
                     value={form.args}
                     onChange={(event) => setForm({ ...form, args: event.target.value })}
-                    placeholder="Аргументы: один на строку"
+                    placeholder={t("mcp.form.argsPlaceholder")}
                     rows={3}
                     className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
                   />
@@ -267,31 +275,31 @@ export function McpPanel() {
                 <Input
                   value={form.url}
                   onChange={(event) => setForm({ ...form, url: event.target.value })}
-                  placeholder="https://example.com/mcp"
+                  placeholder={t("mcp.form.urlPlaceholder")}
                   className="h-8 font-mono text-[0.8125rem]"
                 />
               )}
               <textarea
                 value={form.env}
                 onChange={(event) => setForm({ ...form, env: event.target.value })}
-                placeholder={"Env: KEY=VALUE, один на строку\nTOKEN=${MCP_TOKEN}"}
+                placeholder={t("mcp.form.envPlaceholder")}
                 rows={2}
                 className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
               />
               <textarea
                 value={form.headers}
                 onChange={(event) => setForm({ ...form, headers: event.target.value })}
-                placeholder={"Headers: Key: Value, один на строку\nAuthorization: Bearer ${MCP_TOKEN}"}
+                placeholder={t("mcp.form.headersPlaceholder")}
                 rows={2}
                 className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
               />
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
-                Отмена
+                {t("mcp.action.cancel")}
               </Button>
               <Button size="sm" onClick={() => void submit()} disabled={saving}>
-                {saving ? "Сохраняю…" : "Сохранить"}
+                {saving ? t("mcp.action.saving") : t("mcp.action.save")}
               </Button>
             </div>
           </div>
@@ -309,20 +317,21 @@ export function McpPanel() {
           {servers.length === 0 && !form ? (
             <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center">
               <div className="font-mono text-[1.375rem] text-muted-foreground/50">0</div>
-              <div className="mt-1 text-sm font-medium text-foreground">Внешних MCP-серверов нет</div>
+              <div className="mt-1 text-sm font-medium text-foreground">
+                {t("mcp.empty.title")}
+              </div>
               <p className="mx-auto mt-1 max-w-[17.5rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
-                Добавьте stdio-команду или HTTP-эндпоинт. Встроенные инструменты рантайма
-                настраиваются в разделе «Настройки».
+                {t("mcp.empty.description")}
               </p>
               <Button size="sm" className="mt-3" onClick={startAdd}>
                 <Plus className="size-3.5" />
-                Добавить MCP-сервер
+                {t("mcp.empty.addButton")}
               </Button>
             </div>
           ) : null}
           {servers.length > 0 && filtered.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[0.8125rem] text-muted-foreground">
-              Нет серверов под этот фильтр
+              {t("mcp.empty.filtered")}
             </div>
           ) : null}
         </div>
@@ -369,6 +378,7 @@ function ServerCard({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const { t } = useT();
   const toggleServer = useApp((state) => state.toggleServer);
   const checkHealth = useApp((state) => state.checkHealth);
   const checking = server.status === "checking";
@@ -400,7 +410,7 @@ function ServerCard({
               <Switch
                 checked={server.enabled}
                 onCheckedChange={() => void toggleServer(server.id)}
-                aria-label={`Включить ${server.name}`}
+                aria-label={t("mcp.card.toggleAria", { name: server.name })}
               />
             </div>
           </div>
@@ -433,14 +443,14 @@ function ServerCard({
           className="ml-auto inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <Pencil className="size-4" />
-          Настроить
+          {t("mcp.card.configure")}
         </button>
         <InlineConfirmButton
           onConfirm={onDelete}
           className="inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
         >
           <Trash2 className="size-4" />
-          Удалить
+          {t("mcp.card.delete")}
         </InlineConfirmButton>
         <button
           type="button"
@@ -449,7 +459,7 @@ function ServerCard({
           className="inline-flex h-8 shrink-0 items-center gap-1 rounded px-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
         >
           <RefreshCw className={cn("size-4", checking && "animate-spin")} />
-          {checking ? "Проверка" : "Проверить"}
+          {checking ? t("mcp.card.checking") : t("mcp.card.check")}
         </button>
       </div>
 
@@ -458,12 +468,12 @@ function ServerCard({
           {server.requiresKey ? (
             <>
               <KeyRound className="size-3.5 shrink-0 text-warning/80" />
-              <span className="text-warning/90">Использует env/headers плейсхолдеры</span>
+              <span className="text-warning/90">{t("mcp.card.usesEnvHeaders")}</span>
             </>
           ) : (
             <>
               <Check className="size-3.5 shrink-0 text-muted-foreground/50" />
-              <span className="text-muted-foreground/60">Без авторизации</span>
+              <span className="text-muted-foreground/60">{t("mcp.card.noAuth")}</span>
             </>
           )}
           {server.statusDetail ? (
@@ -477,7 +487,7 @@ function ServerCard({
         {server.lastCheckedAt ? (
           <span className="shrink-0 text-muted-foreground/40">
             {relativeTime(server.lastCheckedAt)}
-            {server.latencyMs ? ` · ${server.latencyMs} мс` : ""}
+            {server.latencyMs ? ` · ${t("mcp.card.latencyMs", { ms: server.latencyMs })}` : ""}
           </span>
         ) : null}
       </div>
@@ -486,11 +496,12 @@ function ServerCard({
 }
 
 function StatusBadge({ server }: { server: McpServer }) {
+  const { t } = useT();
   if (server.status === "checking") {
     return (
       <Badge variant="info" size="xs" className="gap-1">
         <RefreshCw className="size-2 animate-spin" />
-        проверка
+        {t("mcp.status.checking")}
       </Badge>
     );
   }
@@ -498,7 +509,7 @@ function StatusBadge({ server }: { server: McpServer }) {
     return (
       <Badge variant="success" size="xs" className="gap-1">
         <span className="size-1 rounded-full bg-success" />
-        доступен
+        {t("mcp.status.online")}
       </Badge>
     );
   }
@@ -506,13 +517,13 @@ function StatusBadge({ server }: { server: McpServer }) {
     return (
       <Badge variant="outline" size="xs" className="gap-1 text-muted-foreground">
         <X className="size-2" />
-        нет связи
+        {t("mcp.status.offline")}
       </Badge>
     );
   }
   return (
     <Badge variant="muted" size="xs">
-      не проверен
+      {t("mcp.status.unknown")}
     </Badge>
   );
 }

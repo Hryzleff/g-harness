@@ -1,3 +1,4 @@
+import { t, type Locale } from "./i18n";
 import type { ApiProtocol } from "./types";
 
 export type ProtocolMeta = {
@@ -15,8 +16,9 @@ export const PROTOCOLS: ProtocolMeta[] = [
     label: "OpenAI Chat Completions",
     short: "Chat",
     transport: "OpenAI · /chat/completions",
-    description:
-      "Классический OpenAI-совместимый протокол: Ollama, vLLM, локальные шлюзы и большинство прокси.",
+    get description() {
+      return t("protocols.openaiCompletions.description");
+    },
     tone: "text-primary",
   },
   {
@@ -24,8 +26,9 @@ export const PROTOCOLS: ProtocolMeta[] = [
     label: "OpenAI Responses",
     short: "Responses",
     transport: "OpenAI · /responses",
-    description:
-      "Нативный Responses API: reasoning-элементы, встроенные инструменты и серверное состояние ответа.",
+    get description() {
+      return t("protocols.openaiResponses.description");
+    },
     tone: "text-info",
   },
   {
@@ -33,8 +36,9 @@ export const PROTOCOLS: ProtocolMeta[] = [
     label: "Anthropic Messages",
     short: "Anthropic",
     transport: "Anthropic · /v1/messages",
-    description:
-      "Нативный транспорт Claude с блоками thinking, prompt caching и строгими tool-схемами.",
+    get description() {
+      return t("protocols.anthropicMessages.description");
+    },
     tone: "text-warning",
   },
   {
@@ -42,14 +46,29 @@ export const PROTOCOLS: ProtocolMeta[] = [
     label: "Google Gemini",
     short: "Gemini",
     transport: "Google · generateContent",
-    description:
-      "Нативный Gemini API: system instruction, safety settings и мультимодальные части запроса.",
+    get description() {
+      return t("protocols.googleGemini.description");
+    },
     tone: "text-success",
   },
 ];
 
 export function protocolMeta(id?: string | null): ProtocolMeta {
   return PROTOCOLS.find((protocol) => protocol.id === id) ?? PROTOCOLS[0];
+}
+
+export function protocolDescription(id?: string | null, locale?: Locale): string {
+  const protocol = protocolMeta(id);
+  switch (protocol.id) {
+    case "openai-responses":
+      return t("protocols.openaiResponses.description", undefined, locale);
+    case "anthropic-messages":
+      return t("protocols.anthropicMessages.description", undefined, locale);
+    case "google-generative-ai":
+      return t("protocols.googleGemini.description", undefined, locale);
+    default:
+      return t("protocols.openaiCompletions.description", undefined, locale);
+  }
 }
 
 export function protocolShort(id?: string | null): string {

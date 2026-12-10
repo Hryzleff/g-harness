@@ -42,6 +42,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { isImageAttachment, isTauri } from "@/lib/api";
 import { activeSkillCount, skillsForChat } from "@/lib/chat-skills";
 import { openContextMenu } from "@/lib/context-menu";
+import { formatPlural, t as translate, useT } from "@/lib/i18n";
+import { chatPlurals } from "@/lib/i18n/messages/chat";
 import {
   activeToolCount,
   modelGroups,
@@ -55,6 +57,7 @@ import { THINKING_LEVELS, type SlashCommand } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 
 export function Composer() {
+  const { t, locale } = useT();
   const draft = useApp((state) => state.draft);
   const attachments = useApp((state) => state.attachments);
   const servers = useApp((state) => state.servers);
@@ -125,7 +128,7 @@ export function Composer() {
         else dispose = unlisten;
       })
       .catch((error: unknown) => {
-        toast.error("Перетаскивание недоступно", {
+        toast.error(translate("composer.dragDropUnavailable"), {
           description: error instanceof Error ? error.message : String(error),
         });
       });
@@ -168,7 +171,7 @@ export function Composer() {
   //
   // The selector returns a scalar, never `state.isSessionBusy` itself: a stable
   // function reference never changes, so zustand would keep this component from
-  // re-rendering and the stop button would stay "Остановить ответ" after Stop.
+  // re-rendering and the stop button would stay stuck after Stop.
   const busy = useApp((state) =>
     state.activeSessionId ? state.isSessionBusy(state.activeSessionId) : false,
   );
@@ -213,6 +216,34 @@ export function Composer() {
   // One number for the single tools button: this chat's MCP servers plus its
   // enabled skills, so the composer row never grows a pill per connector.
   const activeTools = activeToolCount(activeMcp.length, enabledSkillCount);
+  const executionModes = [
+    {
+      id: "readonly" as const,
+      label: t("composer.mode.readonly.label"),
+      description: t("composer.mode.readonly.description"),
+      icon: <LockKeyhole className="size-3.5" />,
+    },
+    {
+      id: "manual" as const,
+      label: t("composer.mode.manual.label"),
+      description: t("composer.mode.manual.description"),
+      icon: <Hand className="size-3.5" />,
+    },
+    {
+      id: "smart" as const,
+      label: t("composer.mode.smart.label"),
+      description: t("composer.mode.smart.description"),
+      icon: <ShieldCheck className="size-3.5" />,
+    },
+    {
+      id: "auto" as const,
+      label: t("composer.mode.auto.label"),
+      description: t("composer.mode.auto.description"),
+      icon: <Zap className="size-3.5" />,
+    },
+  ];
+  const currentModeLabel =
+    executionModes.find((mode) => mode.id === executionMode)?.label ?? executionMode;
 
   useEffect(() => {
     setSkillsError(null);
@@ -268,7 +299,7 @@ export function Composer() {
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-background/85 backdrop-blur-[1px]">
               <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground shadow-sm">
                 <Paperclip className="size-4 text-muted-foreground" />
-                Отпустите файлы, чтобы приложить
+                {t("composer.dropToAttach")}
               </div>
             </div>
           ) : null}
@@ -276,7 +307,7 @@ export function Composer() {
             <div className="absolute inset-x-2 bottom-[calc(100%+6px)] z-30 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[0_20px_50px_-24px_rgba(0,0,0,0.55)]">
               <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5">
                 <span className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
-                  Слэш-команды
+                  {t("composer.slashCommands")}
                 </span>
                 <span className="font-mono text-xs text-muted-foreground/50">
                   {slashMatches.length}
@@ -326,10 +357,10 @@ export function Composer() {
                         className="mt-0.5"
                       >
                         {command.source === "Builtin"
-                          ? "харнесс"
+                          ? t("composer.slashSource.builtin")
                           : command.source === "Global"
-                            ? "global"
-                            : "проект"}
+                            ? t("composer.slashSource.global")
+                            : t("composer.slashSource.project")}
                       </Badge>
                     </button>
                   );
@@ -337,12 +368,12 @@ export function Composer() {
               </div>
               <div className="flex items-center gap-1 border-t border-border/70 px-2.5 py-1 text-xs text-muted-foreground/55">
                 <Kbd className="text-xs">↑ ↓</Kbd>
-                выбрать
+                {t("composer.slashHint.select")}
                 <Kbd className="text-xs">Enter</Kbd>
-                вставить
+                {t("composer.slashHint.insert")}
                 <Kbd className="text-xs">Esc</Kbd>
-                закрыть
-                <span className="ml-auto font-mono">pi prompt templates</span>
+                {t("composer.slashHint.close")}
+                <span className="ml-auto font-mono">{t("composer.promptTemplates")}</span>
               </div>
             </div>
           ) : null}
@@ -372,7 +403,7 @@ export function Composer() {
                       type="button"
                       onClick={() => removeAttachment(file.path)}
                       className="flex size-8 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
-                      aria-label="Убрать вложение"
+                      aria-label={t("composer.removeAttachment")}
                     >
                       <X className="size-4" />
                     </button>
@@ -429,8 +460,8 @@ export function Composer() {
             }}
             placeholder={
               activeSessionId
-                ? "Продолжите диалог или приложите выгрузку…"
-                : "Спросите о данных, соберите SQL или приложите выгрузку…"
+                ? t("composer.placeholder.session")
+                : t("composer.placeholder.empty")
             }
             className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/55"
           />
@@ -441,8 +472,11 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`Модель: ${activeConnection?.name ?? "не выбрано"} · ${activeModel || "—"}`}
-                    title={`${activeConnection?.name ?? "Подключение не выбрано"} · ${activeModel || "—"}`}
+                    aria-label={t("composer.model.aria", {
+                      connection: activeConnection?.name ?? t("composer.model.notSelected"),
+                      model: activeModel || "—",
+                    })}
+                    title={`${activeConnection?.name ?? t("composer.model.noConnection")} · ${activeModel || "—"}`}
                     className="flex h-8 max-w-[15rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-accent"
                   >
                     <ProviderIcon id={activeIcon} className="size-3.5 text-muted-foreground" />
@@ -460,14 +494,14 @@ export function Composer() {
                         autoFocus
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
-                        placeholder="Поиск моделей"
+                        placeholder={t("composer.model.search")}
                         className="h-8 w-full rounded-md border border-border bg-background/40 pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
                       />
                     </div>
                   </div>
                   {recentOptions.length > 0 && !modelQuery ? (
                     <>
-                      <DropdownMenuLabel>Недавние</DropdownMenuLabel>
+                      <DropdownMenuLabel>{t("composer.model.recent")}</DropdownMenuLabel>
                       {recentOptions.map((option) => (
                         <ModelRow
                           key={`recent-${option.connectionId}-${option.modelId}`}
@@ -504,13 +538,13 @@ export function Composer() {
                   ))}
                   {groups.length === 0 ? (
                     <div className="px-2 py-4 text-center text-xs text-muted-foreground">
-                      Модели не найдены.
+                      {t("composer.model.empty")}
                     </div>
                   ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => openPanel("settings")}>
                     <Settings2 className="size-3.5" />
-                    Настроить подключения
+                    {t("composer.model.configure")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -519,8 +553,8 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`Уровень рассуждений: ${thinkingLevel}`}
-                    title={`Уровень рассуждений: ${thinkingLevel}`}
+                    aria-label={t("composer.thinking.aria", { level: thinkingLevel })}
+                    title={t("composer.thinking.aria", { level: thinkingLevel })}
                     className="flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <Brain className="size-3.5 text-muted-foreground/60" />
@@ -528,7 +562,7 @@ export function Composer() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[12.5rem]">
-                  <DropdownMenuLabel>Уровень рассуждений</DropdownMenuLabel>
+                  <DropdownMenuLabel>{t("composer.thinking.label")}</DropdownMenuLabel>
                   {THINKING_LEVELS.map((level) => (
                     <DropdownMenuItem
                       key={level}
@@ -550,6 +584,7 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
+                    aria-label={t("composer.mode.aria", { mode: currentModeLabel })}
                     className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     {executionMode === "readonly" ? (
@@ -561,37 +596,12 @@ export function Composer() {
                     ) : (
                       <ShieldCheck className="size-4 text-info/80" />
                     )}
-                    {executionMode}
+                    {currentModeLabel}
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[280px]">
-                  <DropdownMenuLabel>Режим выполнения</DropdownMenuLabel>
-                  {[
-                    {
-                      id: "readonly" as const,
-                      label: "Readonly",
-                      description: "Только чтение: read, grep, find, ls. Запись и bash отключены.",
-                      icon: <LockKeyhole className="size-3.5" />,
-                    },
-                    {
-                      id: "manual" as const,
-                      label: "Manual",
-                      description: "Подтверждать каждый вызов инструмента.",
-                      icon: <Hand className="size-3.5" />,
-                    },
-                    {
-                      id: "smart" as const,
-                      label: "Smart",
-                      description: "Read-only built-in tools автоматически, остальные — с подтверждением.",
-                      icon: <ShieldCheck className="size-3.5" />,
-                    },
-                    {
-                      id: "auto" as const,
-                      label: "Auto",
-                      description: "Все разрешённые инструменты выполняются без подтверждения.",
-                      icon: <Zap className="size-3.5" />,
-                    },
-                  ].map((mode) => (
+                  <DropdownMenuLabel>{t("composer.mode.label")}</DropdownMenuLabel>
+                  {executionModes.map((mode) => (
                     <DropdownMenuItem
                       key={mode.id}
                       onSelect={() => void setExecutionMode(mode.id)}
@@ -615,8 +625,11 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`Инструменты: ${activeTools} активных`}
-                    title="MCP и скиллы этой сессии"
+                    aria-label={t("composer.tools.aria", {
+                      count: activeTools,
+                      word: formatPlural(activeTools, chatPlurals.activeTool, locale),
+                    })}
+                    title={t("composer.tools.title")}
                     className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <Wrench className="size-3.5" />
@@ -625,14 +638,17 @@ export function Composer() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[23rem]">
                   <DropdownMenuLabel className="flex items-center justify-between gap-2">
-                    <span>MCP этой сессии</span>
+                    <span>{t("composer.mcp.title")}</span>
                     <span className="font-mono normal-case tracking-normal text-muted-foreground/60">
-                      {activeMcp.length} из {servers.filter((server) => server.enabled).length}
+                      {t("composer.countOf", {
+                        active: activeMcp.length,
+                        total: servers.filter((server) => server.enabled).length,
+                      })}
                     </span>
                   </DropdownMenuLabel>
                   {servers.length === 0 ? (
                     <div className="px-2 pb-1.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">
-                      Коннекторы не настроены.
+                      {t("composer.mcp.empty")}
                     </div>
                   ) : (
                     servers.map((server) => (
@@ -641,7 +657,11 @@ export function Composer() {
                         checked={sessionMcp.includes(server.id)}
                         disabled={!server.enabled}
                         onCheckedChange={() => void toggleSessionMcp(server.id)}
-                        title={server.enabled ? server.name : `${server.name} · выключен в настройках`}
+                        title={
+                          server.enabled
+                            ? server.name
+                            : t("composer.mcp.disabledInSettings", { name: server.name })
+                        }
                       >
                         <span
                           className={cn(
@@ -661,16 +681,23 @@ export function Composer() {
                     className="text-xs text-muted-foreground"
                   >
                     <Settings2 className="size-3.5" />
-                    Управлять коннекторами
+                    {t("composer.mcp.manage")}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel className="flex items-center justify-between gap-2">
-                    <span>{activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}</span>
+                    <span>
+                      {activeProjectId
+                        ? t("composer.skills.projectTitle")
+                        : t("composer.skills.globalTitle")}
+                    </span>
                     <span
                       data-testid="composer-skills-count"
                       className="font-mono normal-case tracking-normal text-muted-foreground/60"
                     >
-                      {enabledSkillCount} из {chatSkills.length}
+                      {t("composer.countOf", {
+                        active: enabledSkillCount,
+                        total: chatSkills.length,
+                      })}
                     </span>
                   </DropdownMenuLabel>
                   {skillsError ? (
@@ -682,8 +709,8 @@ export function Composer() {
                     <div className="px-2 pb-2 pt-1">
                       <p className="text-xs leading-relaxed text-muted-foreground">
                         {activeProjectId
-                          ? "В этом проекте нет доступных скиллов."
-                          : "Глобальные скиллы не настроены."}
+                          ? t("composer.skills.projectEmpty")
+                          : t("composer.skills.globalEmpty")}
                       </p>
                       <DropdownMenuItem
                         onSelect={() => {
@@ -692,7 +719,9 @@ export function Composer() {
                         }}
                         className="mt-1.5 justify-center text-xs font-medium text-primary focus:text-primary"
                       >
-                        {activeProjectId ? "Открыть настройки проекта" : "Открыть настройки"}
+                        {activeProjectId
+                          ? t("composer.skills.openProjectSettings")
+                          : t("composer.skills.openSettings")}
                       </DropdownMenuItem>
                     </div>
                   ) : (
@@ -703,10 +732,10 @@ export function Composer() {
                           : skill.enabled;
                         const scopeBadge =
                           skill.scope === "global"
-                            ? { variant: "outline" as const, label: "Global" }
+                            ? { variant: "outline" as const, label: t("composer.scope.global") }
                             : skill.scope === "repo"
-                              ? { variant: "muted" as const, label: "Repo" }
-                              : { variant: "info" as const, label: "Project" };
+                              ? { variant: "muted" as const, label: t("composer.scope.repo") }
+                              : { variant: "info" as const, label: t("composer.scope.project") };
                         return (
                           <div
                             key={skill.id}
@@ -723,7 +752,7 @@ export function Composer() {
                                 </Badge>
                               </div>
                               <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                                {skill.description || "Без описания"}
+                                {skill.description || t("composer.skills.noDescription")}
                               </p>
                             </div>
                             <Switch
@@ -737,7 +766,7 @@ export function Composer() {
                                   .then((toggled) => {
                                     if (!toggled) {
                                       setSkillsError(
-                                        `Не удалось переключить скилл «${skill.name}»`,
+                                        t("composer.skills.toggleError", { name: skill.name }),
                                       );
                                     }
                                   })
@@ -747,7 +776,7 @@ export function Composer() {
                                     );
                                   });
                               }}
-                              aria-label={`Скилл ${skill.name}`}
+                              aria-label={t("composer.skills.aria", { name: skill.name })}
                               className="mt-0.5"
                             />
                           </div>
@@ -766,24 +795,24 @@ export function Composer() {
                 streaming={streamingHere}
                 onCompact={compactContext}
               />
-              <Tooltip content="Прикрепить файл · изображения: png, jpg, webp, gif · документы: csv, xlsx, sql, json, txt, md">
+              <Tooltip content={t("composer.attach.tooltip")}>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   onClick={() => void addAttachments()}
-                  aria-label="Прикрепить файл"
+                  aria-label={t("composer.attach.label")}
                 >
                   <Paperclip className="size-3.5" />
                 </Button>
               </Tooltip>
               {streamingHere ? (
-                <Tooltip content="Остановить ответ">
+                <Tooltip content={t("composer.stop")}>
                   <Button
                     size="icon"
                     variant="secondary"
                     className="size-9 rounded-md"
                     onClick={() => void cancel()}
-                    aria-label="Остановить ответ"
+                    aria-label={t("composer.stop")}
                   >
                     <Square className="size-4 fill-current" />
                   </Button>
@@ -794,7 +823,7 @@ export function Composer() {
                   className="size-9 rounded-md"
                   onClick={submit}
                   disabled={!draft.trim() || busy}
-                  aria-label="Отправить"
+                  aria-label={t("composer.send")}
                 >
                   <ArrowUp className="size-4" />
                 </Button>
@@ -809,14 +838,14 @@ export function Composer() {
           <div className="mt-1.5 flex items-center justify-between px-1 text-xs text-muted-foreground/40">
             <span className="flex items-center gap-1.5">
               <Kbd className="text-xs">Enter</Kbd>
-              отправить
+              {t("composer.hint.send")}
               <span className="text-border">·</span>
               <Kbd className="text-xs">Shift Enter</Kbd>
-              перенос строки
+              {t("composer.hint.newline")}
               <span className="hidden text-border sm:inline">·</span>
               <span className="hidden items-center gap-1 sm:inline">
                 <Kbd className="text-xs">/</Kbd>
-                слэш-команды
+                {t("composer.hint.slashCommands")}
               </span>
             </span>
           </div>
@@ -850,10 +879,11 @@ function ModelRow({
   onSelect: () => void;
   showProvider?: boolean;
 }) {
+  const { t } = useT();
   return (
     <DropdownMenuItem
       onSelect={onSelect}
-      title={`${option.connectionName}${option.isDefault ? " · по умолчанию" : ""} · окно ${option.windowLabel}`}
+      title={`${option.connectionName}${option.isDefault ? ` · ${t("composer.model.default")}` : ""} · ${t("composer.model.window", { window: option.windowLabel })}`}
       className={cn("gap-2 font-mono text-xs", option.isActive && "bg-accent/60")}
     >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
@@ -871,10 +901,16 @@ function ModelRow({
         ) : null}
       </span>
       {option.reasoning ? (
-        <Brain className="size-3.5 shrink-0 text-muted-foreground/45" aria-label="reasoning" />
+        <Brain
+          className="size-3.5 shrink-0 text-muted-foreground/45"
+          aria-label={t("composer.model.reasoning")}
+        />
       ) : null}
       {option.vision ? (
-        <Eye className="size-3.5 shrink-0 text-muted-foreground/45" aria-label="vision" />
+        <Eye
+          className="size-3.5 shrink-0 text-muted-foreground/45"
+          aria-label={t("composer.model.vision")}
+        />
       ) : null}
       <span
         className={cn(

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { setLocale } from "./i18n";
 import { applyOAuthEvent, emptyOAuthState, oauthStatusLabel } from "./oauth-events";
 import type { OAuthEvent } from "./types";
 
@@ -11,6 +12,10 @@ function event(overrides: Partial<OAuthEvent>): OAuthEvent {
     ...overrides,
   };
 }
+
+beforeEach(() => {
+  setLocale("en");
+});
 
 describe("oauth event reducer", () => {
   it("exposes a clean sign-in link", () => {
@@ -63,7 +68,13 @@ describe("oauth event reducer", () => {
     ).toBe(state);
   });
 
-  it("labels the card states", () => {
+  it("labels the card states in en by default and switches to ru", () => {
+    expect(oauthStatusLabel("idle")).toBe("OAuth");
+    expect(oauthStatusLabel("running")).toBe("signing in…");
+    expect(oauthStatusLabel("ready")).toBe("connected");
+    expect(oauthStatusLabel("error")).toBe("error");
+
+    setLocale("ru");
     expect(oauthStatusLabel("idle")).toBe("OAuth");
     expect(oauthStatusLabel("running")).toBe("вход…");
     expect(oauthStatusLabel("ready")).toBe("подключено");

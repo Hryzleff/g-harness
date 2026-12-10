@@ -77,6 +77,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         .unwrap_or_else(|| "Local profile".into());
     let global_rules_markdown = state.db.global_rules_markdown()?;
     let ui_scale = state.db.ui_scale()?;
+    let ui_locale = state.db.ui_locale()?;
 
     Ok(Bootstrap {
         sessions,
@@ -98,6 +99,7 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         user_name,
         user_role,
         ui_scale,
+        ui_locale,
         projects,
         skills,
         global_rules_markdown,
@@ -782,6 +784,24 @@ fn save_ui_scale(db: &Db, scale: f64) -> Result<f64, AppError> {
     let stored = db.set_ui_scale(scale)?;
     // UI scale is not model-visible: no context revision, no pi restart.
     db.log_audit(None, None, "ui_scale_updated", &stored.to_string())?;
+    Ok(stored)
+}
+
+#[tauri::command]
+pub fn get_ui_locale(state: State<'_, AppState>) -> Result<String, AppError> {
+    state.db.ui_locale()
+}
+
+/// Persists the requested UI locale (`"en"` or `"ru"`).
+#[tauri::command]
+pub fn set_ui_locale(state: State<'_, AppState>, locale: String) -> Result<String, AppError> {
+    save_ui_locale(&state.db, &locale)
+}
+
+fn save_ui_locale(db: &Db, locale: &str) -> Result<String, AppError> {
+    let stored = db.set_ui_locale(locale)?;
+    // UI locale is not model-visible: no context revision, no runtime restart.
+    db.log_audit(None, None, "ui_locale_updated", &stored)?;
     Ok(stored)
 }
 
@@ -2279,10 +2299,10 @@ fn resolve_requested_path(path: &Path, project_folders: &[PathBuf]) -> Option<Pa
 
 fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf, AppError> {
     let resolved = resolve_requested_path(path, project_folders)
-        .ok_or_else(|| AppError::Other(format!("файл не найден: {}", path.display())))?;
+        .ok_or_else(|| AppError::Other(format!("file not found: {}", path.display())))?;
     if !resolved.is_file() {
         return Err(AppError::Other(format!(
-            "файл не найден: {}",
+            "file not found: {}",
             path.display()
         )));
     }
@@ -2310,10 +2330,10 @@ fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf,
         // one, the whole name for an extension-less file.
         let label = match &extension {
             Some(ext) => format!(".{ext}"),
-            None => format!("{name} (без расширения)"),
+            None => format!("{name} (no extension)"),
         };
         return Err(AppError::Other(format!(
-            "формат файла не открывается ({label}): {}",
+            "file type cannot be opened ({label}): {}",
             resolved.display()
         )));
     }
@@ -2328,7 +2348,7 @@ fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf,
         });
     if !inside {
         return Err(AppError::Other(format!(
-            "путь вне папок проекта: {}",
+            "path is outside project folders: {}",
             resolved.display()
         )));
     }
@@ -2341,18 +2361,18 @@ fn resolve_openable(path: &Path, project_folders: &[PathBuf]) -> Result<PathBuf,
 fn folders_for_session(db: &Db, session_id: &str) -> Result<Vec<PathBuf>, AppError> {
     if session_id.trim().is_empty() {
         return Err(AppError::denied(
-            "открывать файлы можно только из чата с проектом",
+            "files can only be opened from a chat inside a project",
         ));
     }
     let session = db.get_session(session_id)?;
     let Some(project_id) = session.project_id.as_deref() else {
         return Err(AppError::denied(
-            "у этого чата нет проекта, открывать нечего",
+            "this chat has no project; nothing to open",
         ));
     };
     let project = db.project(project_id)?;
     if project.folders.is_empty() {
-        return Err(AppError::denied("у проекта нет привязанных папок"));
+        return Err(AppError::denied("project has no attached folders"));
     }
     Ok(project.folders.iter().map(PathBuf::from).collect())
 }
@@ -2397,7 +2417,7 @@ fn open_with_os(path: &Path) -> Result<(), AppError> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|err| AppError::Other(format!("не удалось открыть {}: {err}", path.display())))
+        .map_err(|err| AppError::Other(format!("failed to open {}: {err}", path.display())))
 }
 
 /// Runs a launcher that reports success (`open`, `xdg-open`) and waits for it, so
@@ -2407,12 +2427,12 @@ fn launch_with_status(program: &str, path: &Path) -> Result<(), AppError> {
     let status = std::process::Command::new(program)
         .arg(path)
         .status()
-        .map_err(|err| AppError::Other(format!("не удалось запустить {program}: {err}")))?;
+        .map_err(|err| AppError::Other(format!("failed to launch {program}: {err}")))?;
     if status.success() {
         Ok(())
     } else {
         Err(AppError::Other(format!(
-            "{program} не смог открыть {}: {status}",
+            "{program} failed to open {}: {status}",
             path.display()
         )))
     }
@@ -2989,6 +3009,16 @@ mod tests {
     }
 
     #[test]
+    fn ui_locale_helper_persists_and_rejects_unknown() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(db.ui_locale().expect("default"), "en");
+        assert_eq!(save_ui_locale(&db, "ru").expect("save ru"), "ru");
+        assert_eq!(db.ui_locale().expect("stored"), "ru");
+        assert!(save_ui_locale(&db, "de").is_err());
+        assert_eq!(db.ui_locale().expect("unchanged"), "ru");
+    }
+
+    #[test]
     fn open_guard_rejects_paths_outside_project_folders() {
         let (root, project) = scratch_project();
         let outside = root.join("outside");
@@ -3003,7 +3033,9 @@ mod tests {
 
         let error = check_openable(&stray, folders).expect_err("outside folder");
         assert!(
-            error.to_string().contains("путь вне папок проекта"),
+            error
+                .to_string()
+                .contains("path is outside project folders"),
             "{error}"
         );
 
@@ -3018,7 +3050,9 @@ mod tests {
         // No registered folders is not a licence to open anything.
         let error = check_openable(&note, &[]).expect_err("no project folders");
         assert!(
-            error.to_string().contains("путь вне папок проекта"),
+            error
+                .to_string()
+                .contains("path is outside project folders"),
             "{error}"
         );
 
@@ -3056,7 +3090,7 @@ mod tests {
             std::fs::write(&file, "x").expect("write");
             let error = check_openable(&file, folders).expect_err(name);
             assert!(
-                error.to_string().contains("формат файла не открывается"),
+                error.to_string().contains("file type cannot be opened"),
                 "{name}: {error}"
             );
             // The ban is about the file, not its location.
@@ -3064,7 +3098,7 @@ mod tests {
             std::fs::write(&stray, "x").expect("write stray");
             let error = check_openable(&stray, folders).expect_err(name);
             assert!(
-                error.to_string().contains("формат файла не открывается"),
+                error.to_string().contains("file type cannot be opened"),
                 "{name}: {error}"
             );
         }
@@ -3082,7 +3116,7 @@ mod tests {
         std::fs::write(&script, "x").expect("write");
         let error = check_openable(&script, folders).expect_err("extensionless");
         let message = error.to_string();
-        assert!(message.contains("без расширения"), "{message}");
+        assert!(message.contains("no extension"), "{message}");
         assert!(message.contains("README"), "{message}");
 
         let hta = project.join("payload.hta");
@@ -3164,7 +3198,7 @@ mod tests {
         assert!(folders_b
             .expect_err("denied")
             .to_string()
-            .contains("нет проекта"));
+            .contains("no project"));
         let _ = b;
 
         let _ = std::fs::remove_dir_all(root);
@@ -3235,7 +3269,7 @@ mod tests {
         assert!(check_openable(Path::new("note.md"), folders).is_ok());
         assert!(check_openable(Path::new("./note.md"), folders).is_ok());
         let error = check_openable(Path::new("missing.md"), folders).expect_err("absent");
-        assert!(error.to_string().contains("не найден"), "{error}");
+        assert!(error.to_string().contains("file not found"), "{error}");
 
         // A nested document is still inside the project folder.
         let nested = project.join("docs").join("deep.md");
@@ -3246,7 +3280,7 @@ mod tests {
         // A missing path fails with the not-found reason.
         let missing = project.join("gone.md");
         let error = check_openable(&missing, folders).expect_err("missing");
-        assert!(error.to_string().contains("файл не найден"), "{error}");
+        assert!(error.to_string().contains("file not found"), "{error}");
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -4647,7 +4681,7 @@ mod tests {
             db.has_settled_turn(&session.id).expect("settled"),
         )
         .expect_err("settled history cannot restart silently");
-        assert!(error.to_string().contains("создайте новый чат"), "{error}");
+        assert!(error.to_string().contains("start a new chat"), "{error}");
     }
 
     #[test]
@@ -4662,7 +4696,7 @@ mod tests {
         assert_eq!(db.pi_session_path(&session.id).expect("path"), None);
         let state = test_state(db);
         let error = bootstrap_for_session(&state, &session.id).expect_err("legacy");
-        assert!(error.to_string().contains("создайте новый чат"), "{error}");
+        assert!(error.to_string().contains("start a new chat"), "{error}");
     }
 
     #[test]

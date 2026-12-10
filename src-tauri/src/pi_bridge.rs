@@ -491,17 +491,17 @@ pub fn missing_pi_detail(
 ) -> String {
     if let Some(raw) = pi_bin.map(str::trim).filter(|raw| !raw.is_empty()) {
         if !Path::new(raw).is_file() {
-            return format!("PI_BIN указывает на несуществующий файл: {raw}");
+            return format!("PI_BIN points to a missing file: {raw}");
         }
     }
     match resolved {
         // The caller only gets here after the probe failed; running it once more
         // is what turns an opaque "not starting" into pi's own message.
         Some(path) => format!(
-            "pi найден, но не запускается: {}",
+            "Runtime binary found, but failed to start: {}",
             pi_failure(path, agent_dir)
         ),
-        None => "pi не найден ни в PATH login-shell, ни в системном PATH".to_string(),
+        None => "Runtime binary not found on login-shell PATH or system PATH".to_string(),
     }
 }
 
@@ -4157,7 +4157,7 @@ fn tool_call_from_execution(
         .unwrap_or("tool")
         .to_string();
     let (server_id, server_name, tool_name) = find_mcp_tool(&raw_tool, servers)
-        .unwrap_or_else(|| ("pi".to_string(), "pi · built-in tool".to_string(), raw_tool));
+        .unwrap_or_else(|| ("pi".to_string(), "Built-in".to_string(), raw_tool));
 
     ToolCall {
         id: value
@@ -6074,7 +6074,7 @@ mod tests {
             Some(Path::new("C:/nope/pi.exe")),
             &agent_dir,
         );
-        assert!(detail.contains("не запускается"), "got: {detail}");
+        assert!(detail.contains("failed to start"), "got: {detail}");
         let _ = std::fs::remove_dir_all(agent_dir);
     }
 

@@ -9,7 +9,8 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown, Download, Search } from "lucide-react";
 import { useMemo, useState } from "react";
-import { cn, formatNumber, plural } from "@/lib/utils";
+import { formatPlural, useLocale, useT } from "@/lib/i18n";
+import { cn, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -28,11 +29,12 @@ function isIdentifier(value: unknown): boolean {
 }
 
 function Cell({ value, compact }: { value: unknown; compact?: boolean }) {
+  const locale = useLocale();
   if (value === null || value === undefined || value === "") {
     return <span className="text-muted-foreground/50">—</span>;
   }
   if (typeof value === "number") {
-    return <span className="tabular-nums">{formatNumber(value)}</span>;
+    return <span className="tabular-nums">{formatNumber(value, locale)}</span>;
   }
   if (typeof value === "boolean") {
     return <span className="font-mono text-[0.8125rem]">{value ? "true" : "false"}</span>;
@@ -61,6 +63,7 @@ export function DataGrid({
   maxHeight = 320,
   compact = false,
 }: DataGridProps) {
+  const { t, locale } = useT();
   const [sorting, setSorting] = useState<SortingState>([]);
   const [globalFilter, setGlobalFilter] = useState("");
 
@@ -88,18 +91,33 @@ export function DataGrid({
   });
 
   const visibleRows = table.getRowModel().rows.length;
+  const rowsLabel = formatPlural(
+    visibleRows,
+    {
+      en: [t("grid.row.one"), t("grid.row.many")],
+      ru: [t("grid.row.one"), t("grid.row.few"), t("grid.row.many")],
+    },
+    locale,
+  );
+  const columnsLabel = formatPlural(
+    columns.length,
+    {
+      en: [t("grid.column.one"), t("grid.column.many")],
+      ru: [t("grid.column.one"), t("grid.column.few"), t("grid.column.many")],
+    },
+    locale,
+  );
 
   return (
     <div className={cn("overflow-hidden rounded-lg border border-border bg-card/40", className)}>
       <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/25 px-2.5 py-1.5">
         <div className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
           <span className="font-mono uppercase tracking-[0.08em]">
-            {visibleRows} {plural(visibleRows, ["строка", "строки", "строк"])}
+            {visibleRows} {rowsLabel}
           </span>
           <span className="text-border">/</span>
           <span className="font-mono">
-            {columns.length}{" "}
-            {plural(columns.length, ["столбец", "столбца", "столбцов"])}
+            {columns.length} {columnsLabel}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -108,7 +126,7 @@ export function DataGrid({
             <Input
               value={globalFilter}
               onChange={(event) => setGlobalFilter(event.target.value)}
-              placeholder="Фильтр"
+              placeholder={t("grid.filterPlaceholder")}
               className="h-6 w-[128px] rounded border-transparent bg-transparent pl-6 text-[0.8125rem] focus-visible:bg-background"
             />
           </div>
@@ -177,7 +195,7 @@ export function DataGrid({
                   colSpan={columns.length}
                   className="px-3 py-6 text-center text-[0.8125rem] text-muted-foreground"
                 >
-                  Нет строк, удовлетворяющих фильтру
+                  {t("grid.noMatchingRows")}
                 </td>
               </tr>
             ) : null}

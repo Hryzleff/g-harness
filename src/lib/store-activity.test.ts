@@ -131,7 +131,7 @@ describe("the activity chronology of one turn", () => {
       toolCall: {
         id: "c1",
         serverId: "pi",
-        serverName: "pi · built-in tool",
+        serverName: "Built-in",
         toolName: "read",
         args: { path: "a.ts" },
         status: "running",
@@ -192,7 +192,7 @@ describe("the command tracker of one session", () => {
   const bash = (id: string): ToolCall => ({
     id,
     serverId: "pi",
-    serverName: "pi · built-in tool",
+    serverName: "Built-in",
     toolName: "bash",
     args: { command: 'cd "C:/p" && cargo test --lib' },
     status: "running",

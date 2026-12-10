@@ -19,6 +19,7 @@ import type { Options as SanitizeSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { openProjectPath } from "@/lib/api";
+import { useT } from "@/lib/i18n";
 import {
   HTML_PREVIEW_SANDBOX,
   htmlSrcDoc,
@@ -40,7 +41,6 @@ const LANGUAGE_LABELS: Record<string, string> = {
   py: "Python",
   bash: "Shell",
   sh: "Shell",
-  text: "Текст",
   mermaid: "Mermaid",
   html: "HTML",
 };
@@ -69,6 +69,7 @@ function useDarkTheme(): boolean {
 }
 
 function CopyButton({ text }: { text: string }) {
+  const { t } = useT();
   const [copied, setCopied] = useState(false);
   const onCopy = async () => {
     if (await copyText(text)) {
@@ -83,7 +84,7 @@ function CopyButton({ text }: { text: string }) {
       className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      {copied ? "Скопировано" : "Копировать"}
+      {copied ? t("markdown.copied") : t("markdown.copy")}
     </button>
   );
 }
@@ -91,17 +92,26 @@ function CopyButton({ text }: { text: string }) {
 function ViewToggle({
   view,
   onChange,
-  previewLabel = "Превью",
-  codeLabel = "Код",
+  previewLabel,
+  codeLabel,
 }: {
   view: "preview" | "source";
   onChange: (view: "preview" | "source") => void;
   previewLabel?: string;
   codeLabel?: string;
 }) {
+  const { t } = useT();
   const options: Array<{ value: "preview" | "source"; label: string; icon: ReactNode }> = [
-    { value: "preview", label: previewLabel, icon: <Eye className="size-3.5" /> },
-    { value: "source", label: codeLabel, icon: <Code2 className="size-3.5" /> },
+    {
+      value: "preview",
+      label: previewLabel ?? t("markdown.preview"),
+      icon: <Eye className="size-3.5" />,
+    },
+    {
+      value: "source",
+      label: codeLabel ?? t("markdown.code"),
+      icon: <Code2 className="size-3.5" />,
+    },
   ];
   return (
     <div className="flex items-center gap-0.5 rounded border border-border/70 bg-muted/20 p-0.5">
@@ -143,12 +153,15 @@ const StreamingMarkdownContext = createContext(false);
 
 /** Source view of a preview block whose fence is still streaming in. */
 function StreamingFence({ label, code }: { label: string; code: string }) {
+  const { t } = useT();
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           {label}
-          <span className="normal-case tracking-normal text-muted-foreground/50">· поток</span>
+          <span className="normal-case tracking-normal text-muted-foreground/50">
+            · {t("markdown.streaming")}
+          </span>
         </span>
         <CopyButton text={code} />
       </div>
@@ -158,6 +171,7 @@ function StreamingFence({ label, code }: { label: string; code: string }) {
 }
 
 function MermaidBlock({ code }: { code: string }) {
+  const { t } = useT();
   const dark = useDarkTheme();
   const streaming = useContext(StreamingMarkdownContext);
   const [view, setView] = useState<"preview" | "source">("preview");
@@ -218,7 +232,7 @@ function MermaidBlock({ code }: { code: string }) {
         <div className="flex items-start gap-2 px-3 py-3 text-[0.8125rem] leading-relaxed text-destructive">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
           <div>
-            <div className="font-medium">Не удалось отрендерить Mermaid</div>
+            <div className="font-medium">{t("markdown.mermaidError")}</div>
             <pre className="mt-1 whitespace-pre-wrap font-mono text-[0.875rem] text-destructive/80">
               {error}
             </pre>
@@ -235,6 +249,7 @@ function MermaidBlock({ code }: { code: string }) {
 }
 
 function HtmlBlock({ code }: { code: string }) {
+  const { t } = useT();
   const streaming = useContext(StreamingMarkdownContext);
   const [view, setView] = useState<"preview" | "source">("preview");
   // `srcDoc` is a fresh document on every render: while the fence streams, a
@@ -255,7 +270,7 @@ function HtmlBlock({ code }: { code: string }) {
         <CodeSource code={code} />
       ) : (
         <iframe
-          title="HTML-превью"
+          title={t("markdown.htmlPreviewTitle")}
           sandbox={HTML_PREVIEW_SANDBOX}
           referrerPolicy="no-referrer"
           srcDoc={htmlSrcDoc(code)}
@@ -267,6 +282,7 @@ function HtmlBlock({ code }: { code: string }) {
 }
 
 function PreBlock({ children }: { children?: ReactNode }) {
+  const { t } = useT();
   const child = Array.isArray(children)
     ? children.find((item) => isValidElement(item))
     : isValidElement(children)
@@ -280,11 +296,14 @@ function PreBlock({ children }: { children?: ReactNode }) {
   if (language === "mermaid") return <MermaidBlock code={code} />;
   if (language === "html") return <HtmlBlock code={code} />;
 
+  const languageLabel =
+    language === "text" ? t("markdown.lang.text") : (LANGUAGE_LABELS[language] ?? language);
+
   return (
     <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
-          {LANGUAGE_LABELS[language] ?? language}
+          {languageLabel}
         </span>
         <CopyButton text={code} />
       </div>
@@ -313,7 +332,7 @@ const CHAT_SANITIZE_SCHEMA: SanitizeSchema = {
   },
 };
 
-const componentsFor = (sessionId: string): Components => ({
+const componentsFor = (sessionId: string, t: ReturnType<typeof useT>["t"]): Components => ({
   pre: PreBlock,
   code: InlineCode,
   table: ({ children }) => (
@@ -332,7 +351,7 @@ const componentsFor = (sessionId: string): Components => ({
         <a
           href={href}
           role="button"
-          title={`Открыть ${target.path}`}
+          title={t("markdown.openPath", { path: target.path })}
           onClick={(event) => {
             event.preventDefault();
             void openProjectPath(target.path, sessionId).catch((cause) => {
@@ -378,9 +397,10 @@ export function Markdown({
   // whole message (the block would be re-highlighted on every chunk) and keep
   // the plain `<pre><code>`. The same signal makes `html`/`mermaid` blocks show
   // their source until the preview can be trusted.
+  const { t } = useT();
   const fenceClosed = isFenceClosed(content);
   const rehypePlugins = fenceClosed ? HIGHLIGHT_PLUGINS : BASE_REHYPE_PLUGINS;
-  const components = useMemo(() => componentsFor(sessionId), [sessionId]);
+  const components = useMemo(() => componentsFor(sessionId, t), [sessionId, t]);
   return (
     <div className={cn("markdown", className)}>
       <StreamingMarkdownContext.Provider value={!fenceClosed}>

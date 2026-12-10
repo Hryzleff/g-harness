@@ -6,7 +6,7 @@ function call(toolName: string, args: Record<string, unknown>, serverId = "pi"):
   return {
     id: `call-${toolName}`,
     serverId,
-    serverName: "pi · built-in tool",
+    serverName: "Built-in",
     toolName,
     args,
     status: "success",

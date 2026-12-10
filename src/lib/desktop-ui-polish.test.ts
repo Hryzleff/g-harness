@@ -36,8 +36,9 @@ describe("composer is one row, not a pile of pills", () => {
   });
 
   it("folds MCP and skills into one tools popover", () => {
-    expect(composer).toContain("Инструменты: ${activeTools} активных");
-    expect(composer).toContain("data-testid=\"composer-skills-count\"");
+    expect(composer).toContain("activeToolCount(activeMcp.length, enabledSkillCount)");
+    expect(composer).toContain("{activeTools}");
+    expect(composer).toContain('data-testid="composer-skills-count"');
     expect(composer).not.toContain("visiblePills");
     expect(composer).not.toContain("hiddenPills");
   });
@@ -67,8 +68,8 @@ describe("sidebar is brand, search, new chat, chats, tools, profile", () => {
   });
 
   it("offers a new chat and the settings on every project row", () => {
-    expect(sidebar).toContain("aria-label={`Новый чат в проекте ${project.name}`}");
-    expect(sidebar).toContain("aria-label={`Настройки проекта ${project.name}`}");
+    expect(sidebar).toContain('aria-label={t("sidebar.newChatInProjectAria", { name: project.name })}');
+    expect(sidebar).toContain('aria-label={t("sidebar.projectSettingsAria", { name: project.name })}');
     expect(sidebar).toContain('openContextMenu(\n          { kind: "project"');
     expect(sidebar).toContain('kind: "chat",');
   });
@@ -98,8 +99,8 @@ describe("frameless window", () => {
 
   it("has a drag region and the three window controls", () => {
     expect(titlebar).toContain('data-tauri-drag-region="deep"');
-    expect(titlebar).toContain('aria-label="Свернуть окно"');
-    expect(titlebar).toContain('aria-label="Закрыть окно"');
+    expect(titlebar).toContain('aria-label={t("titlebar.minimizeWindow")}');
+    expect(titlebar).toContain('aria-label={t("titlebar.closeWindow")}');
     expect(titlebar).toContain("window.toggleMaximize()");
   });
 });
@@ -114,7 +115,7 @@ describe("desktop context menus", () => {
 
   it("renders every menu kind from the same host", () => {
     expect(contextHost).toContain("contextMenuItems(target, options)");
-    expect(contextHost).toContain("Переименовать");
+    expect(contextHost).toContain('translate("contextMenu.renameProjectTitle")');
     expect(contextHost).toContain("moveDestination(item.id)");
     // A second right-click elsewhere must move the menu, not reuse its anchor.
     expect(contextHost).toContain("key={menuKey}");

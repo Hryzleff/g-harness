@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Folder,
   FolderInput,
+  Globe,
   LogOut,
   MoreHorizontal,
   Pin,
@@ -33,6 +34,7 @@ import {
 import { Kbd } from "@/components/ui/input";
 import { ConfirmActions } from "@/components/ui/inline-confirm";
 import { openContextMenu } from "@/lib/context-menu";
+import { useT } from "@/lib/i18n";
 import { clampSidebarWidth, SIDEBAR_DEFAULT_WIDTH } from "@/lib/panel-widths";
 import { PanelResizeHandle } from "@/components/layout/resize-handle";
 import type { SessionStatus } from "@/lib/session-runs";
@@ -44,6 +46,7 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 const mod = isMac ? "⌘" : "Ctrl";
 
 export function Sidebar() {
+  const { t, locale } = useT();
   const sessions = useApp((state) => state.sessions);
   const servers = useApp((state) => state.servers);
   const projects = useApp((state) => state.projects);
@@ -68,6 +71,7 @@ export function Sidebar() {
   const moveSession = useApp((state) => state.moveSession);
   const openPanel = useApp((state) => state.openPanel);
   const toggleTheme = useApp((state) => state.toggleTheme);
+  const setUiLocale = useApp((state) => state.setUiLocale);
   const sidebarWidth = useApp((state) => state.sidebarWidth);
   const viewportWidth = useApp((state) => state.viewportWidth);
   const setSidebarWidth = useApp((state) => state.setSidebarWidth);
@@ -116,7 +120,7 @@ export function Sidebar() {
     >
       <PanelResizeHandle
         side="right"
-        label="Изменить ширину списка чатов"
+        label={t("sidebar.resizeLabel")}
         width={width}
         testId="sidebar-resize"
         onResize={setSidebarWidth}
@@ -129,7 +133,7 @@ export function Sidebar() {
             id="chat-search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Поиск по чатам"
+            placeholder={t("sidebar.searchPlaceholder")}
             className="h-9 w-full rounded-md border border-sidebar-border bg-transparent pl-8 pr-14 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-ring/60 focus:bg-background/40"
           />
           {search ? (
@@ -150,7 +154,7 @@ export function Sidebar() {
       <div className="px-3 pb-2 pt-2">
         <Button className="w-full justify-start" onClick={newChat}>
           <Plus className="size-3.5" />
-          Новый чат
+          {t("common.newChat")}
           <span className="ml-auto font-mono text-xs font-normal opacity-60">{mod} N</span>
         </Button>
       </div>
@@ -158,7 +162,7 @@ export function Sidebar() {
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <div className="mb-1 flex items-center justify-between px-1.5 pt-1">
           <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
-            Проекты
+            {t("sidebar.projects")}
           </span>
           <div className="flex items-center gap-0.5">
             <span className="font-mono text-xs text-muted-foreground/40">{projects.length}</span>
@@ -166,7 +170,7 @@ export function Sidebar() {
               type="button"
               onClick={() => setProjectFormOpen((value) => !value)}
               className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-              aria-label="Создать проект"
+              aria-label={t("sidebar.createProjectAria")}
             >
               <Plus className="size-3.5" />
             </button>
@@ -183,15 +187,15 @@ export function Sidebar() {
                 if (event.key === "Enter") submitProject();
                 if (event.key === "Escape") setProjectFormOpen(false);
               }}
-              placeholder="Название проекта"
+              placeholder={t("sidebar.projectNamePlaceholder")}
               className="h-8 w-full rounded border border-border bg-transparent px-2 text-sm outline-none focus:border-ring/60"
             />
             <div className="mt-1 flex justify-end gap-1">
               <Button size="sm" variant="ghost" className="h-8 px-2 text-sm" onClick={() => setProjectFormOpen(false)}>
-                Отмена
+                {t("common.cancel")}
               </Button>
               <Button size="sm" className="h-8 px-2 text-sm" onClick={submitProject}>
-                Создать
+                {t("common.create")}
               </Button>
             </div>
           </div>
@@ -211,7 +215,7 @@ export function Sidebar() {
           ))}
           {projects.length === 0 ? (
             <div className="px-2 py-3 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-              Создайте проект, чтобы привязать папки, правила и скиллы.
+              {t("sidebar.emptyProjects")}
             </div>
           ) : null}
           {projects.length > 5 ? (
@@ -221,7 +225,9 @@ export function Sidebar() {
               className="flex w-full items-center gap-1 px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <ChevronRight className={cn("size-3.5 transition-transform", projectsExpanded && "rotate-90")} />
-              {projectsExpanded ? "Свернуть" : `Показать все (${projects.length})`}
+              {projectsExpanded
+                ? t("sidebar.collapse")
+                : t("sidebar.showAllProjects", { count: projects.length })}
             </button>
           ) : null}
         </div>
@@ -230,7 +236,7 @@ export function Sidebar() {
           <>
             {pinned.length > 0 ? (
               <SessionGroup
-                label="Закреплённые"
+                label={t("sidebar.pinned")}
                 count={pinned.length}
                 sessions={pinned}
                 activeSessionId={activeSessionId}
@@ -244,7 +250,7 @@ export function Sidebar() {
 
             <div className="mb-1 mt-3 flex items-center justify-between px-1.5">
               <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
-                Чаты проекта
+                {t("sidebar.projectChats")}
               </span>
               <div className="flex items-center gap-0.5">
                 {filterMcp ? (
@@ -253,7 +259,7 @@ export function Sidebar() {
                     onClick={() => setFilterMcp(null)}
                     className="inline-flex h-5 items-center rounded px-1 text-xs text-primary hover:underline"
                   >
-                    сброс
+                    {t("sidebar.resetFilter")}
                   </button>
                 ) : null}
                 <McpFilterMenu
@@ -282,20 +288,20 @@ export function Sidebar() {
             ) : (
               <div className="px-2 py-5 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                 {projectSessions.length === 0
-                  ? "В проекте пока нет чатов."
-                  : "Ничего не найдено."}
+                  ? t("sidebar.noProjectChats")
+                  : t("sidebar.nothingFound")}
               </div>
             )}
           </>
         ) : (
           <div className="mt-3 px-2 py-3 text-[0.8125rem] leading-relaxed text-muted-foreground/55">
-            Выберите проект или начните разовый чат в разделе «Вне проектов».
+            {t("sidebar.selectProjectHint")}
           </div>
         )}
 
         <div className="mb-1 mt-4 flex items-center justify-between px-1.5">
           <span className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground/70">
-            Вне проектов
+            {t("common.outsideProjects")}
           </span>
           <span className="font-mono text-xs text-muted-foreground/40">
             {conversations.length}
@@ -318,7 +324,7 @@ export function Sidebar() {
           </div>
         ) : (
           <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/55">
-            Разовые вопросы без привязки к папкам.
+            {t("sidebar.outsideProjectsHint")}
           </div>
         )}
       </div>
@@ -326,7 +332,7 @@ export function Sidebar() {
       <div className="space-y-0.5 border-t border-sidebar-border px-2 py-2">
         <QuickAction
           icon={<Plug className="size-3.5" />}
-          label="MCP-коннекторы"
+          label={t("sidebar.mcpConnectors")}
           meta={
             <span className="flex items-center gap-1.5">
               <span
@@ -344,7 +350,7 @@ export function Sidebar() {
         />
         <QuickAction
           icon={<Settings className="size-3.5" />}
-          label="Настройки"
+          label={t("sidebar.settings")}
           onClick={() => openPanel("settings")}
         />
       </div>
@@ -367,7 +373,7 @@ export function Sidebar() {
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="right" align="end" sideOffset={8} className="w-[15rem]">
-            <DropdownMenuLabel>Учётная запись</DropdownMenuLabel>
+            <DropdownMenuLabel>{t("sidebar.account")}</DropdownMenuLabel>
             <div className="px-2 pb-1.5">
               <div className="text-sm font-medium text-foreground">{userName}</div>
               <div className="mt-0.5 text-xs text-muted-foreground">{userRole}</div>
@@ -375,16 +381,22 @@ export function Sidebar() {
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => openPanel("settings")}>
               <Settings className="size-3.5" />
-              Настройки и безопасность
+              {t("topbar.settingsAndSecurity")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={toggleTheme}>
               <span className="size-3.5 rounded-full border border-current opacity-60" />
-              Сменить тему
+              {t("sidebar.switchTheme")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void setUiLocale(locale === "en" ? "ru" : "en")}>
+              <Globe className="size-3.5" />
+              {t("sidebar.languageSwitch", {
+                language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
+              })}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled>
               <LogOut className="size-3.5" />
-              Выйти
+              {t("sidebar.signOut")}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -455,6 +467,7 @@ function ProjectRow({
   onSettings: () => void;
   onNewChat: () => void;
 }) {
+  const { t } = useT();
   return (
     <div
       role="button"
@@ -500,8 +513,8 @@ function ProjectRow({
             onNewChat();
           }}
           className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={`Новый чат в проекте ${project.name}`}
-          title="Новый чат в проекте"
+          aria-label={t("sidebar.newChatInProjectAria", { name: project.name })}
+          title={t("sidebar.newChatInProject")}
         >
           <Plus className="size-3.5" />
         </button>
@@ -512,8 +525,8 @@ function ProjectRow({
             onSettings();
           }}
           className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={`Настройки проекта ${project.name}`}
-          title="Настройки проекта"
+          aria-label={t("sidebar.projectSettingsAria", { name: project.name })}
+          title={t("sidebar.projectSettings")}
         >
           <Settings2 className="size-3.5" />
         </button>
@@ -539,6 +552,7 @@ function ChatRow({
   onDelete: (id: string) => void;
   onMove: (id: string, projectId: string | null) => void;
 }) {
+  const { t, locale } = useT();
   const [confirming, setConfirming] = useState(false);
   // The row mirrors this session's own run, so two chats streaming at once are
   // both visible without opening either of them.
@@ -592,9 +606,9 @@ function ChatRow({
         <SessionActivity status={status} />
       </div>
       <div className="mt-0.5 flex items-center gap-1 text-[0.8125rem] text-muted-foreground/65">
-        <span className="shrink-0">{relativeTime(session.updatedAt)}</span>
+        <span className="shrink-0">{relativeTime(session.updatedAt, locale)}</span>
         <span className="text-border">·</span>
-        <span className="truncate">{session.preview || "Без сообщений"}</span>
+        <span className="truncate">{session.preview || t("sidebar.noMessages")}</span>
       </div>
 
       <div className="absolute right-1 top-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -604,7 +618,7 @@ function ChatRow({
               type="button"
               onClick={(event) => event.stopPropagation()}
               className="flex size-5 items-center justify-center rounded bg-sidebar-accent/90 text-muted-foreground hover:text-foreground"
-              aria-label="Действия с чатом"
+              aria-label={t("sidebar.chatActionsAria")}
             >
               <MoreHorizontal className="size-3.5" />
             </button>
@@ -612,19 +626,19 @@ function ChatRow({
           <DropdownMenuContent align="end" className="w-[13rem]">
             <DropdownMenuItem onSelect={() => onTogglePin(session.id)}>
               {session.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
-              {session.pinned ? "Открепить" : "Закрепить"}
+              {session.pinned ? t("contextMenu.unpin") : t("contextMenu.pin")}
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="relative flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none focus:bg-accent focus:text-accent-foreground">
                 <FolderInput className="size-3.5 text-muted-foreground" />
-                Перенести в проект
+                {t("contextMenu.moveToProject")}
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="z-[80] min-w-[12.5rem] rounded-lg border border-border bg-popover p-1 shadow-xl">
                 <DropdownMenuItem onSelect={() => onMove(session.id, null)}>
                   <span className="flex size-3.5 items-center justify-center">
                     {!session.projectId ? <Check className="size-3.5 text-primary" /> : null}
                   </span>
-                  Вне проектов
+                  {t("common.outsideProjects")}
                 </DropdownMenuItem>
                 {projects.map((project) => (
                   <DropdownMenuItem
@@ -647,7 +661,7 @@ function ChatRow({
               onSelect={() => setConfirming(true)}
             >
               <Trash2 className="size-3.5" />
-              Удалить
+              {t("common.delete")}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -672,36 +686,38 @@ function ChatRow({
 
 const ACTIVITY: Record<
   Exclude<SessionStatus, "idle">,
-  { label: string; dot: string; tone: string }
+  { labelKey: "sidebar.status.streaming" | "sidebar.status.waitingApproval" | "sidebar.status.error"; dot: string; tone: string }
 > = {
   streaming: {
-    label: "streaming",
+    labelKey: "sidebar.status.streaming",
     dot: "animate-pulse-dot bg-info",
     tone: "text-info/90",
   },
   "waiting-approval": {
-    label: "waiting approval",
+    labelKey: "sidebar.status.waitingApproval",
     dot: "bg-warning",
     tone: "text-warning",
   },
   error: {
-    label: "error",
+    labelKey: "sidebar.status.error",
     dot: "bg-destructive",
     tone: "text-destructive",
   },
 };
 
 function SessionActivity({ status }: { status: SessionStatus }) {
+  const { t } = useT();
   if (status === "idle") return null;
   const activity = ACTIVITY[status];
+  const label = t(activity.labelKey);
   return (
     <span
       className={cn("ml-auto flex shrink-0 items-center gap-1", activity.tone)}
-      title={activity.label}
-      aria-label={`Статус: ${activity.label}`}
+      title={label}
+      aria-label={t("sidebar.statusAria", { label })}
     >
       <span className={cn("size-1.5 rounded-full", activity.dot)} />
-      <span className="text-xs font-medium leading-none">{activity.label}</span>
+      <span className="text-xs font-medium leading-none">{label}</span>
     </span>
   );
 }
@@ -715,24 +731,25 @@ function McpFilterMenu({
   value: string | null;
   onChange: (value: string | null) => void;
 }) {
+  const { t } = useT();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-          aria-label="Фильтр по MCP"
+          aria-label={t("sidebar.filterByMcp")}
         >
           <SlidersHorizontal className="size-3.5" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="right" className="w-[15.5rem]">
-        <DropdownMenuLabel>Фильтр по MCP</DropdownMenuLabel>
+        <DropdownMenuLabel>{t("sidebar.filterByMcp")}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => onChange(null)}>
           <span className="flex size-3.5 items-center justify-center">
             {!value ? <Check className="size-3.5 text-primary" /> : null}
           </span>
-          Все коннекторы
+          {t("sidebar.allConnectors")}
         </DropdownMenuItem>
         {servers.map((server) => (
           <DropdownMenuItem

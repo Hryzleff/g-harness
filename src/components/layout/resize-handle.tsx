@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -28,6 +29,7 @@ export function PanelResizeHandle({
   /** Double click: the panel returns to its default width. */
   onReset: () => void;
 }) {
+  const { t } = useT();
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   // The width is read at pointer-down: a re-render mid-drag must not move the
@@ -57,7 +59,7 @@ export function PanelResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-label={label}
-      title={`${label}. Двойной клик — по умолчанию`}
+      title={t("resize.title", { label })}
       data-testid={testId}
       data-dragging={dragging ? "true" : "false"}
       className={cn(

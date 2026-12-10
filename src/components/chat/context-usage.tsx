@@ -2,24 +2,31 @@ import { Gauge, Loader2, Scissors, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { useT, type TranslationKey } from "@/lib/i18n";
 import type { ContextStats } from "@/lib/types";
 import { cn, formatCompact, formatNumber, formatShare } from "@/lib/utils";
 
-const SEGMENT_META: Record<string, { label: string; bar: string; dot: string }> = {
-  messages: { label: "Сообщения", bar: "bg-primary", dot: "bg-primary" },
-  tools: { label: "Схемы инструментов", bar: "bg-info", dot: "bg-info" },
-  system: { label: "Системный промпт", bar: "bg-success", dot: "bg-success" },
-  skills: { label: "Skills", bar: "bg-warning", dot: "bg-warning" },
+const SEGMENT_META: Record<string, { labelKey: TranslationKey; bar: string; dot: string }> = {
+  messages: { labelKey: "context.segment.messages", bar: "bg-primary", dot: "bg-primary" },
+  tools: { labelKey: "context.segment.tools", bar: "bg-info", dot: "bg-info" },
+  system: { labelKey: "context.segment.system", bar: "bg-success", dot: "bg-success" },
+  skills: { labelKey: "context.segment.skills", bar: "bg-warning", dot: "bg-warning" },
   compaction: {
-    label: "Буфер автосжатия",
+    labelKey: "context.segment.compaction",
     bar: "bg-muted-foreground/40",
     dot: "bg-muted-foreground/50",
   },
-  free: { label: "Свободно", bar: "bg-muted-foreground/25", dot: "bg-muted-foreground/40" },
+  free: {
+    labelKey: "context.segment.free",
+    bar: "bg-muted-foreground/25",
+    dot: "bg-muted-foreground/40",
+  },
 };
 
-function segmentMeta(key: string) {
-  return SEGMENT_META[key] ?? { label: key, bar: "bg-border", dot: "bg-border" };
+function segmentMeta(key: string, t: ReturnType<typeof useT>["t"]) {
+  const entry = SEGMENT_META[key];
+  if (!entry) return { label: key, bar: "bg-border", dot: "bg-border" };
+  return { label: t(entry.labelKey), bar: entry.bar, dot: entry.dot };
 }
 
 function ringTone(percent: number | null | undefined): string {
@@ -40,6 +47,7 @@ export function ContextUsage({
   streaming: boolean;
   onCompact: () => Promise<void>;
 }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -81,9 +89,13 @@ export function ContextUsage({
       : "—";
   const detail = stats
     ? window
-      ? `Контекст: ${formatShare(percent)} из ${formatCompact(window)} (~${formatCompact(used)} токенов)`
-      : `Контекст: ~${formatCompact(used)} токенов, окно модели неизвестно`
-    : "Контекст текущей сессии";
+      ? t("context.detail.withWindow", {
+          percent: formatShare(percent),
+          window: formatCompact(window),
+          used: formatCompact(used),
+        })
+      : t("context.detail.noWindow", { used: formatCompact(used) })
+    : t("context.detail.empty");
 
   return (
     <div ref={wrapperRef} className="relative flex items-center">
@@ -109,12 +121,13 @@ export function ContextUsage({
           <div className="flex items-start justify-between gap-3 border-b border-border/70 px-3 py-2.5">
             <div className="min-w-0">
               <div className="truncate text-[0.8125rem] font-medium text-foreground">
-                Использовано контекста{" "}
-                {percent != null ? formatShare(percent) : `~${formatCompact(used)} токенов`}
+                {percent != null
+                  ? t("context.used.percent", { percent: formatShare(percent) })
+                  : t("context.used.tokens", { used: formatCompact(used) })}
               </div>
               {stats?.estimated ? (
                 <div className="mt-0.5 text-[0.8125rem] text-muted-foreground/60">
-                  Оценка до первого ответа модели
+                  {t("context.estimatedBeforeReply")}
                 </div>
               ) : null}
             </div>
@@ -125,7 +138,7 @@ export function ContextUsage({
               type="button"
               onClick={() => setOpen(false)}
               className="-mr-1.5 flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
-              aria-label="Закрыть"
+              aria-label={t("context.close")}
             >
               <X className="size-4" />
             </button>
@@ -137,7 +150,7 @@ export function ContextUsage({
 
           <div className="space-y-1 px-3 py-2.5">
             {(stats?.segments ?? []).map((segment) => {
-              const meta = segmentMeta(segment.key);
+              const meta = segmentMeta(segment.key, t);
               return (
                 <div key={segment.key} className="flex items-center gap-2 text-xs">
                   <span className={cn("size-1.5 shrink-0 rounded-full", meta.dot)} />
@@ -155,7 +168,7 @@ export function ContextUsage({
             })}
             {!stats ? (
               <div className="py-2 text-center text-[0.8125rem] text-muted-foreground/60">
-                {loading ? "Считаем контекст…" : "Нет данных о контексте"}
+                {loading ? t("context.calculating") : t("context.noData")}
               </div>
             ) : null}
           </div>
@@ -168,7 +181,7 @@ export function ContextUsage({
             }}
             className="flex w-full items-center justify-between border-t border-border/70 px-3 py-2.5 text-left text-[0.8125rem] text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
           >
-            Открыть полный отчёт о контексте
+            {t("context.openReport")}
             <Gauge className="size-3.5" />
           </button>
         </div>
@@ -217,6 +230,7 @@ function ContextRing({ percent, tone }: { percent: number | null; tone: string }
 }
 
 function SegmentBar({ segments }: { segments: ContextStats["segments"] }) {
+  const { t } = useT();
   const total = segments.reduce(
     (sum, segment) => sum + Math.max(0, segment.percent ?? 0),
     0,
@@ -229,12 +243,13 @@ function SegmentBar({ segments }: { segments: ContextStats["segments"] }) {
       {segments.map((segment) => {
         const share = Math.max(0, segment.percent ?? 0);
         if (share <= 0) return null;
+        const meta = segmentMeta(segment.key, t);
         return (
           <div
             key={segment.key}
-            className={segmentMeta(segment.key).bar}
+            className={meta.bar}
             style={{ width: `${(share / total) * 100}%` }}
-            title={segmentMeta(segment.key).label}
+            title={meta.label}
           />
         );
       })}
@@ -255,6 +270,7 @@ function ContextReport({
   streaming: boolean;
   onCompact: () => Promise<void>;
 }) {
+  const { t } = useT();
   const [compacting, setCompacting] = useState(false);
   const usage = stats?.usage;
   const percent = stats?.percent ?? 0;
@@ -275,11 +291,11 @@ function ContextReport({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        title="Полный отчёт о контексте"
+        title={t("context.report.title")}
         description={
           stats?.estimated
-            ? "Точные токены pi ещё не передал: значения рассчитаны по собранному промпту."
-            : "Usage-метрики последнего ответа pi; разбивка и тяжёлые блоки — оценки по сохранённому тексту."
+            ? t("context.report.descEstimated")
+            : t("context.report.descMeasured")
         }
         icon={<Gauge className="size-4" />}
         className="max-w-[42.5rem]"
@@ -287,17 +303,17 @@ function ContextReport({
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 text-[0.8125rem] leading-relaxed text-muted-foreground">
               {compactable && !streaming ? (
-                "Компакция выполняется внутри активного ответа pi."
+                t("context.compact.requiresActive")
               ) : autoCompactAt != null ? (
                 <>
-                  Автосжатие pi стартует около{" "}
+                  {t("context.autoCompactPrefix")}
                   <span className="font-mono text-foreground/75">
                     {formatCompact(Math.max(0, autoCompactAt))}
-                  </span>{" "}
-                  токенов.
+                  </span>
+                  {t("context.autoCompactSuffix")}
                 </>
               ) : (
-                "Окно модели неизвестно, порог автосжатия не рассчитывается."
+                t("context.windowUnknownThreshold")
               )}
             </div>
             <Button
@@ -306,18 +322,14 @@ function ContextReport({
               className="h-8 shrink-0 px-2.5 text-xs"
               onClick={() => void runCompact()}
               disabled={!stats || !compactable || !streaming || compacting}
-              title={
-                !streaming
-                  ? "Компакция выполняется внутри активного ответа pi"
-                  : undefined
-              }
+              title={!streaming ? t("context.compact.requiresActive") : undefined}
             >
               {compacting ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <Scissors className="size-3.5" />
               )}
-              Запустить /compact
+              {t("context.compact.run")}
             </Button>
           </div>
         }
@@ -328,12 +340,12 @@ function ContextReport({
               <div className="flex items-baseline justify-between gap-3">
                 <div className="text-[0.9375rem] font-semibold text-foreground">
                   {stats.percent != null
-                    ? `${formatShare(stats.percent)} контекста использовано`
-                    : `~${formatCompact(stats.usedTokens)} токенов в контексте`}
+                    ? t("context.report.usedPercent", { percent: formatShare(stats.percent) })
+                    : t("context.report.usedTokens", { used: formatCompact(stats.usedTokens) })}
                 </div>
                 <div className="font-mono text-[0.8125rem] tabular-nums text-muted-foreground">
                   ~{formatCompact(stats.usedTokens)} /{" "}
-                  {window ? formatCompact(window) : "неизвестно"}
+                  {window ? formatCompact(window) : t("context.unknown")}
                 </div>
               </div>
               <div className="mt-2">
@@ -341,7 +353,7 @@ function ContextReport({
               </div>
               <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1">
                 {stats.segments.map((segment) => {
-                  const meta = segmentMeta(segment.key);
+                  const meta = segmentMeta(segment.key, t);
                   return (
                     <div
                       key={segment.key}
@@ -362,19 +374,22 @@ function ContextReport({
 
             <section>
               <h3 className="text-xs font-medium uppercase tracking-[0.09em] text-muted-foreground/60">
-                Статистика сессии
+                {t("context.stats.title")}
               </h3>
               <div className="mt-2 grid grid-cols-3 gap-1.5">
-                <StatTile label="Input" value={usage?.inputTokens ?? 0} />
-                <StatTile label="Output" value={usage?.outputTokens ?? 0} />
-                <StatTile label="Cache Read" value={usage?.cacheReadTokens ?? 0} />
-                <StatTile label="Cache Write" value={usage?.cacheWriteTokens ?? 0} />
-                <StatTile label="Turns" value={usage?.turns ?? 0} plain />
-                <StatTile label="Tool calls" value={usage?.toolCalls ?? 0} plain />
+                <StatTile label={t("context.stats.input")} value={usage?.inputTokens ?? 0} />
+                <StatTile label={t("context.stats.output")} value={usage?.outputTokens ?? 0} />
+                <StatTile label={t("context.stats.cacheRead")} value={usage?.cacheReadTokens ?? 0} />
+                <StatTile
+                  label={t("context.stats.cacheWrite")}
+                  value={usage?.cacheWriteTokens ?? 0}
+                />
+                <StatTile label={t("context.stats.turns")} value={usage?.turns ?? 0} plain />
+                <StatTile label={t("context.stats.toolCalls")} value={usage?.toolCalls ?? 0} plain />
               </div>
               {usage?.totalCost != null ? (
                 <div className="mt-1.5 flex items-center justify-between rounded-md border border-border/60 bg-card/40 px-2.5 py-1.5 text-xs">
-                  <span className="text-muted-foreground">Стоимость сессии</span>
+                  <span className="text-muted-foreground">{t("context.stats.cost")}</span>
                   <span className="font-mono tabular-nums text-foreground/80">
                     ${usage.totalCost.toFixed(4)}
                   </span>
@@ -385,7 +400,7 @@ function ContextReport({
             <section>
               <div className="flex items-baseline justify-between gap-3">
                 <h3 className="text-xs font-medium uppercase tracking-[0.09em] text-muted-foreground/60">
-                  Самые тяжёлые блоки истории
+                  {t("context.heavy.title")}
                 </h3>
                 <span className="font-mono text-xs text-muted-foreground/50">
                   {stats.topItems.length}
@@ -393,13 +408,13 @@ function ContextReport({
               </div>
               <div className="mt-2 overflow-hidden rounded-lg border border-border/70">
                 <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,4.5rem)_minmax(0,4.5rem)] gap-2 border-b border-border/70 bg-muted/25 px-2.5 py-1.5 text-xs uppercase tracking-[0.07em] text-muted-foreground/60">
-                  <span className="min-w-0 truncate">Блок</span>
-                  <span className="min-w-0 truncate text-right">Токены</span>
-                  <span className="min-w-0 truncate text-right">Символы</span>
+                  <span className="min-w-0 truncate">{t("context.heavy.block")}</span>
+                  <span className="min-w-0 truncate text-right">{t("context.heavy.tokens")}</span>
+                  <span className="min-w-0 truncate text-right">{t("context.heavy.chars")}</span>
                 </div>
                 {stats.topItems.length === 0 ? (
                   <div className="px-2.5 py-4 text-center text-xs text-muted-foreground/60">
-                    В истории пока нет сообщений и результатов инструментов.
+                    {t("context.heavy.empty")}
                   </div>
                 ) : (
                   stats.topItems.map((item, index) => (
@@ -417,7 +432,9 @@ function ContextReport({
                                 : "bg-primary/10 text-primary",
                             )}
                           >
-                            {item.source === "tool" ? "tool" : "msg"}
+                            {item.source === "tool"
+                              ? t("context.heavy.sourceTool")
+                              : t("context.heavy.sourceMsg")}
                           </span>
                           <span className="truncate text-xs text-foreground/85">
                             {item.label}
@@ -444,7 +461,9 @@ function ContextReport({
         ) : (
           <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-2 text-center">
             <Loader2 className="size-4 animate-spin text-muted-foreground/50" />
-            <div className="text-[0.8125rem] text-muted-foreground">Считаем контекст…</div>
+            <div className="text-[0.8125rem] text-muted-foreground">
+              {t("context.calculating")}
+            </div>
           </div>
         )}
       </SheetContent>

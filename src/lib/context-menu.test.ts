@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { setLocale } from "./i18n";
 import {
   clampMenuPoint,
   chatMenuItems,
@@ -16,6 +17,7 @@ const projects = [
 ];
 
 beforeEach(() => {
+  setLocale("en");
   useContextMenuStore.setState({ menu: null });
 });
 
@@ -76,7 +78,7 @@ describe("menu items", () => {
       { projects },
     );
     expect(pinned.map((item) => item.id)).toEqual(["rename-chat", "unpin", "move-to", "delete-chat"]);
-    expect(pinned.find((item) => item.id === "unpin")?.label).toBe("Открепить");
+    expect(pinned.find((item) => item.id === "unpin")?.label).toBe("Unpin");
     const move = pinned.find((item) => item.id === "move-to");
     expect(move?.submenu?.map((item) => item.id)).toEqual(["move-to:none", "move-to:p2"]);
     // The chat lives in p1, so leaving for "outside projects" is a real move.
@@ -86,12 +88,24 @@ describe("menu items", () => {
       { kind: "chat", sessionId: "s1", sessionTitle: "Chat", pinned: false, projectId: null },
       { projects },
     );
-    expect(unpinned.find((item) => item.id === "pin")?.label).toBe("Закрепить");
+    expect(unpinned.find((item) => item.id === "pin")?.label).toBe("Pin");
     expect(unpinned.find((item) => item.id === "move-to")?.submenu).toHaveLength(3);
     // Already outside every project: "outside" is not a destination.
     expect(unpinned.find((item) => item.id === "move-to")?.submenu?.[0].disabled).toBe(
       true,
     );
+
+    setLocale("ru");
+    const pinnedRu = chatMenuItems(
+      { kind: "chat", sessionId: "s1", sessionTitle: "Chat", pinned: true, projectId: "p1" },
+      { projects },
+    );
+    expect(pinnedRu.find((item) => item.id === "unpin")?.label).toBe("Открепить");
+    const unpinnedRu = chatMenuItems(
+      { kind: "chat", sessionId: "s1", sessionTitle: "Chat", pinned: false, projectId: null },
+      { projects },
+    );
+    expect(unpinnedRu.find((item) => item.id === "pin")?.label).toBe("Закрепить");
   });
 
   it("hides the move submenu when there is nowhere to move to", () => {

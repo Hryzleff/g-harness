@@ -25,6 +25,20 @@ pub const GLOBAL_RULES_MARKDOWN_KEY: &str = "global_rules_markdown";
 /// The `app_settings` key holding the global UI scale (`1.0` = 100 %).
 pub const UI_SCALE_SETTING: &str = "ui_scale";
 
+/// The `app_settings` key holding the UI language (`"en"` or `"ru"`).
+pub const UI_LOCALE_SETTING: &str = "ui_locale";
+
+/// Validates a requested UI locale (`"en"` or `"ru"`).
+fn validate_ui_locale(locale: &str) -> Result<String, AppError> {
+    match locale.trim() {
+        "en" => Ok("en".to_string()),
+        "ru" => Ok("ru".to_string()),
+        other => Err(AppError::Other(format!(
+            "ui_locale must be 'en' or 'ru', got '{other}'"
+        ))),
+    }
+}
+
 /// Supported UI scale range and step, mirrored by the frontend.
 pub const UI_SCALE_MIN: f64 = 0.85;
 pub const UI_SCALE_MAX: f64 = 1.35;
@@ -1550,6 +1564,21 @@ impl Db {
     pub fn set_ui_scale(&self, scale: f64) -> Result<f64, AppError> {
         let stored = quantize_ui_scale(scale)?;
         self.set_setting(UI_SCALE_SETTING, &stored.to_string())?;
+        Ok(stored)
+    }
+
+    /// Global UI locale. Unset means `"en"`; a corrupt stored value is an error.
+    pub fn ui_locale(&self) -> Result<String, AppError> {
+        match self.get_setting(UI_LOCALE_SETTING)? {
+            None => Ok("en".to_string()),
+            Some(raw) => validate_ui_locale(&raw),
+        }
+    }
+
+    /// Validates and stores the UI locale (`"en"` or `"ru"`).
+    pub fn set_ui_locale(&self, locale: &str) -> Result<String, AppError> {
+        let stored = validate_ui_locale(locale)?;
+        self.set_setting(UI_LOCALE_SETTING, &stored)?;
         Ok(stored)
     }
 
@@ -3931,6 +3960,34 @@ mod tests {
         db.set_setting(UI_SCALE_SETTING, "not-a-number")
             .expect("seed malformed value");
         assert!(db.ui_scale().is_err());
+    }
+
+    #[test]
+    fn ui_locale_defaults_round_trips_and_rejects_invalid_values() {
+        let db = Db::open_in_memory().expect("db");
+        assert_eq!(db.ui_locale().expect("default"), "en");
+
+        assert_eq!(db.set_ui_locale("ru").expect("set ru"), "ru");
+        assert_eq!(db.ui_locale().expect("stored ru"), "ru");
+        assert_eq!(
+            db.get_setting(UI_LOCALE_SETTING)
+                .expect("raw setting")
+                .as_deref(),
+            Some("ru")
+        );
+
+        for invalid in ["", "de", "EN", "ru-RU"] {
+            assert!(
+                db.set_ui_locale(invalid).is_err(),
+                "{invalid} must be rejected"
+            );
+        }
+        assert_eq!(db.ui_locale().expect("unchanged"), "ru");
+
+        assert_eq!(db.set_ui_locale("en").expect("set en"), "en");
+        db.set_setting(UI_LOCALE_SETTING, "fr")
+            .expect("seed corrupt value");
+        assert!(db.ui_locale().is_err());
     }
 
     #[test]

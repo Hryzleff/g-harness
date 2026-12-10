@@ -52,7 +52,7 @@ const TOOLS: [ToolDef; 5] = [
     ToolDef {
         id: CODEMODE,
         name: "codemode",
-        description: "Экспериментальный режим: JavaScript в песочнице QuickJS параллельно вызывает инструменты и возвращает только выжимку. Выключен по умолчанию.",
+        description: "Experimental: run sandboxed QuickJS scripts to batch tool calls in parallel and return a concise summary. Disabled by default.",
         default_enabled: false,
         badge: Some("Experimental"),
     },

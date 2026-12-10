@@ -425,6 +425,8 @@ export type Bootstrap = {
   userRole: string;
   /** Global UI scale (`1` = 100 %). */
   uiScale: number;
+  /** Global UI language (`"en"` or `"ru"`). */
+  uiLocale: "en" | "ru";
   projects: Project[];
   skills: Skill[];
   /** Global rules Markdown; empty when the user has not saved any. */

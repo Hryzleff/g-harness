@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { t } from "./i18n";
 import type {
   Attachment,
   AuditEvent,
@@ -47,11 +48,8 @@ export const isTauri =
   typeof window !== "undefined" &&
   ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 
-const NOT_TAURI =
-  "G Harness runs only inside the Tauri app. Start `npm run tauri dev` or the built binary.";
-
 function requireTauri(): void {
-  if (!isTauri) throw new Error(NOT_TAURI);
+  if (!isTauri) throw new Error(t("api.notTauri"));
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -301,6 +299,14 @@ export async function setUiScale(scale: number): Promise<number> {
   return call<number>("set_ui_scale", { scale });
 }
 
+export async function getUiLocale(): Promise<"en" | "ru"> {
+  return call<"en" | "ru">("get_ui_locale");
+}
+
+export async function setUiLocale(locale: "en" | "ru"): Promise<"en" | "ru"> {
+  return call<"en" | "ru">("set_ui_locale", { locale });
+}
+
 export async function setGlobalRules(markdown: string): Promise<void> {
   await call<void>("set_global_rules", { markdown });
 }
@@ -507,8 +513,18 @@ export const ATTACHMENT_EXTENSIONS: readonly string[] = [
 
 /** Two named dialog tabs; `ATTACHMENT_EXTENSIONS` is their union. */
 export const ATTACHMENT_FILTERS = [
-  { name: "Изображения", extensions: [...IMAGE_EXTENSIONS] },
-  { name: "Данные и документы", extensions: [...DOCUMENT_EXTENSIONS] },
+  {
+    get name() {
+      return t("api.attachments.images");
+    },
+    extensions: [...IMAGE_EXTENSIONS],
+  },
+  {
+    get name() {
+      return t("api.attachments.documents");
+    },
+    extensions: [...DOCUMENT_EXTENSIONS],
+  },
 ] as const;
 
 /**

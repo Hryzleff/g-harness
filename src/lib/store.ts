@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 import * as api from "./api";
+import { formatPlural, isLocale, type Locale, setLocale, t } from "./i18n";
 import type {
   Attachment,
   BuiltinTool,
@@ -240,6 +241,8 @@ type AppStore = {
   warmSpare: boolean;
   /** Global UI scale (`1` = 100 %). */
   uiScale: number;
+  /** Global UI language (`"en"` or `"ru"`). */
+  uiLocale: Locale;
   /** The width the sidebar was dragged to; `clampSidebarWidth` renders it. */
   sidebarWidth: number;
   /** The width the task drawer was dragged to, same contract. */
@@ -338,6 +341,8 @@ type AppStore = {
   setWarmSpare: (enabled: boolean) => Promise<void>;
   /** Validates locally, persists, and returns false when the backend refuses. */
   setUiScale: (scale: number) => Promise<boolean>;
+  /** Validates locally, persists, and switches the active UI locale. */
+  setUiLocale: (locale: Locale) => Promise<boolean>;
   /** Stores and applies a dragged sidebar width, clamped to this viewport. */
   setSidebarWidth: (width: number) => void;
   /** Stores and applies a dragged drawer width, leaving the expand button alone. */
@@ -435,7 +440,7 @@ async function ensureSession(
     });
     return session;
   } catch (error) {
-    toast.error("Не удалось создать чат", {
+    toast.error(t("store.createSessionError"), {
       description: error instanceof Error ? error.message : String(error),
     });
     return null;
@@ -502,8 +507,11 @@ function admitAttachments(
 
 function toastOversized(files: Attachment[]): void {
   const limitMiB = Math.round(api.MAX_IMAGE_BYTES / 1024 / 1024);
-  toast.error("Изображение слишком большое", {
-    description: `${files.map((file) => file.name).join(", ")} — лимит ${limitMiB} МиБ`,
+  toast.error(t("store.imageTooLarge"), {
+    description: t("store.imageTooLargeDescription", {
+      files: files.map((file) => file.name).join(", "),
+      limit: limitMiB,
+    }),
   });
 }
 
@@ -550,6 +558,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   truncateTailLines: 120,
   warmSpare: false,
   uiScale: 1,
+  uiLocale: "en",
   sidebarWidth: initialSidebarWidth(),
   taskDrawerWidth: initialTaskDrawerWidth(),
   viewportWidth: initialViewportWidth(),
@@ -599,6 +608,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         truncateTailLines: data.truncateTailLines,
         warmSpare: data.warmSpare,
         uiScale: data.uiScale,
+        uiLocale: isLocale(data.uiLocale) ? data.uiLocale : "en",
         projects: data.projects,
         skills: data.skills,
         globalRules: data.globalRulesMarkdown,
@@ -609,6 +619,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         sessionMcp: defaultMcp,
       });
       set(composerStateForProject(get(), activeProjectId));
+      setLocale(get().uiLocale);
 
       if (activeProjectId) {
         void get().refreshProjectContext(activeProjectId);
@@ -625,7 +636,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       const message = error instanceof Error ? error.message : String(error);
       initializing = false;
       set({ bootError: message });
-      toast.error("Не удалось загрузить данные приложения", { description: message });
+      toast.error(t("store.initError"), { description: message });
     }
   },
 
@@ -803,7 +814,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({ projects: [...get().projects, project] });
       await get().selectProject(project.id);
     } catch (error) {
-      toast.error("Не удалось создать проект", {
+      toast.error(t("store.createProjectError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -817,7 +828,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       await get().refreshProjectContext(id);
     } catch (error) {
-      toast.error("Не удалось сохранить проект", {
+      toast.error(t("store.updateProjectError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -861,7 +872,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         await get().refreshSlashCommands();
       }
     } catch (error) {
-      toast.error("Не удалось удалить проект", {
+      toast.error(t("store.deleteProjectError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -875,7 +886,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       await get().refreshProjectContext(id);
     } catch (error) {
-      toast.error("Не удалось добавить папку", {
+      toast.error(t("store.addProjectFolderError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -889,7 +900,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       await get().refreshProjectContext(id);
     } catch (error) {
-      toast.error("Не удалось убрать папку", {
+      toast.error(t("store.removeProjectFolderError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -918,7 +929,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           item.id === projectId ? { ...item, enabledSkillIds: previous } : item,
         ),
       });
-      toast.error("Не удалось переключить скилл", {
+      toast.error(t("store.toggleProjectSkillError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -930,9 +941,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.forkSkillToProject(skillId, projectId);
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
-      toast.success("Скилл скопирован в проект");
+      toast.success(t("store.forkProjectSkillSuccess"));
     } catch (error) {
-      toast.error("Не удалось скопировать скилл в проект", {
+      toast.error(t("store.forkProjectSkillError"), {
         description: messageOf(error),
       });
       throw error;
@@ -948,9 +959,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       );
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
-      toast.success(`Скилл «${skill.name}» импортирован`);
+      toast.success(t("store.importProjectSkillSuccess", { name: skill.name }));
     } catch (error) {
-      toast.error("Не удалось импортировать скилл", {
+      toast.error(t("store.importProjectSkillError"), {
         description: messageOf(error),
       });
       throw error;
@@ -962,10 +973,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       const skill = await api.updateSkill(input);
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
-      toast.success("Скилл обновлён");
+      toast.success(t("store.updateProjectSkillSuccess"));
       return skill;
     } catch (error) {
-      toast.error("Не удалось сохранить скилл", {
+      toast.error(t("store.updateProjectSkillError"), {
         description: messageOf(error),
       });
       throw error;
@@ -977,9 +988,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.deleteSkill(skillId);
       await get().refreshProjectContext(projectId);
       await get().refreshSlashCommands();
-      toast.success("Скилл удалён");
+      toast.success(t("store.deleteProjectSkillSuccess"));
     } catch (error) {
-      toast.error("Не удалось удалить скилл", {
+      toast.error(t("store.deleteProjectSkillError"), {
         description: messageOf(error),
       });
       throw error;
@@ -1009,7 +1020,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           item.id === projectId ? { ...item, disabledRuleFiles: previous } : item,
         ),
       });
-      toast.error("Не удалось переключить файл правил", {
+      toast.error(t("store.toggleRuleFileError"), {
         description: messageOf(error),
       });
       throw error;
@@ -1034,7 +1045,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           item.id === projectId ? { ...item, inheritGlobalRules: previous } : item,
         ),
       });
-      toast.error("Не удалось переключить наследование правил", {
+      toast.error(t("store.toggleInheritRulesError"), {
         description: messageOf(error),
       });
       throw error;
@@ -1050,7 +1061,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       await get().refreshSlashCommands();
       return true;
     } catch (error) {
-      toast.error("Не удалось переключить глобальный скилл", {
+      toast.error(t("store.toggleGlobalSkillError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -1070,9 +1081,9 @@ export const useApp = create<AppStore>()((set, get) => ({
         set(composerStateForProject(get(), projectId));
       }
       await get().refreshProjectContext(projectId);
-      toast.success("Профиль проекта сохранён");
+      toast.success(t("store.saveProjectProfileSuccess"));
     } catch (error) {
-      toast.error("Не удалось сохранить профиль проекта", {
+      toast.error(t("store.saveProjectProfileError"), {
         description: messageOf(error),
       });
       throw error;
@@ -1100,7 +1111,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       if (projectId) await get().refreshProjectContext(projectId);
     } catch (error) {
-      toast.error("Не удалось перенести чат", {
+      toast.error(t("store.moveSessionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1144,7 +1155,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       if (!get().activeSessionId) void get().refreshContextPreview();
     } catch (error) {
-      toast.error("Не удалось рассчитать контекст проекта", {
+      toast.error(t("store.refreshProjectContextError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1157,7 +1168,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         maskingPolicies: { ...get().maskingPolicies, [projectId]: policy },
       });
     } catch (error) {
-      toast.error("Не удалось загрузить настройки маскирования", {
+      toast.error(t("store.refreshMaskingError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1175,13 +1186,13 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         maskingPolicies: { ...get().maskingPolicies, [projectId]: saved },
       });
-      toast.success("Маскирование проекта сохранено");
+      toast.success(t("store.saveMaskingSuccess"));
     } catch (error) {
       const rolledBack = { ...get().maskingPolicies };
       if (previous) rolledBack[projectId] = previous;
       else delete rolledBack[projectId];
       set({ maskingPolicies: rolledBack });
-      toast.error("Не удалось сохранить маскирование", {
+      toast.error(t("store.saveMaskingError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1230,9 +1241,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       const projectId = get().activeProjectId;
       if (projectId) await get().refreshProjectContext(projectId);
       await get().refreshContextPreview();
-      toast.success("Глобальные правила сохранены");
+      toast.success(t("store.saveGlobalRulesSuccess"));
     } catch (error) {
-      toast.error("Не удалось сохранить глобальные правила", {
+      toast.error(t("store.saveGlobalRulesError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1257,12 +1268,23 @@ export const useApp = create<AppStore>()((set, get) => ({
         await get().refreshProjectContext(get().activeProjectId!);
       }
       void get().refreshContextPreview();
-      toast.success("Изменения применены", {
-        description: `${report.applied} целей: правила, скиллы, промпты`,
+      const targetLabel = formatPlural(report.applied, {
+        en: [t("store.applyLearningTarget.one"), t("store.applyLearningTarget.many")],
+        ru: [
+          t("store.applyLearningTarget.one"),
+          t("store.applyLearningTarget.few"),
+          t("store.applyLearningTarget.many"),
+        ],
+      });
+      toast.success(t("store.applyLearningSuccess"), {
+        description: t("store.applyLearningDescription", {
+          count: report.applied,
+          target: targetLabel,
+        }),
       });
       return report;
     } catch (error) {
-      toast.error("Не удалось применить изменения", {
+      toast.error(t("store.applyLearningError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -1282,11 +1304,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       const prompt = await api.createPrompt(input);
       await get().refreshPrompts(prompt.projectId ?? null);
       void get().refreshSlashCommands();
-      toast.success("Промпт создан");
+      toast.success(t("store.createPromptSuccess"));
     } catch (error) {
       // The prompt form needs the exact backend message inline, so the error
       // is rethrown after the toast for other callers.
-      toast.error("Не удалось создать промпт", {
+      toast.error(t("store.createPromptError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -1298,9 +1320,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       const prompt = await api.updatePrompt(input);
       await get().refreshPrompts(prompt.projectId ?? null);
       void get().refreshSlashCommands();
-      toast.success("Промпт сохранён");
+      toast.success(t("store.updatePromptSuccess"));
     } catch (error) {
-      toast.error("Не удалось сохранить промпт", {
+      toast.error(t("store.updatePromptError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -1313,9 +1335,9 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.deletePrompt(promptId);
       await get().refreshPrompts(prompt?.projectId ?? null);
       void get().refreshSlashCommands();
-      toast.success("Промпт удалён");
+      toast.success(t("store.deletePromptSuccess"));
     } catch (error) {
-      toast.error("Не удалось удалить промпт", {
+      toast.error(t("store.deletePromptError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -1331,11 +1353,11 @@ export const useApp = create<AppStore>()((set, get) => ({
         sessions: get().sessions.map((item) => (item.id === updated.id ? updated : item)),
         draft: "",
       });
-      toast.success(goal ? "Цель сессии закреплена" : "Цель сессии снята", {
+      toast.success(goal ? t("store.goalPinned") : t("store.goalCleared"), {
         description: goal ?? undefined,
       });
     } catch (error) {
-      toast.error("Не удалось сохранить цель", {
+      toast.error(t("store.saveGoalError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1356,7 +1378,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
     } catch (error) {
       set({ pendingSideQuestion: null });
-      toast.error("Побочный вопрос не выполнен", {
+      toast.error(t("store.sideQuestionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1388,10 +1410,10 @@ export const useApp = create<AppStore>()((set, get) => ({
         defaultModelId: defaultForSaved ? defaultModel : get().defaultModelId,
       });
       if (!get().activeSessionId) void get().refreshContextPreview();
-      toast.success(exists ? "Подключение обновлено" : "Подключение добавлено");
+      toast.success(exists ? t("store.connectionUpdated") : t("store.connectionAdded"));
       return saved;
     } catch (error) {
-      toast.error("Не удалось сохранить подключение", {
+      toast.error(t("store.saveConnectionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return null;
@@ -1403,10 +1425,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       const models = await api.discoverProviderModels(connectionId);
       const data = await api.getBootstrap();
       set({ modelConnections: data.modelConnections });
-      toast.success(`Найдено моделей: ${models.length}`);
+      toast.success(t("store.modelsDiscovered", { count: models.length }));
       return models;
     } catch (error) {
-      toast.error("Не удалось получить модели провайдера", {
+      toast.error(t("store.discoverModelsError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return [];
@@ -1433,9 +1455,9 @@ export const useApp = create<AppStore>()((set, get) => ({
             ? (next?.defaultModelId ?? next?.models[0] ?? "")
             : get().defaultModelId,
       });
-      toast.success("Подключение удалено");
+      toast.success(t("store.deleteConnectionSuccess"));
     } catch (error) {
-      toast.error("Не удалось удалить подключение", {
+      toast.error(t("store.deleteConnectionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1448,9 +1470,9 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       await api.setBtwModel(id);
       set({ btwModelId: id });
-      toast.success("Модель для /btw обновлена");
+      toast.success(t("store.btwModelUpdated"));
     } catch (error) {
-      toast.error("Не удалось сохранить модель для /btw", {
+      toast.error(t("store.btwModelError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1466,9 +1488,9 @@ export const useApp = create<AppStore>()((set, get) => ({
           ? {}
           : { activeConnectionId: connectionId, activeModelId: modelId }),
       });
-      toast.success("Модель по умолчанию обновлена");
+      toast.success(t("store.defaultModelUpdated"));
     } catch (error) {
-      toast.error("Не удалось сохранить модель по умолчанию", {
+      toast.error(t("store.defaultModelError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1478,9 +1500,9 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       await api.setTruncation(head, tail);
       set({ truncateHeadLines: head, truncateTailLines: tail });
-      toast.success("Лимиты обрезки обновлены");
+      toast.success(t("store.truncationUpdated"));
     } catch (error) {
-      toast.error("Не удалось сохранить лимиты обрезки", {
+      toast.error(t("store.truncationError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1494,10 +1516,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const saved = await api.setWarmSpare(enabled);
       set({ warmSpare: saved });
-      toast.success(saved ? "Прогрев pi включён" : "Прогрев pi выключен");
+      toast.success(saved ? t("store.warmSpareEnabled") : t("store.warmSpareDisabled"));
     } catch (error) {
       set({ warmSpare: previous });
-      toast.error("Не удалось сохранить настройку прогрева pi", {
+      toast.error(t("store.warmSpareError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1513,7 +1535,22 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({ uiScale: saved });
       return true;
     } catch (error) {
-      toast.error("Не удалось сохранить масштаб интерфейса", {
+      toast.error(t("store.uiScaleError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
+
+  setUiLocale: async (locale) => {
+    if (!isLocale(locale)) return false;
+    try {
+      const saved = await api.setUiLocale(locale);
+      setLocale(saved);
+      set({ uiLocale: saved });
+      return true;
+    } catch (error) {
+      toast.error(t("store.uiLocaleError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -1563,7 +1600,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
     } catch (error) {
       if (get().activeSessionId === id) set({ loadingMessages: false });
-      toast.error("Не удалось загрузить историю", {
+      toast.error(t("store.loadHistoryError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1580,8 +1617,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (goalArg !== null) {
         if (!goalArg) {
           const current = get().sessions.find((item) => item.id === get().activeSessionId)?.goal;
-          toast.message(current ? "Текущая цель сессии" : "Цель ещё не задана", {
-            description: current ?? "Введите /goal <текст цели>",
+          toast.message(current ? t("store.currentGoal") : t("store.noGoalYet"), {
+            description: current ?? t("store.goalUsageHint"),
           });
           return;
         }
@@ -1591,8 +1628,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       const btwArg = slashArgument(text, "btw");
       if (btwArg !== null) {
         if (!btwArg) {
-          toast.message("Введите вопрос после команды", {
-            description: "/btw <вопрос> — ответ появится отдельной карточкой",
+          toast.message(t("store.btwPromptTitle"), {
+            description: t("store.btwPromptDescription"),
           });
           return;
         }
@@ -1700,7 +1737,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         ),
         runStates,
       });
-      toast.error("Запрос не отправлен", { description: message });
+      toast.error(t("store.sendPromptError"), { description: message });
     }
   },
 
@@ -1725,9 +1762,9 @@ export const useApp = create<AppStore>()((set, get) => ({
           },
         });
       }
-      toast.message("Останавливаю ответ…");
+      toast.message(t("store.cancelingResponse"));
     } catch (error) {
-      toast.error("Не удалось остановить генерацию", {
+      toast.error(t("store.cancelError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1782,7 +1819,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           },
         });
       }
-      toast.error("Не удалось передать решение по инструменту", {
+      toast.error(t("store.approveToolError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1801,7 +1838,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         sessions: get().sessions.map((item) => (item.id === id ? { ...item, pinned: !pinned } : item)),
       });
-      toast.error("Не удалось изменить закрепление", {
+      toast.error(t("store.togglePinError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1825,7 +1862,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           item.id === id ? { ...item, title: previous } : item,
         ),
       });
-      toast.error("Не удалось переименовать чат", {
+      toast.error(t("store.renameSessionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -1851,7 +1888,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
       return true;
     } catch (error) {
-      toast.error("Не удалось переименовать проект", {
+      toast.error(t("store.renameProjectError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -1879,9 +1916,9 @@ export const useApp = create<AppStore>()((set, get) => ({
           : get().projects,
       });
       if (get().activeSessionId === id) get().newChat();
-      toast.success("Чат удалён");
+      toast.success(t("store.deleteSessionSuccess"));
     } catch (error) {
-      toast.error("Не удалось удалить чат", {
+      toast.error(t("store.deleteSessionError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1913,7 +1950,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         servers: get().servers.map((item) => (item.id === id ? { ...item, enabled: !enabled } : item)),
       });
-      toast.error("Не удалось переключить коннектор", {
+      toast.error(t("store.toggleServerError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1944,7 +1981,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.setSessionMcp(sessionId, next);
     } catch (error) {
       set({ sessionMcp: previous, sessions: get().sessions.map((item) => (item.id === sessionId ? { ...item, mcpIds: previous } : item)) });
-      toast.error("Не удалось обновить MCP для чата", {
+      toast.error(t("store.toggleSessionMcpError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1958,11 +1995,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       const updated = await api.healthcheck(id);
       set({ servers: get().servers.map((item) => (item.id === id ? updated : item)) });
       if (updated.status === "online") {
-        toast.success(`${updated.name}: соединение установлено`, {
+        toast.success(t("store.healthcheckOnline", { name: updated.name }), {
           description: updated.statusDetail ?? undefined,
         });
       } else {
-        toast.warning(`${updated.name}: нет соединения`, {
+        toast.warning(t("store.healthcheckOffline", { name: updated.name }), {
           description: updated.statusDetail ?? undefined,
         });
       }
@@ -1970,11 +2007,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({
         servers: get().servers.map((item) =>
           item.id === id
-            ? { ...item, status: "offline", statusDetail: "Проверка не удалась" }
+            ? { ...item, status: "offline", statusDetail: t("store.healthcheckFailedDetail") }
             : item,
         ),
       });
-      toast.error("Ошибка healthcheck", {
+      toast.error(t("store.healthcheckError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -1989,9 +2026,9 @@ export const useApp = create<AppStore>()((set, get) => ({
           ? get().servers.map((item) => (item.id === saved.id ? saved : item))
           : [...get().servers, saved],
       });
-      toast.success(exists ? "MCP-сервер обновлён" : "MCP-сервер добавлен");
+      toast.success(exists ? t("store.mcpServerUpdated") : t("store.mcpServerAdded"));
     } catch (error) {
-      toast.error("Не удалось сохранить MCP-сервер", {
+      toast.error(t("store.saveMcpServerError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2009,13 +2046,13 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
       set({ servers });
       if (imported.length > 0) {
-        toast.success(`Импортировано MCP-серверов: ${imported.length}`);
+        toast.success(t("store.importMcpSuccess", { count: imported.length }));
       }
       return imported;
     } catch (error) {
       // The dialog needs the exact backend message, so the error is rethrown
       // after the toast for other callers.
-      toast.error("Не удалось импортировать MCP JSON", {
+      toast.error(t("store.importMcpError"), {
         description: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -2029,9 +2066,9 @@ export const useApp = create<AppStore>()((set, get) => ({
         servers: get().servers.filter((item) => item.id !== id),
         sessionMcp: get().sessionMcp.filter((item) => item !== id),
       });
-      toast.success("MCP-сервер удалён");
+      toast.success(t("store.deleteMcpServerSuccess"));
     } catch (error) {
-      toast.error("Не удалось удалить MCP-сервер", {
+      toast.error(t("store.deleteMcpServerError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2046,7 +2083,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       await api.setBuiltinToolEnabled(id, enabled);
     } catch (error) {
       set({ builtinTools: previous });
-      toast.error("Не удалось переключить инструмент рантайма", {
+      toast.error(t("store.toggleBuiltinToolError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2068,7 +2105,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
     } catch (error) {
       set({ activeConnectionId: previousConnection, activeModelId: previousModel });
-      toast.error("Модель недоступна", {
+      toast.error(t("store.setModelError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2088,7 +2125,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
     } catch (error) {
       set({ thinkingLevel: previous });
-      toast.error("Не удалось сохранить уровень рассуждений", {
+      toast.error(t("store.setThinkingError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2108,7 +2145,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
     } catch (error) {
       set({ executionMode: previous });
-      toast.error("Не удалось сохранить режим выполнения", {
+      toast.error(t("store.setExecutionModeError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2122,7 +2159,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (oversized.length) toastOversized(oversized);
       if (next.length !== get().attachments.length) set({ attachments: next });
     } catch (error) {
-      toast.error("Не удалось прикрепить файл", {
+      toast.error(t("store.attachFileError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2133,7 +2170,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const { accepted, rejected } = await api.describeAttachments(paths);
       if (rejected.length) {
-        toast.error("Часть файлов не прикреплена", {
+        toast.error(t("store.someFilesRejected"), {
           description: rejected
             .map((entry) => `${entry.path.split(/[\\/]/).pop() ?? entry.path} — ${entry.reason}`)
             .join("; "),
@@ -2143,7 +2180,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (oversized.length) toastOversized(oversized);
       if (next.length !== get().attachments.length) set({ attachments: next });
     } catch (error) {
-      toast.error("Не удалось прикрепить файл", {
+      toast.error(t("store.attachFileError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2157,7 +2194,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       const pi = await api.getPiStatus();
       set({ pi });
     } catch (error) {
-      toast.error("Не удалось проверить pi", {
+      toast.error(t("store.refreshRuntimeError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2198,10 +2235,10 @@ export const useApp = create<AppStore>()((set, get) => ({
     if (!sessionId) return;
     try {
       await api.compactSessionContext(sessionId);
-      toast.success("pi выполнит компакцию активного контекста");
+      toast.success(t("store.compactContextSuccess"));
       await get().refreshContextStats(sessionId);
     } catch (error) {
-      toast.error("Компакция недоступна", {
+      toast.error(t("store.compactContextError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2264,7 +2301,7 @@ export function handlePiEvent(
   // the background, because its warm context (and MCP connections) just went
   // away and the next prompt pays a cold start.
   if (event.type === "context_restarted") {
-    toast.warning("Контекст перезапущен", { description: event.reason });
+    toast.warning(t("store.contextRestarted"), { description: event.reason });
     void get().refreshContextStats(sessionId);
   }
 
@@ -2408,7 +2445,7 @@ export function handlePiEvent(
       // The notice was raised above, before the transcript handling.
       break;
     case "error":
-      toast.error("Ошибка агента", { description: event.message });
+      toast.error(t("store.agentError"), { description: event.message });
       // Annotation, not an ending: keep the row streaming so the rest of the
       // answer still lands; `done` settles the final status.
       patchStream((message) => ({
@@ -2443,7 +2480,7 @@ export function handlePiEvent(
         .catch((error) => {
           // The turn is already settled; only the sidebar refresh failed. Say so
           // instead of leaving an unhandled rejection in the console.
-          toast.error("Не удалось обновить список чатов", {
+          toast.error(t("store.refreshSessionsError"), {
             description: error instanceof Error ? error.message : String(error),
           });
         });

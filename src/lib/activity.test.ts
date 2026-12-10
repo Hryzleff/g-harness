@@ -1,12 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { activityItems, currentActionLabel, isTaskTool, summarizeActivity } from "./activity";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  activityItems,
+  currentActionLabel,
+  formatDuration,
+  isTaskTool,
+  summarizeActivity,
+  toolServerLabel,
+} from "./activity";
+import { setLocale } from "./i18n";
 import type { ChatMessage, ToolCall } from "./types";
+
+afterEach(() => {
+  setLocale("en");
+});
 
 function call(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
     id: "c1",
     serverId: "pi",
-    serverName: "pi · built-in tool",
+    serverName: "Built-in",
     toolName: "bash",
     args: { command: 'cd "C:/p" && cargo test --lib' },
     status: "success",
@@ -115,11 +127,34 @@ describe("summarizeActivity", () => {
     expect(summary!.actions).toBe(4);
     expect(summary!.groups).toEqual([
       { label: "bash", count: 3 },
-      { label: "чтения", count: 1 },
+      { label: "read", count: 1 },
     ]);
     expect(summary!.errors).toBe(1);
     expect(summary!.running).toBe(false);
-    expect(summary!.label).toBe("4 действия · 3 bash, 1 чтения · 1 ошибка · 42.0 с");
+    expect(summary!.label).toBe("4 actions · 3 bash, 1 read · 1 error · 42.0s");
+  });
+
+  it("localizes summary, plurals, and duration for Russian locale", () => {
+    setLocale("ru");
+    const summary = summarizeActivity(
+      message({
+        toolCalls: [
+          call({ id: "c1", durationMs: 20_000 }),
+          call({ id: "c2", durationMs: 20_000 }),
+          call({ id: "c3", toolName: "read", args: { path: "a.ts" }, durationMs: 0 }),
+          call({ id: "c4", toolName: "grep", args: { pattern: "x" }, durationMs: 0 }),
+          call({ id: "c5", toolName: "bash", status: "error", durationMs: 2000 }),
+        ],
+      }),
+    );
+    expect(summary).not.toBeNull();
+    expect(summary!.groups).toEqual([
+      { label: "bash", count: 3 },
+      { label: "чтения", count: 2 },
+    ]);
+    expect(summary!.label).toBe("5 действий · 3 bash, 2 чтения · 1 ошибка · 42.0 с");
+    expect(formatDuration(12)).toBe("12 мс");
+    expect(formatDuration(65_000)).toBe("1 мин 5 с");
   });
 
   it("counts notes as steps and reports a live run", () => {
@@ -144,7 +179,7 @@ describe("summarizeActivity", () => {
     );
 
     expect(summary!.steps).toBe(1);
-    expect(summary!.label).toBe("1 действие · 1 bash · 1.0 с");
+    expect(summary!.label).toBe("1 action · 1 bash · 1.0s");
   });
 
   it("says nothing about a turn that only thought", () => {
@@ -181,5 +216,25 @@ describe("isTaskTool", () => {
     expect(isTaskTool(call({ toolName: "codemode" }))).toBe(true);
     expect(isTaskTool(call({ toolName: "query", serverId: "db" }))).toBe(true);
     expect(isTaskTool(call({ toolName: "read" }))).toBe(false);
+  });
+});
+
+describe("toolServerLabel and formatDuration", () => {
+  it("formats durations for English default locale", () => {
+    expect(formatDuration(12)).toBe("12 ms");
+    expect(formatDuration(3_400)).toBe("3.4s");
+    expect(formatDuration(125_000)).toBe("2m 5s");
+  });
+
+  it("localizes built-in tool server labels and preserves MCP names", () => {
+    expect(toolServerLabel(call({ serverId: "pi", serverName: "Built-in" }))).toBe("Built-in");
+    expect(toolServerLabel(call({ serverId: "other", serverName: "pi · built-in tool" }))).toBe(
+      "Built-in",
+    );
+    expect(toolServerLabel(call({ serverId: "db", serverName: "Postgres" }))).toBe("Postgres");
+
+    setLocale("ru");
+    expect(toolServerLabel(call({ serverId: "pi", serverName: "Built-in" }))).toBe("Встроенный");
+    expect(toolServerLabel(call({ serverId: "db", serverName: "Postgres" }))).toBe("Postgres");
   });
 });

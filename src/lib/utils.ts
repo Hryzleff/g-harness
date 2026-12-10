@@ -1,28 +1,46 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { getLocale, t, type Locale } from "./i18n";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-const rtf = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
+function intlLocale(locale: Locale = getLocale()): string {
+  return locale === "ru" ? "ru-RU" : "en-US";
+}
 
-export function relativeTime(iso: string): string {
+export function relativeTime(iso: string, locale: Locale = getLocale()): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const diff = (date.getTime() - Date.now()) / 1000;
   const abs = Math.abs(diff);
-  if (abs < 60) return "только что";
-  if (abs < 3600) return rtf.format(Math.round(diff / 60), "minute");
-  if (abs < 86_400) return rtf.format(Math.round(diff / 3600), "hour");
-  if (abs < 604_800) return rtf.format(Math.round(diff / 86_400), "day");
-  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  if (abs < 60) return t("utils.time.justNow", undefined, locale);
+  if (abs < 3600) {
+    const count = Math.max(1, Math.round(abs / 60));
+    return diff <= 0
+      ? t("utils.time.minutesAgo", { count }, locale)
+      : t("utils.time.inMinutes", { count }, locale);
+  }
+  if (abs < 86_400) {
+    const count = Math.max(1, Math.round(abs / 3600));
+    return diff <= 0
+      ? t("utils.time.hoursAgo", { count }, locale)
+      : t("utils.time.inHours", { count }, locale);
+  }
+  if (abs < 604_800) {
+    const count = Math.max(1, Math.round(abs / 86_400));
+    return diff <= 0
+      ? t("utils.time.daysAgo", { count }, locale)
+      : t("utils.time.inDays", { count }, locale);
+  }
+  return date.toLocaleDateString(intlLocale(locale), { day: "numeric", month: "short" });
 }
 
-export function formatTime(iso: string): string {
+export function formatTime(iso: string, locale: Locale = getLocale()): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(intlLocale(locale), { hour: "2-digit", minute: "2-digit" });
 }
 
 /** Compact token count: 8600 -> 8.6k, 1_000_000 -> 1.0M. */
@@ -43,16 +61,21 @@ export function formatShare(value: number | null | undefined): string {
   return `${Math.round(value)}%`;
 }
 
-export function formatNumber(value: unknown): string {
+export function formatNumber(value: unknown, locale: Locale = getLocale()): string {
   if (typeof value === "number" && Number.isFinite(value)) {
-    return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value);
+    return new Intl.NumberFormat(intlLocale(locale), { maximumFractionDigits: 2 }).format(value);
   }
   return value == null ? "—" : String(value);
 }
 
-export function formatBytes(size: number): string {
+export function formatBytes(size: number, locale: Locale = getLocale()): string {
   if (!size) return "—";
-  const units = ["Б", "КБ", "МБ", "ГБ"];
+  const units = [
+    t("utils.bytes.b", undefined, locale),
+    t("utils.bytes.kb", undefined, locale),
+    t("utils.bytes.mb", undefined, locale),
+    t("utils.bytes.gb", undefined, locale),
+  ];
   let value = size;
   let index = 0;
   while (value >= 1024 && index < units.length - 1) {

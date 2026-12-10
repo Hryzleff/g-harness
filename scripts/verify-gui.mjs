@@ -295,7 +295,7 @@ try {
   await page.waitForLoadState("domcontentloaded").catch(() => {});
 
   try {
-    await page.getByText("Подключите модель").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Connect a model").first().waitFor({ timeout: 30_000 });
   } catch (error) {
     console.error(`[gui] url=${page.url()}`);
     const body = await page.locator("body").innerText().catch(() => "");
@@ -307,23 +307,23 @@ try {
     }
     throw error;
   }
-  await page.getByRole("button", { name: "Добавить подключение" }).click();
+  await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByRole("button", { name: "Custom", exact: true }).click();
   await page.getByPlaceholder("Ollama Cloud").fill("Loopback E2E");
   await page.locator("select").nth(0).selectOption("custom");
   await page.locator("select").nth(1).selectOption("openai-completions");
   await page.getByPlaceholder("https://ollama.com/v1").fill(modelUrl);
-  await page.getByPlaceholder(/Необязательно/).fill("128000");
+  await page.getByPlaceholder(/Optional/).fill("128000");
   await page.getByPlaceholder("sk-...").fill("test-key");
-  const modelInput = page.getByPlaceholder("Добавить ID модели вручную");
+  const modelInput = page.getByPlaceholder("Add model ID manually");
   await modelInput.fill(MODEL);
   await modelInput.press("Enter");
-  await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
   await page.getByText("Loopback E2E").first().waitFor({ timeout: 20_000 });
-  await page.getByRole("button", { name: "Закрыть" }).first().click();
+  await page.getByRole("button", { name: "Close" }).first().click();
 
-  await page.getByRole("button", { name: "Создать проект" }).click();
-  const projectInput = page.getByPlaceholder("Название проекта");
+  await page.getByRole("button", { name: "Create project" }).click();
+  const projectInput = page.getByPlaceholder("Project name");
   await projectInput.fill("GUI E2E");
   await projectInput.press("Enter");
   await page.getByText("GUI E2E").first().waitFor({ timeout: 20_000 });
@@ -331,16 +331,16 @@ try {
   // Right-click must open the app's own menu, not the WebView2 browser menu.
   const projectRow = page.locator('aside [role="button"]', { hasText: "GUI E2E" }).first();
   await projectRow.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Новый чат в проекте" }).waitFor({ timeout: 10_000 });
-  await page.getByRole("menuitem", { name: "Настройки проекта" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("menuitem", { name: "New chat in project" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("menuitem", { name: "Project settings" }).waitFor({ timeout: 10_000 });
   await page.keyboard.press("Escape");
 
   // The frameless window is driven by our own title bar.
-  await page.getByRole("button", { name: "Свернуть окно" }).waitFor({ timeout: 10_000 });
-  await page.getByRole("button", { name: "Развернуть окно" }).click();
-  await page.getByRole("button", { name: "Восстановить окно" }).waitFor({ timeout: 10_000 });
-  await page.getByRole("button", { name: "Восстановить окно" }).click();
-  await page.getByRole("button", { name: "Развернуть окно" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Minimize window" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Maximize window" }).click();
+  await page.getByRole("button", { name: "Restore window" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Restore window" }).click();
+  await page.getByRole("button", { name: "Maximize window" }).waitFor({ timeout: 10_000 });
   const maximized = await page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("plugin:window|is_maximized"),
   );
@@ -351,12 +351,12 @@ try {
   const isMaximized = () =>
     page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:window|is_maximized"));
   await dragStrip.dblclick({ position: { x: 600, y: 18 } });
-  await page.getByRole("button", { name: "Восстановить окно" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Restore window" }).waitFor({ timeout: 10_000 });
   if ((await isMaximized()) !== true) {
     throw new Error("A double click on the drag region did not maximize the window");
   }
-  await page.getByRole("button", { name: "Восстановить окно" }).click();
-  await page.getByRole("button", { name: "Развернуть окно" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Restore window" }).click();
+  await page.getByRole("button", { name: "Maximize window" }).waitFor({ timeout: 10_000 });
 
   const projectId = await page.evaluate(async () => {
     const data = await window.__TAURI_INTERNALS__.invoke("get_bootstrap");
@@ -377,16 +377,16 @@ try {
   await page.locator("#composer-input").waitFor({ timeout: 30_000 });
 
   await page.locator("#composer-input").fill("Write e2e.txt with GUI content");
-  await page.getByRole("button", { name: "Отправить" }).click();
+  await page.getByRole("button", { name: "Send" }).click();
   // The whole turn is one collapsed block: the intermediate comment is inside
   // it, and the approval is outside, so it never needs an expansion to be seen.
   const activity = page.locator('[data-testid="activity-toggle"]').first();
   await activity.waitFor({ timeout: 60_000 });
-  await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
+  await page.getByText("requires approval").first().waitFor({ timeout: 60_000 });
   if ((await page.getByText("I will write the file first.").count()) !== 0) {
     throw new Error("The intermediate step leaked outside the collapsed activity block");
   }
-  await page.getByRole("button", { name: "Разрешить" }).click();
+  await page.getByRole("button", { name: "Allow" }).click();
 
   const written = join(projectDir, "e2e.txt");
   const writeDeadline = Date.now() + 30_000;
@@ -404,11 +404,11 @@ try {
   await page.getByText("write", { exact: true }).first().waitFor({ timeout: 30_000 });
 
   await page.locator("#composer-input").fill("/learn");
-  await page.getByRole("button", { name: "Отправить" }).click();
-  await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
-  // MCP servers and skills now live in one "Инструменты" popover, so the count
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Learning proposal").first().waitFor({ timeout: 60_000 });
+  // MCP servers and skills now live in one "Tools" popover, so the count
   // is read from its skills header instead of a standalone composer pill.
-  const toolsButton = page.getByRole("button", { name: /^Инструменты: \d+ активных$/ });
+  const toolsButton = page.getByRole("button", { name: /^Tools: \d+ active$/ });
   const countSkills = (label) => Number(label?.match(/(\d+)/)?.[1] ?? -1);
   const skillsCounter = page.locator('[data-testid="composer-skills-count"]');
   const readSkills = async () => {
@@ -420,8 +420,8 @@ try {
     return label;
   };
   const skillsBefore = await readSkills();
-  await page.getByRole("button", { name: /Применить выбранные \(4\)/ }).click();
-  await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: /Apply selected \(4\)/ }).click();
+  await page.getByText("Applied").first().waitFor({ timeout: 30_000 });
   let skillsAfter = skillsBefore;
   const skillDeadline = Date.now() + 30_000;
   while (Date.now() < skillDeadline && countSkills(skillsAfter) <= countSkills(skillsBefore)) {
@@ -442,13 +442,13 @@ try {
     return session.title;
   }, projectId);
   await page.getByText(sessionTitle, { exact: true }).first().click();
-  await page.getByText("Предложение обучения").first().waitFor({ timeout: 30_000 });
-  await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
-  if ((await page.getByRole("button", { name: /Применить выбранные/ }).count()) !== 0) {
+  await page.getByText("Learning proposal").first().waitFor({ timeout: 30_000 });
+  await page.getByText("Applied").first().waitFor({ timeout: 30_000 });
+  if ((await page.getByRole("button", { name: /Apply selected/ }).count()) !== 0) {
     throw new Error("The apply button returned after a reload");
   }
 
-  await page.getByLabel("Настройки проекта GUI E2E").click();
+  await page.getByLabel("Settings for project GUI E2E").click();
   await page.locator("#project-rules textarea").waitFor({ timeout: 20_000 });
   const rules = await page.locator("#project-rules textarea").inputValue();
   if (!rules.includes(PROJECT_RULE) || !rules.includes(PROJECT_RULE_2)) {
@@ -457,10 +457,10 @@ try {
   await page.getByText(SKILL_NAME).first().waitFor({ timeout: 20_000 });
   await page.getByText(GLOBAL_SKILL_NAME).first().waitFor({ timeout: 20_000 });
 
-  await page.getByRole("button", { name: "К чатам" }).click();
+  await page.getByRole("button", { name: "To chats" }).click();
   await page.locator("#composer-input").waitFor({ state: "visible", timeout: 20_000 });
   await page.locator("#composer-input").fill("verify");
-  await page.getByRole("button", { name: "Отправить" }).click();
+  await page.getByRole("button", { name: "Send" }).click();
   const verifyDeadline = Date.now() + 60_000;
   while (Date.now() < verifyDeadline) {
     if (requests.some((request) => lastUser(request).trim() === "verify")) break;
@@ -469,17 +469,17 @@ try {
   if (!requests.some((request) => lastUser(request).trim() === "verify")) {
     throw new Error("The verify prompt never reached the loopback model");
   }
-  await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Разрешить" }).click();
+  await page.getByText("requires approval").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Allow" }).click();
   await page.getByText("verified").first().waitFor({ timeout: 60_000 });
 
   // The command shows up in the composer pill and opens its full log in the
   // right-hand output panel.
-  const taskPill = page.getByRole("button", { name: /^Задачи чата: / });
+  const taskPill = page.getByRole("button", { name: /^Chat tasks: / });
   await taskPill.waitFor({ timeout: 30_000 });
   await taskPill.click();
   await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
-  await page.getByText("Вывод задач").first().waitFor({ timeout: 30_000 });
+  await page.getByText("Task Output").first().waitFor({ timeout: 30_000 });
   await page.getByText("gui-log").first().waitFor({ timeout: 30_000 });
 
   // --- resizable panels -----------------------------------------------------
@@ -519,8 +519,8 @@ try {
     );
   }
 
-  await page.getByRole("button", { name: "Закрыть панель вывода" }).click();
-  await page.getByText("Вывод задач").first().waitFor({ state: "detached", timeout: 10_000 });
+  await page.getByRole("button", { name: "Close output panel" }).click();
+  await page.getByText("Task Output").first().waitFor({ state: "detached", timeout: 10_000 });
 
   const sidebarBefore = await boxOf("sidebar");
   const brandBefore = await boxOf("titlebar-brand");
@@ -586,10 +586,10 @@ try {
       { name: event, body: payload },
     );
   await emitDrag("tauri://drag-enter", { paths: [droppedPath], position: { x: 40, y: 40 } });
-  await page.getByText("Отпустите файлы, чтобы приложить").waitFor({ timeout: 10_000 });
+  await page.getByText("Drop files to attach").waitFor({ timeout: 10_000 });
   await emitDrag("tauri://drag-drop", { paths: [droppedPath], position: { x: 40, y: 40 } });
   await page.getByText("seed.txt", { exact: true }).first().waitFor({ timeout: 10_000 });
-  if ((await page.getByText("Отпустите файлы, чтобы приложить").count()) !== 0) {
+  if ((await page.getByText("Drop files to attach").count()) !== 0) {
     throw new Error("The drop hint stayed visible after the drop");
   }
 
@@ -617,15 +617,15 @@ try {
       `The sidebar came back at ${reloadedSidebar.width} px, not ${persistedSidebar}`,
     );
   }
-  const reloadedPill = page.getByRole("button", { name: /^Задачи чата: / });
+  const reloadedPill = page.getByRole("button", { name: /^Chat tasks: / });
   // The command pill only tracks live turns; a history-loaded chat opens the
-  // same drawer through the activity row's «Лог» button.
+  // same drawer through the activity row's "Log" button.
   if ((await reloadedPill.count()) > 0) {
     await reloadedPill.click();
     await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
   } else {
     await page.locator('[data-testid="activity-toggle"]').last().click();
-    await page.getByRole("button", { name: "Лог" }).last().click();
+    await page.getByRole("button", { name: "Log" }).last().click();
   }
   const reloadedDrawer = await boxOf("task-drawer");
   if (Math.abs(reloadedDrawer.width - drawerAfter.width) > 2) {
@@ -633,7 +633,17 @@ try {
       `The task drawer came back at ${reloadedDrawer.width} px, not ${drawerAfter.width}`,
     );
   }
-  await page.getByRole("button", { name: "Закрыть панель вывода" }).click();
+  await page.getByRole("button", { name: "Close output panel" }).click();
+
+  // --- EN <-> RU live language switch & SQLite persistence ------------------
+  await page.locator("aside button", { hasText: "Local profile" }).first().click();
+  await page.getByRole("menuitem", { name: /Language: English/ }).click();
+  await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 10_000 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 20_000 });
+  await page.locator("aside button", { hasText: "Local profile" }).first().click();
+  await page.getByRole("menuitem", { name: /Язык: Русский/ }).click();
+  await page.getByRole("button", { name: "New chat Ctrl N" }).waitFor({ timeout: 10_000 });
 
   console.log(
     JSON.stringify(
@@ -649,8 +659,9 @@ try {
           restored: true,
           doubleClick: "drag region maximizes and the restore button brings it back",
         },
-        contextMenu: { project: ["Новый чат в проекте", "Настройки проекта"] },
+        contextMenu: { project: ["New chat in project", "Project settings"] },
         dragDrop: { hint: "shown on enter", attached: "seed.txt" },
+        i18n: { default: "en", switchedAndPersisted: "ru", restored: "en" },
         panelResize: {
           sidebar: { from: sidebarBefore.width, to: sidebarAfter.width, reset: 288 },
           taskDrawer: { from: drawerBefore.width, to: drawerAfter.width },

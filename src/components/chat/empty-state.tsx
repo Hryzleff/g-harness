@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -26,6 +27,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function EmptyState() {
+  const { t } = useT();
   const templates = useApp((state) => state.templates);
   const servers = useApp((state) => state.servers);
   const projects = useApp((state) => state.projects);
@@ -43,14 +45,14 @@ export function EmptyState() {
           <Folder className="size-4" />
         </div>
         <h1 className="mt-4 text-[1.5rem] font-semibold tracking-[-0.03em] text-foreground">
-          Подключите модель
+          {t("empty.connect.title")}
         </h1>
         <p className="mt-2 max-w-[26rem] text-[0.9375rem] leading-[1.7] text-muted-foreground">
-          Добавьте провайдера, Base URL и модель. Настройки хранятся локально в SQLite.
+          {t("empty.connect.description")}
         </p>
         <Button className="mt-4" size="sm" onClick={() => openPanel("settings")}>
           <Plus className="size-3.5" />
-          Добавить подключение
+          {t("empty.connect.action")}
         </Button>
       </div>
     );
@@ -62,16 +64,15 @@ export function EmptyState() {
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={project ? "info" : "muted"} radius="full" size="sm" className="gap-1.5">
             <Folder className="size-3.5" />
-            {project ? project.name : "Вне проектов"}
+            {project ? project.name : t("empty.noProject")}
           </Badge>
         </div>
 
         <h1 className="mt-5 text-[1.875rem] font-semibold leading-[1.15] tracking-[-0.035em] text-foreground">
-          Новый диалог
+          {t("empty.title")}
         </h1>
         <p className="mt-2.5 max-w-[37.5rem] text-[0.9375rem] leading-[1.7] text-muted-foreground">
-          Опишите задачу, приложите файл или выберите шаблон. Агент работает через pi и
-          подключённые инструменты проекта.
+          {t("empty.description")}
         </p>
       </div>
 
@@ -127,7 +128,7 @@ export function EmptyState() {
       <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground/65">
         <span className="flex items-center gap-1.5">
           <LockKeyhole className="size-3.5" />
-          Ключи хранятся локально
+          {t("empty.footer.localKeys")}
         </span>
         <span className="hidden h-3 w-px bg-border sm:block" />
         <button
@@ -135,7 +136,7 @@ export function EmptyState() {
           onClick={() => openPanel("mcp")}
           className="inline-flex min-h-6 items-center transition-colors hover:text-foreground"
         >
-          MCP-серверы
+          {t("empty.footer.mcpServers")}
         </button>
         <span className="hidden h-3 w-px bg-border sm:block" />
         <button
@@ -143,7 +144,7 @@ export function EmptyState() {
           onClick={() => openPanel("settings")}
           className="inline-flex min-h-6 items-center transition-colors hover:text-foreground"
         >
-          Аудит вызовов — в истории чатов
+          {t("empty.footer.audit")}
         </button>
       </div>
 
@@ -151,12 +152,14 @@ export function EmptyState() {
         <span className="flex size-5 items-center justify-center rounded border border-border/70 bg-card/40 font-mono text-xs">
           /
         </span>
-        <span>слэш-команды:</span>
-        {[
-          ["goal", "цель сессии"],
-          ["btw", "побочный вопрос"],
-          ["learn", "закрепить поведение"],
-        ].map(([name, hint]) => (
+        <span>{t("empty.slash.label")}</span>
+        {(
+          [
+            ["goal", t("empty.slash.goal")],
+            ["btw", t("empty.slash.btw")],
+            ["learn", t("empty.slash.learn")],
+          ] as const
+        ).map(([name, hint]) => (
           <button
             key={name}
             type="button"

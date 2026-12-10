@@ -3,6 +3,7 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { LogoMark } from "@/components/brand/logo";
 import { isTauri } from "@/lib/api";
+import { useT } from "@/lib/i18n";
 import { TITLEBAR_HEIGHT_CLASS } from "@/lib/layout";
 import { clampSidebarWidth } from "@/lib/panel-widths";
 import { useApp } from "@/lib/store";
@@ -52,6 +53,7 @@ export function TitleBar() {
 }
 
 function WindowControls() {
+  const { t } = useT();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -99,8 +101,8 @@ function WindowControls() {
         type="button"
         className={control}
         onClick={() => void window.minimize()}
-        aria-label="Свернуть окно"
-        title="Свернуть"
+        aria-label={t("titlebar.minimizeWindow")}
+        title={t("titlebar.minimize")}
       >
         <Minus className="size-3.5" />
       </button>
@@ -111,8 +113,8 @@ function WindowControls() {
           // `onResized` above updates the icon once the OS applied the change.
           void window.toggleMaximize();
         }}
-        aria-label={maximized ? "Восстановить окно" : "Развернуть окно"}
-        title={maximized ? "Восстановить" : "Развернуть"}
+        aria-label={maximized ? t("titlebar.restoreWindow") : t("titlebar.maximizeWindow")}
+        title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
       >
         {maximized ? <Copy className="size-3" /> : <Square className="size-3" />}
       </button>
@@ -120,8 +122,8 @@ function WindowControls() {
         type="button"
         className="flex w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
         onClick={() => void window.close()}
-        aria-label="Закрыть окно"
-        title="Закрыть"
+        aria-label={t("titlebar.closeWindow")}
+        title={t("titlebar.close")}
       >
         <X className="size-3.5" />
       </button>

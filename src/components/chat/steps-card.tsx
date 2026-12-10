@@ -1,25 +1,43 @@
 import { AlertTriangle, Check, Circle, Loader2, Minus } from "lucide-react";
+import { stepsProgress } from "@/lib/activity";
+import { useT } from "@/lib/i18n";
 import type { PlanStep } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { stepsProgress } from "@/lib/activity";
 
 function StepMarker({ status }: { status: string }) {
+  const { t } = useT();
   switch (status) {
     case "done":
-      return <Check className="size-3.5 shrink-0 text-success" aria-label="Готово" />;
+      return (
+        <Check className="size-3.5 shrink-0 text-success" aria-label={t("steps.status.done")} />
+      );
     case "in_progress":
       return (
-        <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-label="В работе" />
+        <Loader2
+          className="size-3.5 shrink-0 animate-spin text-info"
+          aria-label={t("steps.status.inProgress")}
+        />
       );
     case "failed":
       return (
-        <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-label="Ошибка" />
+        <AlertTriangle
+          className="size-3.5 shrink-0 text-destructive"
+          aria-label={t("steps.status.failed")}
+        />
       );
     case "skipped":
-      return <Minus className="size-3.5 shrink-0 text-muted-foreground/40" aria-label="Пропущен" />;
+      return (
+        <Minus
+          className="size-3.5 shrink-0 text-muted-foreground/40"
+          aria-label={t("steps.status.skipped")}
+        />
+      );
     default:
       return (
-        <Circle className="size-3.5 shrink-0 text-muted-foreground/30" aria-label="Ожидает" />
+        <Circle
+          className="size-3.5 shrink-0 text-muted-foreground/30"
+          aria-label={t("steps.status.pending")}
+        />
       );
   }
 }
@@ -29,12 +47,13 @@ function StepMarker({ status }: { status: string }) {
  * the current turn, so it renders above the activity and above the answer.
  */
 export function StepsCard({ steps }: { steps: PlanStep[] }) {
+  const { t } = useT();
   if (steps.length === 0) return null;
   const { done, total } = stepsProgress(steps);
   return (
     <div className="mb-2.5 overflow-hidden rounded-lg border border-border/80 bg-card/35">
       <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
-        <span className="text-[0.8125rem] font-medium text-foreground/90">Чеклист</span>
+        <span className="text-[0.8125rem] font-medium text-foreground/90">{t("steps.title")}</span>
         <span className="font-mono text-xs text-muted-foreground/60">
           {done}/{total}
         </span>

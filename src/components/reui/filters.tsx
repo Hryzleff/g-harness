@@ -1,3 +1,4 @@
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export type FilterOption = {
@@ -19,10 +20,11 @@ export function FilterChips({
   options,
   value,
   onChange,
-  allLabel = "Все",
+  allLabel,
   total,
   className,
 }: FilterChipsProps) {
+  const { t } = useT();
   const derivedTotal = options.reduce((sum, option) => sum + (option.count ?? 0), 0);
   const totalCount = total ?? derivedTotal;
   return (
@@ -37,7 +39,7 @@ export function FilterChips({
             : "border-border bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
-        {allLabel}
+        {allLabel ?? t("filters.all")}
         {totalCount > 0 ? <span className="font-mono text-xs opacity-70">{totalCount}</span> : null}
       </button>
       {options.map((option) => {

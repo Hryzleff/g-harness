@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { OAuthEvent } from "./types";
 
 export type OAuthCardState = {
@@ -53,12 +54,12 @@ export function applyOAuthEvent(
 export function oauthStatusLabel(status: OAuthCardState["status"]): string {
   switch (status) {
     case "running":
-      return "вход…";
+      return t("oauth.status.running");
     case "ready":
-      return "подключено";
+      return t("oauth.status.ready");
     case "error":
-      return "ошибка";
+      return t("oauth.status.error");
     default:
-      return "OAuth";
+      return t("oauth.status.idle");
   }
 }

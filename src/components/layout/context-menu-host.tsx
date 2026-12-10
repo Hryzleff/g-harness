@@ -33,6 +33,7 @@ import {
   useContextMenuStore,
   type MenuItem,
 } from "@/lib/context-menu";
+import { t, useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { copyText } from "@/lib/utils";
 
@@ -88,6 +89,7 @@ function replaceComposerRange(start: number, end: number, insert: string): void 
  * real desktop menu, while Escape, outside click and Arrow keys come for free.
  */
 export function ContextMenuHost() {
+  const { t: translate } = useT();
   const menu = useContextMenuStore((state) => state.menu);
   const close = useContextMenuStore((state) => state.close);
   const projects = useApp((state) => state.projects);
@@ -166,11 +168,13 @@ export function ContextMenuHost() {
       case "message": {
         const value = item.id === "copy-selection" ? selectionText : target.text;
         if (!value) {
-          toast.error("Нечего копировать", { description: "Выделите текст сообщения." });
+          toast.error(translate("contextMenu.nothingToCopy"), {
+            description: translate("contextMenu.selectMessageText"),
+          });
           return;
         }
         const ok = await copyText(value);
-        if (!ok) toast.error("Не удалось скопировать текст");
+        if (!ok) toast.error(translate("contextMenu.copyFailed"));
         return;
       }
       case "composer":
@@ -221,19 +225,23 @@ export function ContextMenuHost() {
         onOpenChange={(open) => {
           if (!open) setRename(null);
         }}
-        title={rename?.kind === "project" ? "Переименовать проект" : "Переименовать чат"}
+        title={
+          rename?.kind === "project"
+            ? translate("contextMenu.renameProjectTitle")
+            : translate("contextMenu.renameChatTitle")
+        }
         description={
           rename?.kind === "project"
-            ? "Название видно в сайдбаре и в шапке рабочей области."
-            : "Название заменит автоматический заголовок этого чата."
+            ? translate("contextMenu.renameProjectDescription")
+            : translate("contextMenu.renameChatDescription")
         }
         footer={
           <>
             <Button variant="ghost" size="sm" onClick={() => setRename(null)}>
-              Отмена
+              {translate("common.cancel")}
             </Button>
             <Button size="sm" onClick={submitRename}>
-              Сохранить
+              {translate("common.save")}
             </Button>
           </>
         }
@@ -246,16 +254,20 @@ export function ContextMenuHost() {
         onOpenChange={(open) => {
           if (!open) setConfirm(null);
         }}
-        title={confirm?.kind === "project" ? "Удалить проект?" : "Удалить чат?"}
+        title={
+          confirm?.kind === "project"
+            ? translate("contextMenu.deleteProjectTitle")
+            : translate("contextMenu.deleteChatTitle")
+        }
         description={
           confirm?.kind === "project"
-            ? `«${confirm.name}» и его правила, скиллы и привязки будут удалены. Чаты останутся, но станут разовыми.`
-            : `«${confirm?.name ?? ""}» будет удалён вместе с историей сообщений.`
+            ? translate("contextMenu.deleteProjectDescription", { name: confirm.name })
+            : translate("contextMenu.deleteChatDescription", { name: confirm?.name ?? "" })
         }
         footer={
           <>
             <Button variant="ghost" size="sm" onClick={() => setConfirm(null)}>
-              Отмена
+              {translate("common.cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -270,7 +282,7 @@ export function ContextMenuHost() {
                 ).then(() => setConfirm(null));
               }}
             >
-              Удалить
+              {translate("common.delete")}
             </Button>
           </>
         }
@@ -334,6 +346,7 @@ function RenameInput({
   onChange: (state: RenameState | null) => void;
   onSubmit: () => void;
 }) {
+  const { t: translate } = useT();
   useEffect(() => {
     // The dialog mounts with an empty field; focusing it once is enough.
     const timer = window.setTimeout(() => {
@@ -356,7 +369,7 @@ function RenameInput({
           onSubmit();
         }
       }}
-      aria-label="Новое название"
+      aria-label={translate("contextMenu.newNameAria")}
       className="h-9"
     />
   );
@@ -374,13 +387,13 @@ async function runComposerItem(id: string): Promise<void> {
       return;
     case "copy": {
       const ok = await copyText(element.value.slice(start, end));
-      if (!ok) toast.error("Не удалось скопировать текст");
+      if (!ok) toast.error(t("contextMenu.copyFailed"));
       return;
     }
     case "cut": {
       const ok = await copyText(element.value.slice(start, end));
       if (!ok) {
-        toast.error("Не удалось вырезать текст");
+        toast.error(t("contextMenu.cutFailed"));
         return;
       }
       replaceComposerRange(start, end, "");
@@ -392,7 +405,7 @@ async function runComposerItem(id: string): Promise<void> {
         text = await navigator.clipboard.readText();
       } catch (error) {
         // Never insert a guessed value: the webview refused the clipboard.
-        toast.error("Вставка недоступна", {
+        toast.error(t("contextMenu.pasteUnavailable"), {
           description: error instanceof Error ? error.message : String(error),
         });
         return;

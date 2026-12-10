@@ -12,6 +12,7 @@ import type {
   Session,
   Skill,
 } from "./types";
+import { getLocale, setLocale, type Locale } from "./i18n";
 import { emptyRun } from "./session-runs";
 import { handlePiEvent, handlePiEvents, useApp } from "./store";
 
@@ -47,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   moveSessionToProject: vi.fn(),
   setGlobalRules: vi.fn(),
   setUiScale: vi.fn(),
+  setUiLocale: vi.fn(),
   getContextPreview: vi.fn(),
   getBootstrap: vi.fn(),
   applyLearningProposal: vi.fn(),
@@ -159,6 +161,7 @@ function bootstrapRow(overrides: Partial<Bootstrap> = {}): Bootstrap {
     userName: "",
     userRole: "",
     uiScale: 1,
+    uiLocale: "en",
     projects: [],
     skills: [],
     globalRulesMarkdown: "",
@@ -251,6 +254,7 @@ beforeEach(() => {
   mocks.listPrompts.mockResolvedValue([]);
   mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
   mocks.getContextPreview.mockResolvedValue(null);
+  setLocale("en");
   useApp.setState({
     runStates: {},
     activeSessionId: null,
@@ -267,6 +271,7 @@ beforeEach(() => {
     globalRules: "",
     appliedProposals: {},
     uiScale: 1,
+    uiLocale: "en",
   });
 });
 
@@ -1992,6 +1997,44 @@ describe("ui scale", () => {
     expect(saved).toBe(false);
     expect(mocks.setUiScale).toHaveBeenCalledWith(1.2);
     expect(useApp.getState().uiScale).toBe(1.1);
+  });
+});
+
+describe("ui locale", () => {
+  it("persists a valid locale and switches the active i18n locale", async () => {
+    mocks.setUiLocale.mockResolvedValue("ru");
+
+    const saved = await useApp.getState().setUiLocale("ru");
+
+    expect(saved).toBe(true);
+    expect(mocks.setUiLocale).toHaveBeenCalledWith("ru");
+    expect(useApp.getState().uiLocale).toBe("ru");
+    expect(getLocale()).toBe("ru");
+  });
+
+  it("rejects an unsupported locale without calling the backend", async () => {
+    useApp.setState({ uiLocale: "en" });
+    setLocale("en");
+
+    const saved = await useApp.getState().setUiLocale("de" as Locale);
+
+    expect(saved).toBe(false);
+    expect(mocks.setUiLocale).not.toHaveBeenCalled();
+    expect(useApp.getState().uiLocale).toBe("en");
+    expect(getLocale()).toBe("en");
+  });
+
+  it("keeps the previous locale when the backend rejects the write", async () => {
+    useApp.setState({ uiLocale: "en" });
+    setLocale("en");
+    mocks.setUiLocale.mockRejectedValue(new Error("denied"));
+
+    const saved = await useApp.getState().setUiLocale("ru");
+
+    expect(saved).toBe(false);
+    expect(mocks.setUiLocale).toHaveBeenCalledWith("ru");
+    expect(useApp.getState().uiLocale).toBe("en");
+    expect(getLocale()).toBe("en");
   });
 });
 

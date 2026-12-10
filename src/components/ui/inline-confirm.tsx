@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 function useArmed(timeoutMs = 4000) {
@@ -39,6 +40,7 @@ export function InlineConfirmButton({
   ariaLabel?: string;
   title?: string;
 }) {
+  const { t } = useT();
   const { armed, setArmed, containerRef } = useArmed();
   if (!armed) {
     return (
@@ -58,7 +60,7 @@ export function InlineConfirmButton({
   }
   return (
     <span ref={containerRef} className={cn("inline-flex items-center gap-1", confirmClassName)}>
-      <span className="text-xs text-warning/90">Подтвердить?</span>
+      <span className="text-xs text-warning/90">{t("confirm.prompt")}</span>
       <button
         type="button"
         onClick={(event) => {
@@ -68,7 +70,7 @@ export function InlineConfirmButton({
         }}
         className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
       >
-        Да
+        {t("confirm.yes")}
       </button>
       <button
         type="button"
@@ -78,7 +80,7 @@ export function InlineConfirmButton({
         }}
         className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
       >
-        Отмена
+        {t("common.cancel")}
       </button>
     </span>
   );
@@ -93,11 +95,12 @@ export function ConfirmActions({
   onCancel: () => void;
   className?: string;
 }) {
+  const { t } = useT();
   return (
     <span
       className={cn("inline-flex items-center gap-1 rounded border border-warning/25 bg-warning/10 px-1.5 py-0.5", className)}
     >
-      <span className="text-xs text-warning/90">Подтвердить?</span>
+      <span className="text-xs text-warning/90">{t("confirm.prompt")}</span>
       <button
         type="button"
         onClick={(event) => {
@@ -106,7 +109,7 @@ export function ConfirmActions({
         }}
         className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
       >
-        Да
+        {t("confirm.yes")}
       </button>
       <button
         type="button"
@@ -116,7 +119,7 @@ export function ConfirmActions({
         }}
         className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
       >
-        Отмена
+        {t("common.cancel")}
       </button>
     </span>
   );

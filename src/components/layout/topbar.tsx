@@ -3,11 +3,13 @@ import { Badge } from "@/components/reui/badge";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useT } from "@/lib/i18n";
 import { protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 export function Topbar() {
+  const { t } = useT();
   const sessions = useApp((state) => state.sessions);
   const activeSessionId = useApp((state) => state.activeSessionId);
   const activeProjectId = useApp((state) => state.activeProjectId);
@@ -46,16 +48,16 @@ export function Topbar() {
           className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
         >
           <Folder className="size-3.5 shrink-0" />
-          <span className="truncate">{project?.name ?? "Вне проектов"}</span>
+          <span className="truncate">{project?.name ?? t("common.outsideProjects")}</span>
         </button>
         <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/35" />
         <span className="truncate font-medium text-foreground/90">
           {projectSettingsId
-            ? "Настройки проекта"
-            : (session?.title ?? "Новый чат")}
+            ? t("topbar.projectSettings")
+            : (session?.title ?? t("common.newChat"))}
         </span>
         {!projectSettingsId && session?.goal ? (
-          <Tooltip content="Цель сессии подмешивается в system-{session}.md · нажмите, чтобы отредактировать">
+          <Tooltip content={t("topbar.goalTooltip")}>
             <div className="ml-1 flex h-6 max-w-[21.25rem] items-center gap-1 rounded-full border border-primary/25 bg-primary/10 pl-1.5 pr-0.5 text-xs text-primary/90">
               <Target className="size-3.5 shrink-0" />
               <button
@@ -69,7 +71,7 @@ export function Topbar() {
                 type="button"
                 onClick={() => void setGoal(null)}
                 className="flex size-5 shrink-0 items-center justify-center rounded-full text-primary/60 transition-colors hover:bg-primary/15 hover:text-primary"
-                aria-label="Снять цель сессии"
+                aria-label={t("topbar.clearGoal")}
               >
                 <X className="size-4" />
               </button>
@@ -101,7 +103,7 @@ export function Topbar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <Tooltip content={pi?.detail ?? "Статус pi неизвестен"}>
+        <Tooltip content={pi?.detail ?? t("topbar.engineUnknown")}>
           <div
             className={cn(
               "flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-xs",
@@ -116,12 +118,12 @@ export function Topbar() {
                 rpc ? "bg-success" : "bg-warning animate-pulse-dot",
               )}
             />
-            pi · {rpc ? "rpc" : "не готов"}
+            {rpc ? t("topbar.engineReady") : t("topbar.engineUnavailable")}
           </div>
         </Tooltip>
 
         <Tooltip
-          content={project?.folders[0] ?? "Рабочая папка не выбрана"}
+          content={project?.folders[0] ?? t("topbar.noWorkspaceFolder")}
         >
           <div className="hidden h-6 max-w-[17.5rem] items-center gap-1.5 rounded-full border border-border bg-card/40 px-2 font-mono text-xs text-muted-foreground lg:flex">
             <Folder className="size-3.5 shrink-0 text-muted-foreground/70" />
@@ -131,12 +133,12 @@ export function Topbar() {
 
         <div className="mx-0.5 h-4 w-px bg-border" />
         <ThemeToggle />
-        <Tooltip content="Настройки и безопасность">
+        <Tooltip content={t("topbar.settingsAndSecurity")}>
           <Button
             variant="ghost"
             size="icon-sm"
             onClick={() => openPanel("settings")}
-            aria-label="Настройки и безопасность"
+            aria-label={t("topbar.settingsAndSecurity")}
           >
             <Settings className="size-4" />
           </Button>

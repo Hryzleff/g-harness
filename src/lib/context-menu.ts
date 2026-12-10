@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { t } from "./i18n";
 
 /**
  * One desktop context menu for the whole app.
@@ -51,10 +52,10 @@ const MOVE_SUBMENU_PREFIX = "move-to:";
 
 export function projectMenuItems(): MenuItem[] {
   return [
-    { id: "new-chat", label: "Новый чат в проекте" },
-    { id: "project-settings", label: "Настройки проекта" },
-    { id: "rename-project", label: "Переименовать", separatorBefore: true },
-    { id: "delete-project", label: "Удалить проект", danger: true },
+    { id: "new-chat", label: t("contextMenu.newChatInProject") },
+    { id: "project-settings", label: t("contextMenu.projectSettings") },
+    { id: "rename-project", label: t("contextMenu.rename"), separatorBefore: true },
+    { id: "delete-project", label: t("contextMenu.deleteProject"), danger: true },
   ];
 }
 
@@ -65,18 +66,22 @@ export function chatMenuItems(
   const projects = options.projects ?? [];
   const others = projects.filter((project) => project.id !== target.projectId);
   const items: MenuItem[] = [
-    { id: "rename-chat", label: "Переименовать" },
+    { id: "rename-chat", label: t("contextMenu.rename") },
     {
       id: target.pinned ? "unpin" : "pin",
-      label: target.pinned ? "Открепить" : "Закрепить",
+      label: target.pinned ? t("contextMenu.unpin") : t("contextMenu.pin"),
     },
   ];
   if (others.length > 0) {
     items.push({
       id: "move-to",
-      label: "Перенести в проект",
+      label: t("contextMenu.moveToProject"),
       submenu: [
-        { id: `${MOVE_SUBMENU_PREFIX}none`, label: "Вне проектов", disabled: !target.projectId },
+        {
+          id: `${MOVE_SUBMENU_PREFIX}none`,
+          label: t("common.outsideProjects"),
+          disabled: !target.projectId,
+        },
         ...others.map((project) => ({
           id: `${MOVE_SUBMENU_PREFIX}${project.id}`,
           label: project.name,
@@ -84,14 +89,19 @@ export function chatMenuItems(
       ],
     });
   }
-  items.push({ id: "delete-chat", label: "Удалить чат", danger: true, separatorBefore: true });
+  items.push({
+    id: "delete-chat",
+    label: t("contextMenu.deleteChat"),
+    danger: true,
+    separatorBefore: true,
+  });
   return items;
 }
 
 export function messageMenuItems(options: ContextMenuOptions = {}): MenuItem[] {
-  const items: MenuItem[] = [{ id: "copy-text", label: "Копировать текст" }];
+  const items: MenuItem[] = [{ id: "copy-text", label: t("contextMenu.copyText") }];
   if (options.hasSelection) {
-    items.push({ id: "copy-selection", label: "Копировать выделенное" });
+    items.push({ id: "copy-selection", label: t("contextMenu.copySelection") });
   }
   return items;
 }
@@ -99,10 +109,10 @@ export function messageMenuItems(options: ContextMenuOptions = {}): MenuItem[] {
 export function composerMenuItems(options: ContextMenuOptions = {}): MenuItem[] {
   const hasSelection = options.hasSelection === true;
   return [
-    { id: "cut", label: "Вырезать", disabled: !hasSelection },
-    { id: "copy", label: "Копировать", disabled: !hasSelection },
-    { id: "paste", label: "Вставить" },
-    { id: "select-all", label: "Выделить всё", separatorBefore: true },
+    { id: "cut", label: t("contextMenu.cut"), disabled: !hasSelection },
+    { id: "copy", label: t("contextMenu.copy"), disabled: !hasSelection },
+    { id: "paste", label: t("contextMenu.paste") },
+    { id: "select-all", label: t("contextMenu.selectAll"), separatorBefore: true },
   ];
 }
 

@@ -25,6 +25,7 @@ import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
 import { skillMatchesFilter } from "@/lib/chat-skills";
 import type { ProjectSkillFilter } from "@/lib/chat-skills";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { defaultMaskingPolicy, THINKING_LEVELS } from "@/lib/types";
 import type {
@@ -49,56 +50,117 @@ type ProfileDraft = {
 };
 
 const EXECUTION_MODES = ["readonly", "manual", "smart", "auto"] as const;
-const EXECUTION_LABELS: Record<string, string> = {
-  readonly: "Только чтение",
-  manual: "Ручной",
-  smart: "Умный",
-  auto: "Авто",
-};
-const THINKING_LABELS: Record<string, string> = {
-  off: "Выключено",
-  minimal: "Минимальное",
-  low: "Низкое",
-  medium: "Среднее",
-  high: "Высокое",
-  xhigh: "Очень высокое",
-};
-const SKILL_FILTERS: Array<{ id: SkillFilter; label: string }> = [
-  { id: "all", label: "Все" },
-  { id: "active", label: "Активные" },
-  { id: "global", label: "Global" },
-  { id: "project", label: "Project" },
-  { id: "repo", label: "Repo" },
+const SKILL_FILTER_IDS: readonly SkillFilter[] = ["all", "active", "global", "project", "repo"];
+const MASKING_KEYS: readonly (keyof MaskingPolicy)[] = [
+  "secrets",
+  "email",
+  "phone",
+  "personalId",
 ];
 
-const MASKING_ROWS: Array<{
-  key: keyof MaskingPolicy;
-  label: string;
-  description: string;
-}> = [
-  {
-    key: "secrets",
-    label: "Секреты",
-    description: "Пароли, токены, API-ключи и строки подключения",
-  },
-  {
-    key: "email",
-    label: "Email",
-    description: "Адреса электронной почты",
-  },
-  {
-    key: "phone",
-    label: "Телефоны",
-    description: "Номера в российском формате, с +7 или 8",
-  },
-  {
-    key: "personalId",
-    label: "Личные идентификаторы",
-    description: "Длинные последовательности цифр: ИНН, СНИЛС, номера документов",
-  },
-];
+function executionLabel(t: ReturnType<typeof useT>["t"], mode: string): string {
+  switch (mode) {
+    case "readonly":
+      return t("project.execution.readonly");
+    case "manual":
+      return t("project.execution.manual");
+    case "smart":
+      return t("project.execution.smart");
+    case "auto":
+      return t("project.execution.auto");
+    default:
+      return mode;
+  }
+}
+
+function thinkingLabel(t: ReturnType<typeof useT>["t"], level: string): string {
+  switch (level) {
+    case "off":
+      return t("project.thinking.off");
+    case "minimal":
+      return t("project.thinking.minimal");
+    case "low":
+      return t("project.thinking.low");
+    case "medium":
+      return t("project.thinking.medium");
+    case "high":
+      return t("project.thinking.high");
+    case "xhigh":
+      return t("project.thinking.xhigh");
+    default:
+      return level;
+  }
+}
+
+function skillFilterLabel(t: ReturnType<typeof useT>["t"], filter: SkillFilter): string {
+  switch (filter) {
+    case "all":
+      return t("project.skills.filter.all");
+    case "active":
+      return t("project.skills.filter.active");
+    case "global":
+      return t("project.skills.filter.global");
+    case "project":
+      return t("project.skills.filter.project");
+    case "repo":
+      return t("project.skills.filter.repo");
+  }
+}
+
+function maskingRowCopy(
+  t: ReturnType<typeof useT>["t"],
+  key: keyof MaskingPolicy,
+): { label: string; description: string } {
+  switch (key) {
+    case "secrets":
+      return {
+        label: t("project.masking.secrets.label"),
+        description: t("project.masking.secrets.description"),
+      };
+    case "email":
+      return {
+        label: t("project.masking.email.label"),
+        description: t("project.masking.email.description"),
+      };
+    case "phone":
+      return {
+        label: t("project.masking.phone.label"),
+        description: t("project.masking.phone.description"),
+      };
+    case "personalId":
+      return {
+        label: t("project.masking.personalId.label"),
+        description: t("project.masking.personalId.description"),
+      };
+  }
+}
+
+function localizeBuiltinDescription(
+  t: ReturnType<typeof useT>["t"],
+  tool: { id: string; description: string },
+): string {
+  switch (tool.id) {
+    case "analyze_file":
+      return t("settings.builtin.tool.analyze_file");
+    case "list_files":
+      return t("settings.builtin.tool.list_files");
+    case "grep_project":
+      return t("settings.builtin.tool.grep_project");
+    case "search_sessions":
+      return t("settings.builtin.tool.search_sessions");
+    case "codemode":
+      return t("settings.builtin.tool.codemode");
+    default:
+      return tool.description;
+  }
+}
+
+function localizeBuiltinBadge(t: ReturnType<typeof useT>["t"], badge: string): string {
+  return badge === "Experimental" ? t("settings.builtin.badge.experimental") : badge;
+}
 
 export function ProjectSettingsView() {
+  const { t } = useT();
   const projectId = useApp((state) => state.projectSettingsId);
   const projects = useApp((state) => state.projects);
   const projectContexts = useApp((state) => state.projectContexts);
@@ -245,9 +307,9 @@ export function ProjectSettingsView() {
   if (!project) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-        <div className="text-sm text-muted-foreground">Проект не найден</div>
+        <div className="text-sm text-muted-foreground">{t("project.notFound")}</div>
         <Button variant="outline" size="sm" onClick={closeProjectSettings}>
-          Назад к чатам
+          {t("project.backToChats")}
         </Button>
       </div>
     );
@@ -270,7 +332,7 @@ export function ProjectSettingsView() {
       rulesTokenBudget: rulesBudget,
       customizationsTokenBudget: otherBudget,
     });
-    toast.success("Правила проекта сохранены");
+    toast.success(t("project.rules.savedToast"));
   };
 
   const addFolder = async () => {
@@ -280,7 +342,7 @@ export function ProjectSettingsView() {
 
   const saveProfile = async () => {
     if (profile.modelId && !profile.connectionId) {
-      setProfileError("Сначала выберите подключение по умолчанию для модели проекта.");
+      setProfileError(t("project.profile.errorSelectConnection"));
       return;
     }
     setProfileBusy(true);
@@ -337,7 +399,9 @@ export function ProjectSettingsView() {
       const toggled = await toggleProjectSkill(project.id, skill.id, enabled);
       if (!toggled) {
         setSkillsError(
-          enabled ? "Не удалось включить все скиллы" : "Не удалось выключить все скиллы",
+          enabled
+            ? t("project.skills.errorEnableAll")
+            : t("project.skills.errorDisableAll"),
         );
         return;
       }
@@ -411,25 +475,30 @@ export function ProjectSettingsView() {
       <div className="flex items-center gap-2 border-b border-border/60 px-5 py-2">
         <Button variant="ghost" size="sm" onClick={closeProjectSettings}>
           <ArrowLeft className="size-3.5" />
-          К чатам
+          {t("project.toChats")}
         </Button>
-        <span className="text-[0.8125rem] text-muted-foreground/50">Настройки проекта</span>
+        <span className="text-[0.8125rem] text-muted-foreground/50">
+          {t("project.headerTitle")}
+        </span>
       </div>
 
       <div className="flex flex-1 overflow-hidden">
         <nav className="hidden w-[14rem] shrink-0 overflow-y-auto border-r border-border/60 px-3 py-5 xl:block">
           <div className="mb-4 flex items-center gap-2 px-2 text-xs uppercase tracking-[0.12em] text-muted-foreground/50">
             <Settings2 className="size-3.5" />
-            Проект
+            {t("project.nav.heading")}
           </div>
-          <SettingsNavItem label="Общие" section="project-general" />
-          <SettingsNavItem label="Профиль" section="project-profile" />
-          <SettingsNavItem label="Папки" section="project-folders" />
-          <SettingsNavItem label="Кастомизации" section="project-customizations" />
-          <SettingsNavItem label="Маскирование" section="project-masking" />
-          <SettingsNavItem label="Правила" section="project-rules" />
-          <SettingsNavItem label="Скиллы" section="project-skills" />
-          <SettingsNavItem label="MCP-коннекторы" section="project-mcp" />
+          <SettingsNavItem label={t("project.nav.general")} section="project-general" />
+          <SettingsNavItem label={t("project.nav.profile")} section="project-profile" />
+          <SettingsNavItem label={t("project.nav.folders")} section="project-folders" />
+          <SettingsNavItem
+            label={t("project.nav.customizations")}
+            section="project-customizations"
+          />
+          <SettingsNavItem label={t("project.nav.masking")} section="project-masking" />
+          <SettingsNavItem label={t("project.nav.rules")} section="project-rules" />
+          <SettingsNavItem label={t("project.nav.skills")} section="project-skills" />
+          <SettingsNavItem label={t("project.nav.mcp")} section="project-mcp" />
         </nav>
 
         <div className="min-w-0 flex-1 overflow-y-auto">
@@ -462,7 +531,7 @@ export function ProjectSettingsView() {
                       type="button"
                       onClick={() => setEditingName(true)}
                       className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground/50 transition-colors hover:bg-accent hover:text-foreground"
-                      aria-label="Переименовать проект"
+                      aria-label={t("project.general.renameAria")}
                     >
                       <Pencil className="size-3.5" />
                     </button>
@@ -475,7 +544,7 @@ export function ProjectSettingsView() {
                         void updateProject(project.id, { description });
                       }
                     }}
-                    placeholder="Описание проекта"
+                    placeholder={t("project.general.descriptionPlaceholder")}
                     className="mt-1 w-full max-w-[35rem] bg-transparent text-sm text-muted-foreground outline-none placeholder:text-muted-foreground/40"
                   />
                 </div>
@@ -488,12 +557,12 @@ export function ProjectSettingsView() {
                     }}
                   >
                     <Plus className="size-3.5" />
-                    Новый чат в проекте
+                    {t("project.general.newChat")}
                   </Button>
                   <InlineConfirmButton
                     onConfirm={() => void deleteProject(project.id)}
                     className="flex size-7 items-center justify-center rounded text-muted-foreground/50 transition-colors hover:bg-destructive/10 hover:text-destructive"
-                    ariaLabel="Удалить проект"
+                    ariaLabel={t("project.general.deleteAria")}
                   >
                     <Trash2 className="size-3.5" />
                   </InlineConfirmButton>
@@ -503,21 +572,23 @@ export function ProjectSettingsView() {
 
             <section id="project-profile" className="mt-7 scroll-mt-6">
               <SectionTitle
-                title="Профиль"
-                description="Модель, мышление, режим выполнения и встроенные инструменты для новых чатов проекта"
+                title={t("project.profile.title")}
+                description={t("project.profile.description")}
               />
               <div className="mt-2 overflow-hidden rounded-lg border border-border/75 bg-card/40">
                 <div className="divide-y divide-border/50">
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm text-foreground/85">Подключение по умолчанию</div>
+                      <div className="text-sm text-foreground/85">
+                        {t("project.profile.connectionLabel")}
+                      </div>
                       <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                        «Как глобально» оставляет глобальное подключение.
+                        {t("project.profile.connectionDescription")}
                       </div>
                     </div>
                     <select
                       value={profile.connectionId}
-                      aria-label="Подключение по умолчанию"
+                      aria-label={t("project.profile.connectionLabel")}
                       onChange={(event) => {
                         const connectionId = event.target.value;
                         setProfile((current) => {
@@ -533,11 +604,15 @@ export function ProjectSettingsView() {
                       }}
                       className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
-                      <option value="" className="bg-popover">Как глобально</option>
+                      <option value="" className="bg-popover">
+                        {t("project.profile.sameAsGlobal")}
+                      </option>
                       {profile.connectionId &&
                       !modelConnections.some((item) => item.id === profile.connectionId) ? (
                         <option value={profile.connectionId} className="bg-popover">
-                          Недоступное подключение ({profile.connectionId})
+                          {t("project.profile.unavailableConnection", {
+                            id: profile.connectionId,
+                          })}
                         </option>
                       ) : null}
                       {modelConnections.map((connection) => (
@@ -550,24 +625,28 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm text-foreground/85">Модель по умолчанию</div>
+                      <div className="text-sm text-foreground/85">
+                        {t("project.profile.modelLabel")}
+                      </div>
                       <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                        Список моделей зависит от выбранного подключения.
+                        {t("project.profile.modelDescription")}
                       </div>
                     </div>
                     <select
                       value={profile.modelId}
-                      aria-label="Модель по умолчанию"
+                      aria-label={t("project.profile.modelLabel")}
                       disabled={!profile.connectionId && !profile.modelId}
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, modelId: event.target.value }))
                       }
                       className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <option value="" className="bg-popover">Как глобально</option>
+                      <option value="" className="bg-popover">
+                        {t("project.profile.sameAsGlobal")}
+                      </option>
                       {profile.modelId && !profileModels.includes(profile.modelId) ? (
                         <option value={profile.modelId} className="bg-popover">
-                          Недоступная модель ({profile.modelId})
+                          {t("project.profile.unavailableModel", { id: profile.modelId })}
                         </option>
                       ) : null}
                       {profileModels.map((model) => (
@@ -580,29 +659,35 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm text-foreground/85">Уровень мышления</div>
+                      <div className="text-sm text-foreground/85">
+                        {t("project.profile.thinkingLabel")}
+                      </div>
                       <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                        «Как глобально» использует глобальный уровень.
+                        {t("project.profile.thinkingDescription")}
                       </div>
                     </div>
                     <select
                       value={profile.thinking}
-                      aria-label="Уровень мышления"
+                      aria-label={t("project.profile.thinkingLabel")}
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, thinking: event.target.value }))
                       }
                       className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
-                      <option value="" className="bg-popover">Как глобально</option>
+                      <option value="" className="bg-popover">
+                        {t("project.profile.sameAsGlobal")}
+                      </option>
                       {profile.thinking &&
                       !THINKING_LEVELS.some((level) => level === profile.thinking) ? (
                         <option value={profile.thinking} className="bg-popover">
-                          Недоступный уровень ({profile.thinking})
+                          {t("project.profile.unavailableThinking", {
+                            level: profile.thinking,
+                          })}
                         </option>
                       ) : null}
                       {THINKING_LEVELS.map((level) => (
                         <option key={level} value={level} className="bg-popover">
-                          {THINKING_LABELS[level]} ({level})
+                          {thinkingLabel(t, level)} ({level})
                         </option>
                       ))}
                     </select>
@@ -610,29 +695,35 @@ export function ProjectSettingsView() {
 
                   <div className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm text-foreground/85">Режим выполнения</div>
+                      <div className="text-sm text-foreground/85">
+                        {t("project.profile.executionLabel")}
+                      </div>
                       <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                        «Как глобально» использует глобальный режим.
+                        {t("project.profile.executionDescription")}
                       </div>
                     </div>
                     <select
                       value={profile.execution}
-                      aria-label="Режим выполнения"
+                      aria-label={t("project.profile.executionLabel")}
                       onChange={(event) =>
                         setProfile((current) => ({ ...current, execution: event.target.value }))
                       }
                       className="h-9 min-w-[15rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                     >
-                      <option value="" className="bg-popover">Как глобально</option>
+                      <option value="" className="bg-popover">
+                        {t("project.profile.sameAsGlobal")}
+                      </option>
                       {profile.execution &&
                       !EXECUTION_MODES.some((mode) => mode === profile.execution) ? (
                         <option value={profile.execution} className="bg-popover">
-                          Недоступный режим ({profile.execution})
+                          {t("project.profile.unavailableExecution", {
+                            mode: profile.execution,
+                          })}
                         </option>
                       ) : null}
                       {EXECUTION_MODES.map((mode) => (
                         <option key={mode} value={mode} className="bg-popover">
-                          {EXECUTION_LABELS[mode]} ({mode})
+                          {executionLabel(t, mode)} ({mode})
                         </option>
                       ))}
                     </select>
@@ -640,10 +731,11 @@ export function ProjectSettingsView() {
                 </div>
 
                 <div className="border-t border-border/50 px-3 py-2.5">
-                  <div className="text-sm text-foreground/85">Встроенные инструменты</div>
+                  <div className="text-sm text-foreground/85">
+                    {t("project.profile.builtinTitle")}
+                  </div>
                   <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                    «Наследовать» оставляет глобальную политику; «Вкл» и «Выкл» переопределяют
-                    её для проекта.
+                    {t("project.profile.builtinDescription")}
                   </p>
                   <div className="mt-2 space-y-1.5">
                     {builtinTools.map((tool) => {
@@ -663,17 +755,17 @@ export function ProjectSettingsView() {
                               {tool.name}
                               {tool.badge ? (
                                 <Badge variant="warning" size="xs">
-                                  {tool.badge}
+                                  {localizeBuiltinBadge(t, tool.badge)}
                                 </Badge>
                               ) : null}
                             </div>
                             <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                              {tool.description}
+                              {localizeBuiltinDescription(t, tool)}
                             </div>
                           </div>
                           <select
                             value={mode}
-                            aria-label={`Встроенный инструмент ${tool.name}`}
+                            aria-label={t("project.profile.builtinAria", { name: tool.name })}
                             onChange={(event) =>
                               setBuiltinOverride(
                                 tool.id,
@@ -682,16 +774,22 @@ export function ProjectSettingsView() {
                             }
                             className="h-9 min-w-[9.375rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
                           >
-                            <option value="inherit" className="bg-popover">Наследовать</option>
-                            <option value="on" className="bg-popover">Вкл</option>
-                            <option value="off" className="bg-popover">Выкл</option>
+                            <option value="inherit" className="bg-popover">
+                              {t("project.profile.override.inherit")}
+                            </option>
+                            <option value="on" className="bg-popover">
+                              {t("project.profile.override.on")}
+                            </option>
+                            <option value="off" className="bg-popover">
+                              {t("project.profile.override.off")}
+                            </option>
                           </select>
                         </div>
                       );
                     })}
                     {builtinTools.length === 0 ? (
                       <div className="px-1 text-[0.8125rem] text-muted-foreground/50">
-                        Встроенные инструменты не найдены.
+                        {t("project.profile.noBuiltins")}
                       </div>
                     ) : null}
                   </div>
@@ -706,14 +804,17 @@ export function ProjectSettingsView() {
                 <div className="flex justify-end border-t border-border/50 px-3 py-2">
                   <Button size="sm" onClick={() => void saveProfile()} disabled={profileBusy}>
                     <Save className="size-3.5" />
-                    {profileBusy ? "Сохраняю…" : "Сохранить профиль"}
+                    {profileBusy ? t("project.profile.saving") : t("project.profile.save")}
                   </Button>
                 </div>
               </div>
             </section>
 
             <section id="project-folders" className="mt-7 scroll-mt-6">
-              <SectionTitle title="Папки" description="Директории, доступные агенту в режиме чтения" />
+              <SectionTitle
+                title={t("project.folders.title")}
+                description={t("project.folders.description")}
+              />
               <div className="mt-2 overflow-hidden rounded-lg border border-border/75 bg-card/40">
                 {project.folders.length > 0 ? (
                   project.folders.map((folder) => (
@@ -729,7 +830,7 @@ export function ProjectSettingsView() {
                         type="button"
                         onClick={() => void removeProjectFolder(project.id, folder)}
                         className="flex size-6 items-center justify-center rounded text-muted-foreground/40 transition-colors hover:bg-destructive/10 hover:text-destructive"
-                        aria-label="Убрать папку"
+                        aria-label={t("project.folders.removeAria")}
                       >
                         <X className="size-3.5" />
                       </button>
@@ -737,7 +838,7 @@ export function ProjectSettingsView() {
                   ))
                 ) : (
                   <div className="px-3 py-4 text-center text-[0.8125rem] text-muted-foreground/60">
-                    Папки не привязаны. Агент работает в изолированной песочнице без чтения файлов.
+                    {t("project.folders.empty")}
                   </div>
                 )}
                 <button
@@ -746,25 +847,23 @@ export function ProjectSettingsView() {
                   className="flex h-9 w-full items-center justify-center gap-1.5 border-t border-border/50 text-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
                 >
                   <Plus className="size-3.5" />
-                  Добавить папку
+                  {t("project.folders.add")}
                 </button>
               </div>
             </section>
 
             <section id="project-customizations" className="mt-7 scroll-mt-6">
               <SectionTitle
-                title="Кастомизации"
-                description="Бюджет контекста: правила, скиллы и описания MCP-инструментов"
+                title={t("project.customizations.title")}
+                description={t("project.customizations.description")}
               />
               <div className="mt-2 rounded-lg border border-border/75 bg-card/40 p-3.5">
                 <p className="mb-3 text-[0.8125rem] leading-relaxed text-muted-foreground/70">
-                  Если правила превышают лимит, крупные локальные файлы автоматически заменяются
-                  указателями на путь. Скиллы загружаются прогрессивно — только метаданные
-                  названия и описания.
+                  {t("project.customizations.note")}
                 </p>
 
                 <BudgetRow
-                  label="Правила"
+                  label={t("project.customizations.rules")}
                   bar={context?.rules}
                   color="bg-info"
                   onToggle={() => setDetails((value) => ({ ...value, rules: !value.rules }))}
@@ -775,16 +874,20 @@ export function ProjectSettingsView() {
 
                 <div className="mt-4">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-foreground/85">Прочие кастомизации</span>
+                    <span className="font-medium text-foreground/85">
+                      {t("project.customizations.other")}
+                    </span>
                     <span className="font-mono text-xs text-muted-foreground">
-                      {formatNumber(context?.other.used ?? 0)} / {formatNumber(context?.other.budget ?? 20000)} tokens
-                      {" "}({(context?.other.percent ?? 0).toFixed(1)}%)
+                      {formatNumber(context?.other.used ?? 0)} /{" "}
+                      {formatNumber(context?.other.budget ?? 20000)}{" "}
+                      {t("project.customizations.tokensUnit")} (
+                      {(context?.other.percent ?? 0).toFixed(1)}%)
                     </span>
                   </div>
                   <SegmentedBar bar={context?.other} skills={context?.skills} mcp={context?.mcpTools} />
                   <div className="mt-1 flex justify-end">
                     <label className="flex items-center gap-1 text-xs text-muted-foreground/50">
-                      Лимит прочих
+                      {t("project.customizations.otherLimit")}
                       <input
                         type="number"
                         value={otherBudget}
@@ -796,7 +899,7 @@ export function ProjectSettingsView() {
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     <LegendRow
                       color="bg-success"
-                      label="Скиллы"
+                      label={t("project.customizations.skills")}
                       used={context?.skills.used ?? 0}
                       budget={context?.other.budget ?? otherBudget}
                       expanded={details.skills}
@@ -804,7 +907,7 @@ export function ProjectSettingsView() {
                     />
                     <LegendRow
                       color="bg-primary"
-                      label="MCP-инструменты"
+                      label={t("project.customizations.mcpTools")}
                       used={context?.mcpTools.used ?? 0}
                       budget={context?.other.budget ?? otherBudget}
                       expanded={details.mcp}
@@ -825,38 +928,40 @@ export function ProjectSettingsView() {
 
             <section id="project-masking" className="mt-7 scroll-mt-6">
               <SectionTitle
-                title="Маскирование"
-                description="Категории чувствительного текста, которые заменяются до отправки в модель и в потоке ответа"
+                title={t("project.masking.title")}
+                description={t("project.masking.description")}
               />
               <div className="mt-2 divide-y divide-border/50 overflow-hidden rounded-lg border border-border/75 bg-card/40">
-                {MASKING_ROWS.map((row) => (
-                  <div key={row.key} className="flex items-center gap-3 px-3 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm text-foreground/85">{row.label}</div>
-                      <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                        {row.description}
+                {MASKING_KEYS.map((key) => {
+                  const row = maskingRowCopy(t, key);
+                  return (
+                    <div key={key} className="flex items-center gap-3 px-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm text-foreground/85">{row.label}</div>
+                        <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                          {row.description}
+                        </div>
                       </div>
+                      <Switch
+                        checked={masking[key]}
+                        onCheckedChange={(value) =>
+                          void setProjectMasking(project.id, { ...masking, [key]: value })
+                        }
+                        aria-label={row.label}
+                      />
                     </div>
-                    <Switch
-                      checked={masking[row.key]}
-                      onCheckedChange={(value) =>
-                        void setProjectMasking(project.id, { ...masking, [row.key]: value })
-                      }
-                      aria-label={row.label}
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <p className="mt-2 px-1 text-[0.8125rem] leading-relaxed text-muted-foreground/50">
-                Личные идентификаторы выключены по умолчанию: длинные числовые последовательности
-                часто оказываются обычными бизнес-показателями.
+                {t("project.masking.footnote")}
               </p>
             </section>
 
             <section id="project-rules" className="mt-7 scroll-mt-6">
               <SectionTitle
-                title="Правила"
-                description="Правила проекта, глобальные правила и файлы .g-harness/rules"
+                title={t("project.rules.title")}
+                description={t("project.rules.description")}
               />
               <div className="mt-2 rounded-lg border border-border/75 bg-card/40">
                 <textarea
@@ -864,13 +969,16 @@ export function ProjectSettingsView() {
                   onChange={(event) => setRules(event.target.value)}
                   rows={8}
                   className="min-h-[9.375rem] w-full resize-y bg-transparent px-3 py-2.5 font-mono text-[0.8125rem] leading-relaxed text-foreground/85 outline-none placeholder:text-muted-foreground/40"
-                  placeholder="# Правила проекта&#10;&#10;- ..."
+                  placeholder={t("project.rules.placeholder")}
                 />
                 <div className="flex items-center justify-between border-t border-border/50 px-3 py-2">
                   <div className="flex items-center gap-3 text-xs text-muted-foreground/60">
-                    <span className="font-mono">{formatNumber(Math.ceil(rules.length / 4))} tokens</span>
+                    <span className="font-mono">
+                      {formatNumber(Math.ceil(rules.length / 4))}{" "}
+                      {t("project.customizations.tokensUnit")}
+                    </span>
                     <label className="flex items-center gap-1">
-                      Лимит
+                      {t("project.rules.limit")}
                       <input
                         type="number"
                         value={rulesBudget}
@@ -881,7 +989,7 @@ export function ProjectSettingsView() {
                   </div>
                   <Button size="sm" onClick={() => void saveRules()}>
                     <Save className="size-3.5" />
-                    Сохранить
+                    {t("project.rules.save")}
                   </Button>
                 </div>
               </div>
@@ -890,21 +998,21 @@ export function ProjectSettingsView() {
                 <div className="flex items-center gap-3 border-b border-border/50 px-3 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="text-sm text-foreground/85">
-                      Наследовать глобальные правила
+                      {t("project.rules.inheritLabel")}
                     </div>
                     <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                      Глобальные правила добавляются после правил проекта.
+                      {t("project.rules.inheritDescription")}
                     </div>
                   </div>
                   <Switch
                     checked={project.inheritGlobalRules}
                     onCheckedChange={(value) => void toggleInheritGlobalRules(value)}
-                    aria-label="Наследовать глобальные правила"
+                    aria-label={t("project.rules.inheritLabel")}
                   />
                 </div>
                 <div className="px-3 py-2.5">
                   <div className="mb-1.5 text-xs uppercase tracking-[0.08em] text-muted-foreground/50">
-                    Файлы .g-harness/rules
+                    {t("project.rules.filesHeading")}
                   </div>
                   <div className="space-y-1">
                     {ruleFiles.map((file) => (
@@ -922,16 +1030,18 @@ export function ProjectSettingsView() {
                           </div>
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-muted-foreground/50">
-                              {file.disabled ? "выключен" : "включён"}
+                              {file.disabled
+                                ? t("project.rules.fileDisabled")
+                                : t("project.rules.fileEnabled")}
                             </span>
                             {file.tokens !== null ? (
                               <span className="font-mono text-xs text-muted-foreground/45">
-                                {formatNumber(file.tokens)} tok
+                                {formatNumber(file.tokens)} {t("project.customizations.tokShort")}
                               </span>
                             ) : null}
                             {file.demoted ? (
                               <Badge variant="warning" size="xs">
-                                path pointer
+                                {t("project.customizations.pathPointer")}
                               </Badge>
                             ) : null}
                           </div>
@@ -939,13 +1049,13 @@ export function ProjectSettingsView() {
                         <Switch
                           checked={!file.disabled}
                           onCheckedChange={(value) => void toggleRuleFile(file.path, value)}
-                          aria-label={`Файл правил ${file.label}`}
+                          aria-label={t("project.rules.fileAria", { label: file.label })}
                         />
                       </div>
                     ))}
                     {ruleFiles.length === 0 ? (
                       <div className="px-1 text-[0.8125rem] text-muted-foreground/50">
-                        В папках проекта нет файлов .g-harness/rules/*.md.
+                        {t("project.rules.noFiles")}
                       </div>
                     ) : null}
                   </div>
@@ -960,8 +1070,8 @@ export function ProjectSettingsView() {
 
             <section id="project-skills" className="mt-7 scroll-mt-6">
               <SectionTitle
-                title="Скиллы"
-                description="Глобальные, проектные и репозиторные скиллы, доступные проекту"
+                title={t("project.skills.title")}
+                description={t("project.skills.description")}
                 action={
                   <div className="flex items-center gap-2">
                     <Badge variant="outline" size="xs" className="font-mono">
@@ -969,11 +1079,11 @@ export function ProjectSettingsView() {
                     </Badge>
                     <Button size="sm" onClick={startCreateSkill}>
                       <Plus className="size-3.5" />
-                      Новый скилл
+                      {t("project.skills.new")}
                     </Button>
                     <Button variant="outline" size="sm" onClick={() => void importSkill()}>
                       <Plus className="size-3.5" />
-                      Импортировать SKILL.md
+                      {t("project.skills.import")}
                     </Button>
                   </div>
                 }
@@ -983,21 +1093,21 @@ export function ProjectSettingsView() {
                 <Input
                   value={skillSearch}
                   onChange={(event) => setSkillSearch(event.target.value)}
-                  placeholder="Поиск по скиллам"
+                  placeholder={t("project.skills.searchPlaceholder")}
                   className="h-9 pl-8 text-sm"
                 />
               </div>
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {SKILL_FILTERS.map((filter) => (
+                {SKILL_FILTER_IDS.map((filterId) => (
                   <Button
-                    key={filter.id}
-                    variant={skillFilter === filter.id ? "secondary" : "ghost"}
+                    key={filterId}
+                    variant={skillFilter === filterId ? "secondary" : "ghost"}
                     size="sm"
                     className="h-8 px-2.5 text-sm"
-                    onClick={() => setSkillFilter(filter.id)}
+                    onClick={() => setSkillFilter(filterId)}
                   >
-                    {filter.label}
+                    {skillFilterLabel(t, filterId)}
                   </Button>
                 ))}
                 <div className="ml-auto flex items-center gap-1.5">
@@ -1007,7 +1117,7 @@ export function ProjectSettingsView() {
                     className="h-8 px-2.5 text-sm"
                     onClick={() => void setAllSkills(true)}
                   >
-                    Включить все
+                    {t("project.skills.enableAll")}
                   </Button>
                   <Button
                     variant="outline"
@@ -1015,7 +1125,7 @@ export function ProjectSettingsView() {
                     className="h-8 px-2.5 text-sm"
                     onClick={() => void setAllSkills(false)}
                   >
-                    Выключить все
+                    {t("project.skills.disableAll")}
                   </Button>
                 </div>
               </div>
@@ -1048,10 +1158,10 @@ export function ProjectSettingsView() {
                   const enabled = enabledSkills.has(skill.id);
                   const scopeBadge =
                     skill.scope === "global"
-                      ? { variant: "outline" as const, label: "Global" }
+                      ? { variant: "outline" as const, label: t("project.skills.scope.global") }
                       : skill.scope === "repo"
-                        ? { variant: "muted" as const, label: "Repo" }
-                        : { variant: "info" as const, label: "Project" };
+                        ? { variant: "muted" as const, label: t("project.skills.scope.repo") }
+                        : { variant: "info" as const, label: t("project.skills.scope.project") };
                   return (
                     <div
                       key={skill.id}
@@ -1073,11 +1183,13 @@ export function ProjectSettingsView() {
                               {skill.slug}
                             </Badge>
                             <span className="font-mono text-xs text-muted-foreground/40">
-                              полный: {formatNumber(skill.tokenEstimate)} tok
+                              {t("project.skills.fullTokens", {
+                                count: formatNumber(skill.tokenEstimate),
+                              })}
                             </span>
                           </div>
                           <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                            {skill.description || "Без описания"}
+                            {skill.description || t("project.skills.noDescription")}
                           </p>
                         </div>
                         <Switch
@@ -1085,11 +1197,11 @@ export function ProjectSettingsView() {
                           onCheckedChange={(value) => {
                             void toggleProjectSkill(project.id, skill.id, value).then(
                               (toggled) => {
-                                if (!toggled) setSkillsError("Не удалось переключить скилл");
+                                if (!toggled) setSkillsError(t("project.skills.errorToggle"));
                               },
                             );
                           }}
-                          aria-label={`Скилл ${skill.name}`}
+                          aria-label={t("project.skills.toggleAria", { name: skill.name })}
                         />
                       </div>
                       {skill.scope === "global" || skill.scope === "project" ? (
@@ -1101,7 +1213,7 @@ export function ProjectSettingsView() {
                               className="h-8 px-2 text-sm"
                               onClick={() => editSkill(skill)}
                             >
-                              Редактировать
+                              {t("project.skills.edit")}
                             </Button>
                           ) : (
                             <Button
@@ -1110,16 +1222,16 @@ export function ProjectSettingsView() {
                               className="h-8 px-2 text-sm"
                               onClick={() => void forkSkill(skill)}
                             >
-                              Ответвить в проект
+                              {t("project.skills.fork")}
                             </Button>
                           )}
                           {skill.scope === "project" ? (
                             <InlineConfirmButton
                               onConfirm={() => void removeSkill(skill)}
                               className="inline-flex h-8 items-center rounded px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
-                              ariaLabel={`Удалить скилл ${skill.name}`}
+                              ariaLabel={t("project.skills.deleteAria", { name: skill.name })}
                             >
-                              Удалить
+                              {t("project.skills.delete")}
                             </InlineConfirmButton>
                           ) : null}
                         </div>
@@ -1129,8 +1241,7 @@ export function ProjectSettingsView() {
                 })}
                 {filteredSkills.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[0.8125rem] text-muted-foreground">
-                    Скиллы не найдены. G Harness читает .g-harness/skills в папках проекта
-                    и собственное хранилище скиллов.
+                    {t("project.skills.empty")}
                   </div>
                 ) : null}
               </div>
@@ -1138,8 +1249,8 @@ export function ProjectSettingsView() {
 
             <section id="project-mcp" className="mt-7 scroll-mt-6 pb-8">
               <SectionTitle
-                title="MCP-коннекторы проекта"
-                description="Активны по умолчанию при создании чатов в этом проекте"
+                title={t("project.mcp.title")}
+                description={t("project.mcp.description")}
               />
               <div className="mt-2 space-y-1.5">
                 {servers.map((server) => {
@@ -1180,7 +1291,7 @@ export function ProjectSettingsView() {
                 })}
                 {servers.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-[0.8125rem] text-muted-foreground">
-                    MCP-серверы не найдены. Подключения добавляются вручную; автоматического импорта нет.
+                    {t("project.mcp.empty")}
                   </div>
                 ) : null}
               </div>
@@ -1256,13 +1367,15 @@ function BudgetRow({
   expanded: boolean;
   detailTab: DetailTab;
 }) {
+  const { t } = useT();
   const percent = bar?.percent ?? 0;
   return (
     <div>
       <div className="mb-1 flex items-center justify-between text-sm">
         <span className="font-medium text-foreground/85">{label}</span>
         <span className="font-mono text-xs text-muted-foreground">
-          {formatNumber(bar?.used ?? 0)} / {formatNumber(bar?.budget ?? 20000)} tokens ({percent.toFixed(1)}%)
+          {formatNumber(bar?.used ?? 0)} / {formatNumber(bar?.budget ?? 20000)}{" "}
+          {t("project.customizations.tokensUnit")} ({percent.toFixed(1)}%)
         </span>
       </div>
       <button type="button" onClick={onToggle} className="group block w-full">
@@ -1278,7 +1391,9 @@ function BudgetRow({
           data-detail={detailTab}
         >
           {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-          {expanded ? "Скрыть детализацию" : "Показать детализацию"}
+          {expanded
+            ? t("project.customizations.hideDetails")
+            : t("project.customizations.showDetails")}
         </button>
       </div>
     </div>
@@ -1320,6 +1435,7 @@ function LegendRow({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useT();
   const percent = budget > 0 ? (used / budget) * 100 : 0;
   return (
     <button
@@ -1330,7 +1446,7 @@ function LegendRow({
       <span className={cn("size-1.5 rounded-full", color)} />
       <span className="text-xs text-foreground/70">{label}</span>
       <span className="font-mono text-xs text-muted-foreground/50">
-        {formatNumber(used)} tok · {percent.toFixed(1)}%
+        {formatNumber(used)} {t("project.customizations.tokShort")} · {percent.toFixed(1)}%
       </span>
       {expanded ? <ChevronDown className="size-3.5 text-muted-foreground/40" /> : <ChevronRight className="size-3.5 text-muted-foreground/40" />}
     </button>
@@ -1338,8 +1454,13 @@ function LegendRow({
 }
 
 function BreakdownList({ items }: { items: BreakdownItem[] }) {
+  const { t } = useT();
   if (items.length === 0) {
-    return <div className="mt-1 px-1 text-[0.8125rem] text-muted-foreground/50">Нет данных</div>;
+    return (
+      <div className="mt-1 px-1 text-[0.8125rem] text-muted-foreground/50">
+        {t("project.customizations.noData")}
+      </div>
+    );
   }
   return (
     <div className="mt-1.5 space-y-0.5 rounded-md border border-border/50 bg-background/30 p-1.5">
@@ -1354,8 +1475,14 @@ function BreakdownList({ items }: { items: BreakdownItem[] }) {
               </span>
             ) : null}
           </span>
-          {item.demoted ? <Badge variant="warning" size="xs">path pointer</Badge> : null}
-          <span className="font-mono text-xs text-muted-foreground/45">{formatNumber(item.tokens)} tok</span>
+          {item.demoted ? (
+            <Badge variant="warning" size="xs">
+              {t("project.customizations.pathPointer")}
+            </Badge>
+          ) : null}
+          <span className="font-mono text-xs text-muted-foreground/45">
+            {formatNumber(item.tokens)} {t("project.customizations.tokShort")}
+          </span>
         </div>
       ))}
     </div>

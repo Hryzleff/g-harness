@@ -14,6 +14,7 @@ import { useMemo, useState } from "react";
 import { Badge } from "@/components/reui/badge";
 import { FilterChips, type FilterOption } from "@/components/reui/filters";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function TemplatesPanel() {
+  const { t } = useT();
   const open = useApp((state) => state.panel === "templates");
   const closePanel = useApp((state) => state.closePanel);
   const templates = useApp((state) => state.templates);
@@ -47,18 +49,23 @@ export function TemplatesPanel() {
   return (
     <Sheet open={open} onOpenChange={(value) => !value && closePanel()}>
       <SheetContent
-        title="Шаблоны задач"
-        description="Готовые сценарии для витрин, SQL и проверки качества данных."
+        title={t("templates.panel.title")}
+        description={t("templates.panel.description")}
         icon={<LayoutTemplate className="size-4" />}
         footer={
           <div className="flex items-start gap-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
             <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary/80" />
-            При выборе шаблона текст подставляется в композер, а нужные MCP-коннекторы
-            подключаются к текущему чату автоматически.
+            {t("templates.panel.footer")}
           </div>
         }
       >
-        <FilterChips options={options} value={category} onChange={setCategory} className="mb-3" />
+        <FilterChips
+          options={options}
+          value={category}
+          onChange={setCategory}
+          allLabel={t("templates.filter.all")}
+          className="mb-3"
+        />
 
         <div className="space-y-2">
           {filtered.map((template) => {
@@ -104,7 +111,7 @@ export function TemplatesPanel() {
                       })}
                       {!template.builtin ? (
                         <Badge variant="muted" size="xs">
-                          свой
+                          {t("templates.badge.custom")}
                         </Badge>
                       ) : null}
                     </div>
@@ -115,7 +122,7 @@ export function TemplatesPanel() {
           })}
           {filtered.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[0.8125rem] text-muted-foreground">
-              Шаблонов пока нет. Сохранённые шаблоны появятся здесь.
+              {t("templates.empty")}
             </div>
           ) : null}
         </div>

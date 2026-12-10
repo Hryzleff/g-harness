@@ -102,6 +102,8 @@ pub fn run() {
             commands::set_global_rules,
             commands::get_ui_scale,
             commands::set_ui_scale,
+            commands::get_ui_locale,
+            commands::set_ui_locale,
             commands::toggle_project_rule_file,
             commands::set_project_inherit_global_rules,
             commands::list_skills,

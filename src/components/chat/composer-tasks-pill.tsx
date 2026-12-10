@@ -7,8 +7,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatDuration } from "@/lib/activity";
+import { formatPlural, useT } from "@/lib/i18n";
+import { chatPlurals } from "@/lib/i18n/messages/chat";
 import { runningCount, type SessionTask } from "@/lib/tasks";
-import { plural } from "@/lib/utils";
 
 function statusDot(task: SessionTask) {
   if (task.status === "running") return <Loader2 className="size-3 animate-spin text-info" />;
@@ -28,6 +30,7 @@ export function ComposerTasksPill({
   tasks: SessionTask[];
   onOpen: (taskId: string) => void;
 }) {
+  const { t, locale } = useT();
   const [open, setOpen] = useState(false);
   if (tasks.length === 0) return null;
 
@@ -35,8 +38,8 @@ export function ComposerTasksPill({
   const failed = tasks.filter((task) => task.status === "error").length;
   const label =
     running > 0
-      ? `${running} ${plural(running, ["задача выполняется", "задачи выполняются", "задач выполняются"])}`
-      : `Задачи (${tasks.length})`;
+      ? `${running} ${formatPlural(running, chatPlurals.taskRunning, locale)}`
+      : t("tasks.pill.count", { count: tasks.length });
 
   return (
     <div className="flex items-center px-1 pb-1.5">
@@ -45,7 +48,7 @@ export function ComposerTasksPill({
           <button
             type="button"
             className="flex h-7 items-center gap-1.5 rounded-full border border-border/80 bg-background/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
-            aria-label={`Задачи чата: ${label}`}
+            aria-label={t("tasks.pill.aria", { label })}
           >
             {running > 0 ? (
               <Loader2 className="size-3.5 animate-spin text-info" />
@@ -54,13 +57,15 @@ export function ComposerTasksPill({
             )}
             <span>{label}</span>
             {failed > 0 ? (
-              <span className="font-mono text-destructive">· {failed} с ошибкой</span>
+              <span className="font-mono text-destructive">
+                · {t("tasks.pill.failed", { count: failed })}
+              </span>
             ) : null}
             <ChevronUp className="size-3 text-muted-foreground/50" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-[360px]">
-          <DropdownMenuLabel>Задачи чата</DropdownMenuLabel>
+          <DropdownMenuLabel>{t("tasks.pill.header")}</DropdownMenuLabel>
           {tasks.map((task) => (
             <DropdownMenuItem
               key={task.id}
@@ -78,7 +83,7 @@ export function ComposerTasksPill({
               </span>
               {task.durationMs ? (
                 <span className="shrink-0 font-mono text-xs text-muted-foreground/50">
-                  {(task.durationMs / 1000).toFixed(1)} с
+                  {formatDuration(task.durationMs, locale)}
                 </span>
               ) : null}
             </DropdownMenuItem>

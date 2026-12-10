@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import type { McpServer, McpServerInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -58,20 +59,24 @@ function messageOf(error: unknown): string {
 }
 
 /** Mirrors the backend's accepted roots so Validate can count before Import. */
-function parseMcpServerCount(text: string): number {
+function parseMcpServerCount(
+  text: string,
+  errors: { rootObject: string; missingKey: string },
+): number {
   const value: unknown = JSON.parse(text);
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error('Корень JSON должен быть объектом с "mcpServers" или "servers".');
+    throw new Error(errors.rootObject);
   }
   const record = value as Record<string, unknown>;
   const servers = record.mcpServers ?? record.servers;
   if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
-    throw new Error('MCP JSON должен содержать объект "mcpServers" или "servers".');
+    throw new Error(errors.missingKey);
   }
   return Object.keys(servers).length;
 }
 
 export function McpServersManager() {
+  const { t } = useT();
   const servers = useApp((state) => state.servers);
   const builtinTools = useApp((state) => state.builtinTools);
   const codemodeEnabled =
@@ -115,7 +120,12 @@ export function McpServersManager() {
     setImportError(null);
     setImportMessage(null);
     try {
-      setImportCount(parseMcpServerCount(importText));
+      setImportCount(
+        parseMcpServerCount(importText, {
+          rootObject: t("mcp.import.errorRootObject"),
+          missingKey: t("mcp.import.errorMissingKey"),
+        }),
+      );
     } catch (error) {
       setImportCount(null);
       setImportError(messageOf(error));
@@ -130,7 +140,7 @@ export function McpServersManager() {
       const imported = await importMcpJson(importText);
       setImportCount(imported.length);
       setImportText("");
-      setImportMessage(`Импортировано серверов: ${imported.length}`);
+      setImportMessage(t("mcp.import.successCount", { count: imported.length }));
     } catch (error) {
       // The dialog stays open with the backend's exact message.
       setImportError(messageOf(error));
@@ -191,17 +201,16 @@ export function McpServersManager() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-          MCP-серверы G Harness с транспортом stdio или HTTP. Список ведётся вручную; встроенные
-          инструменты сюда не входят.
+          {t("mcp.manager.description")}
         </p>
         <div className="flex items-center gap-1.5">
           <Button variant="outline" size="sm" onClick={startImport}>
             <FileJson className="size-3.5" />
-            Импорт JSON
+            {t("mcp.import.button")}
           </Button>
           <Button size="sm" onClick={startAdd}>
             <Plus className="size-3.5" />
-            Добавить
+            {t("mcp.action.add")}
           </Button>
         </div>
       </div>
@@ -209,15 +218,17 @@ export function McpServersManager() {
       {importOpen ? (
         <div className="rounded-xl border border-info/25 bg-info/5 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-foreground">Импорт MCP JSON</span>
+            <span className="text-sm font-medium text-foreground">
+              {t("mcp.import.title")}
+            </span>
             <Button variant="ghost" size="sm" onClick={closeImport} disabled={importing}>
-              Отмена
+              {t("mcp.action.cancel")}
             </Button>
           </div>
           <p className="mb-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
-            Вставьте JSON с объектом <code className="font-mono">mcpServers</code> или{" "}
-            <code className="font-mono">servers</code>. Серверы добавляются только вручную, без
-            автоматического обнаружения файлов.
+            {t("mcp.import.descriptionPrefix")} <code className="font-mono">mcpServers</code>{" "}
+            {t("mcp.import.descriptionOr")} <code className="font-mono">servers</code>{" "}
+            {t("mcp.import.descriptionSuffix")}
           </p>
           <Textarea
             value={importText}
@@ -239,17 +250,17 @@ export function McpServersManager() {
               onClick={validateImport}
               disabled={!importText.trim() || importing}
             >
-              Проверить
+              {t("mcp.import.validate")}
             </Button>
             <Button
               size="sm"
               onClick={() => void submitImport()}
               disabled={!importText.trim() || importing}
             >
-              {importing ? "Импортирую…" : "Импортировать"}
+              {importing ? t("mcp.import.submitting") : t("mcp.import.submit")}
             </Button>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
-              {importCount === null ? "" : `Серверов: ${importCount}`}
+              {importCount === null ? "" : t("mcp.import.serverCount", { count: importCount })}
             </span>
           </div>
           {importError ? (
@@ -269,17 +280,17 @@ export function McpServersManager() {
         <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-medium text-foreground">
-              {form.id ? "Настроить MCP-сервер" : "Новый MCP-сервер"}
+              {form.id ? t("mcp.form.titleEdit") : t("mcp.form.titleNew")}
             </span>
             <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
-              Отмена
+              {t("mcp.action.cancel")}
             </Button>
           </div>
           <div className="space-y-1.5">
             <Input
               value={form.name}
               onChange={(event) => setForm({ ...form, name: event.target.value })}
-              placeholder="Имя сервера"
+              placeholder={t("mcp.form.namePlaceholder")}
               className="h-8 text-sm"
             />
             <div className="flex gap-1.5">
@@ -301,7 +312,7 @@ export function McpServersManager() {
             </div>
             <div className="space-y-1 pt-0.5">
               <div className="text-xs font-medium uppercase tracking-[0.1em] text-muted-foreground/70">
-                Доступ к инструментам
+                {t("mcp.form.exposureLabel")}
               </div>
               <div className="flex gap-1.5">
                 {(["direct", "codemode"] as const).map((exposure) => (
@@ -322,8 +333,8 @@ export function McpServersManager() {
               </div>
               <p className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
                 {form.exposure === "codemode"
-                  ? "Схемы инструментов не попадают в системный промпт: модель вызывает их через codemode. Пока codemode выключен, сервер отправляется в pi как direct."
-                  : "Инструменты сервера объявляются модели напрямую."}
+                  ? t("mcp.form.exposureCodemodeDetail")
+                  : t("mcp.form.exposureDirectDetail")}
               </p>
             </div>
             {form.transport === "stdio" ? (
@@ -331,13 +342,13 @@ export function McpServersManager() {
                 <Input
                   value={form.command}
                   onChange={(event) => setForm({ ...form, command: event.target.value })}
-                  placeholder="Команда, например npx"
+                  placeholder={t("mcp.form.commandPlaceholder")}
                   className="h-8 font-mono text-[0.8125rem]"
                 />
                 <textarea
                   value={form.args}
                   onChange={(event) => setForm({ ...form, args: event.target.value })}
-                  placeholder="Аргументы: один на строку"
+                  placeholder={t("mcp.form.argsPlaceholder")}
                   rows={3}
                   className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
                 />
@@ -346,31 +357,31 @@ export function McpServersManager() {
               <Input
                 value={form.url}
                 onChange={(event) => setForm({ ...form, url: event.target.value })}
-                placeholder="https://example.com/mcp"
+                placeholder={t("mcp.form.urlPlaceholder")}
                 className="h-8 font-mono text-[0.8125rem]"
               />
             )}
             <textarea
               value={form.env}
               onChange={(event) => setForm({ ...form, env: event.target.value })}
-              placeholder={"Env: KEY=VALUE, один на строку\nTOKEN=${MCP_TOKEN}"}
+              placeholder={t("mcp.form.envPlaceholder")}
               rows={2}
               className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
             />
             <textarea
               value={form.headers}
               onChange={(event) => setForm({ ...form, headers: event.target.value })}
-              placeholder={"Headers: Key: Value, один на строку\nAuthorization: Bearer ${MCP_TOKEN}"}
+              placeholder={t("mcp.form.headersPlaceholder")}
               rows={2}
               className="w-full resize-y rounded-md border border-border bg-background/40 px-2 py-1.5 font-mono text-[0.8125rem] outline-none focus:border-ring/60"
             />
           </div>
           <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
             <Button variant="ghost" size="sm" onClick={() => setForm(null)}>
-              Отмена
+              {t("mcp.action.cancel")}
             </Button>
             <Button size="sm" onClick={() => void submit()} disabled={saving}>
-              {saving ? "Сохраняю…" : "Сохранить"}
+              {saving ? t("mcp.action.saving") : t("mcp.action.save")}
             </Button>
           </div>
         </div>
@@ -397,10 +408,10 @@ export function McpServersManager() {
                     size="xs"
                   >
                     {server.status === "online"
-                      ? "доступен"
+                      ? t("mcp.status.online")
                       : server.status === "offline"
-                        ? "ошибка"
-                        : "не проверен"}
+                        ? t("mcp.status.error")
+                        : t("mcp.status.unknown")}
                   </Badge>
                   <span className="ml-auto flex items-center gap-1.5">
                     {server.exposure === "codemode" ? (
@@ -415,7 +426,7 @@ export function McpServersManager() {
                   <Switch
                     checked={server.enabled}
                     onCheckedChange={() => void toggleServer(server.id)}
-                    aria-label={`Включить ${server.name}`}
+                    aria-label={t("mcp.card.toggleAria", { name: server.name })}
                   />
                 </div>
                 <div className="mt-1 truncate font-mono text-[0.8125rem] text-muted-foreground/55">
@@ -423,14 +434,14 @@ export function McpServersManager() {
                 </div>
                 {server.exposure === "codemode" && !codemodeEnabled ? (
                   <div className="mt-1 text-xs text-warning/90">
-                    codemode выключен: сервер отправляется в pi как direct.
+                    {t("mcp.manager.codemodeDisabledNote")}
                   </div>
                 ) : null}
               </div>
             </div>
             <div className="mt-2 flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" className="h-8 px-2 text-sm" onClick={() => startEdit(server)}>
-                Настроить
+                {t("mcp.card.configure")}
               </Button>
               <Button
                 variant="ghost"
@@ -439,13 +450,13 @@ export function McpServersManager() {
                 onClick={() => void checkHealth(server.id)}
               >
                 <RefreshCw className="size-4" />
-                Проверить
+                {t("mcp.card.check")}
               </Button>
               <InlineConfirmButton
                 onConfirm={() => void removeMcpServer(server.id)}
                 className="inline-flex h-8 items-center rounded px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                Удалить
+                {t("mcp.card.delete")}
               </InlineConfirmButton>
             </div>
           </div>
@@ -453,10 +464,11 @@ export function McpServersManager() {
         {servers.length === 0 && !form && !importOpen ? (
           <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
             <div className="font-mono text-2xl text-muted-foreground/50">0</div>
-            <div className="mt-1 text-sm font-medium text-foreground">MCP-серверов нет</div>
+            <div className="mt-1 text-sm font-medium text-foreground">
+              {t("mcp.manager.emptyTitle")}
+            </div>
             <p className="mx-auto mt-1 max-w-[22.5rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
-              Добавьте stdio-команду, HTTP-эндпоинт или импортируйте JSON. Автоматического
-              обнаружения нет.
+              {t("mcp.manager.emptyDescription")}
             </p>
           </div>
         ) : null}

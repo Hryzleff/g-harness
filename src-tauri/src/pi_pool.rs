@@ -131,7 +131,7 @@ pub enum Bootstrap {
     },
 }
 
-const LEGACY_SESSION_MESSAGE: &str = "Сессия создана до перехода на stateful RPC или файл сессии отсутствует — создайте новый чат; история доступна для чтения и через search_sessions";
+const LEGACY_SESSION_MESSAGE: &str = "Session history file is missing — start a new chat; previous messages remain readable and searchable via search_sessions";
 
 /// Decide how to bootstrap pi: create a fresh session, or attach to the stored
 /// session file. A chat whose history actually settled in pi but whose session
@@ -1428,7 +1428,7 @@ mod tests {
     fn bootstrap_fails_when_a_settled_turn_lost_its_session_file() {
         let err = bootstrap_plan(Path::new("C:/rt"), "s1", None, true).expect_err("legacy");
         let message = err.to_string();
-        assert!(message.contains("создайте новый чат"), "{message}");
+        assert!(message.contains("start a new chat"), "{message}");
         assert!(message.contains("search_sessions"), "{message}");
     }
 
@@ -1440,7 +1440,7 @@ mod tests {
             .join("session.jsonl");
         let err = bootstrap_plan(Path::new("C:/rt"), "s1", Some(gone.to_str().unwrap()), true)
             .expect_err("missing");
-        assert!(err.to_string().contains("создайте новый чат"));
+        assert!(err.to_string().contains("start a new chat"));
     }
 
     #[test]

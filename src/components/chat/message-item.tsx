@@ -19,6 +19,8 @@ import {
 } from "@/components/reui/collapsible";
 import { isImageAttachment } from "@/lib/api";
 import { openContextMenu } from "@/lib/context-menu";
+import { formatPlural, useT } from "@/lib/i18n";
+import { chatPlurals } from "@/lib/i18n/messages/chat";
 import { parseLearningProposal } from "@/lib/learning-proposal";
 import {
   buildSelectedProposalJson,
@@ -29,7 +31,7 @@ import {
 } from "@/lib/learning-proposal-selection";
 import { useApp } from "@/lib/store";
 import type { ChatMessage } from "@/lib/types";
-import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
+import { cn, copyText, formatBytes, formatTime } from "@/lib/utils";
 import { ActivityBlock } from "./activity-block";
 import { Markdown } from "./markdown";
 import { StepsCard } from "./steps-card";
@@ -43,6 +45,7 @@ export function MessageItem({
   modelName: string;
   userInitials: string;
 }) {
+  const { t } = useT();
   if (message.role === "user") {
     return (
       <div
@@ -84,7 +87,7 @@ export function MessageItem({
           </span>
         </div>
         <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
-          {userInitials || "Я"}
+          {userInitials || t("message.userInitialsFallback")}
         </div>
       </div>
     );
@@ -93,30 +96,33 @@ export function MessageItem({
   return <AssistantMessage message={message} modelName={modelName} />;
 }
 
-function proposalScope(kind: string): string {
-  return kind.startsWith("global_") ? "Global" : "Project";
+function proposalScope(kind: string, t: ReturnType<typeof useT>["t"]): string {
+  return kind.startsWith("global_")
+    ? t("message.proposal.scopeGlobal")
+    : t("message.proposal.scopeProject");
 }
 
-function proposalKindLabel(kind: string): string {
+function proposalKindLabel(kind: string, t: ReturnType<typeof useT>["t"]): string {
   switch (kind) {
     case "global_rule":
-      return "Глобальное правило";
+      return t("message.proposal.kind.globalRule");
     case "project_rule":
-      return "Правило проекта";
+      return t("message.proposal.kind.projectRule");
     case "global_skill":
-      return "Глобальный скилл";
+      return t("message.proposal.kind.globalSkill");
     case "project_skill":
-      return "Скилл проекта";
+      return t("message.proposal.kind.projectSkill");
     case "global_prompt":
-      return "Глобальный промпт";
+      return t("message.proposal.kind.globalPrompt");
     case "project_prompt":
-      return "Промпт проекта";
+      return t("message.proposal.kind.projectPrompt");
     default:
       return kind;
   }
 }
 
 function AssistantMessage({ message, modelName }: { message: ChatMessage; modelName: string }) {
+  const { t, locale } = useT();
   const [copied, setCopied] = useState(false);
   const [proposalState, setProposalState] = useState<"idle" | "applying" | "error">("idle");
   const [proposalError, setProposalError] = useState<string | null>(null);
@@ -211,18 +217,18 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           {streaming ? (
             <span className="ml-1 flex shrink-0 items-center gap-1 text-primary">
               <Loader2 className="size-3.5 animate-spin" />
-              <span className="text-[0.8125rem]">формирует ответ</span>
+              <span className="text-[0.8125rem]">{t("message.streaming")}</span>
             </span>
           ) : null}
           {message.status === "stopped" ? (
             <Badge variant="warning" size="xs" className="ml-1">
-              Остановлено
+              {t("message.stopped")}
             </Badge>
           ) : null}
           {message.status === "error" ? (
             <Badge variant="destructive" size="xs" className="ml-1 gap-1">
               <AlertTriangle className="size-3.5" />
-              Ошибка
+              {t("message.error")}
             </Badge>
           ) : null}
 
@@ -233,7 +239,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             className="ml-auto flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:hidden"
           >
             {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            {copied ? "Скопировано" : "Копировать"}
+            {copied ? t("message.copied") : t("message.copy")}
           </button>
         </div>
 
@@ -261,7 +267,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
               <div className="min-w-0 text-[0.8125rem] leading-relaxed">
                 <div className="font-medium text-foreground">
-                  Не удалось разобрать предложение обучения:{" "}
+                  {t("message.proposal.parseError")}{" "}
                   <span className="font-normal text-muted-foreground">
                     {invalidProposal.error}
                   </span>
@@ -271,7 +277,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             <Collapsible defaultOpen={false} className="border-t border-destructive/20">
               <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
                 <ChevronDown className="size-3.5" />
-                <span>Исходник</span>
+                <span>{t("message.proposal.source")}</span>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <pre className="max-h-[280px] overflow-auto whitespace-pre-wrap break-words border-t border-destructive/20 bg-background/40 px-3 py-2 font-mono text-xs leading-relaxed">{invalidProposal.source}</pre>
@@ -285,7 +291,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             <div className="flex items-start justify-between gap-3 px-3 py-2.5">
               <div className="min-w-0">
                 <div className="text-[0.8125rem] font-medium text-foreground">
-                  Предложение обучения
+                  {t("message.proposal.title")}
                 </div>
                 <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
                   {parsedProposal.proposal.summary}
@@ -321,10 +327,10 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                     <Check className="size-4" />
                   )}
                   {appliedReport
-                    ? "Применено"
+                    ? t("message.proposal.applied")
                     : proposalState === "applying"
-                      ? "Применение…"
-                      : `Применить выбранные (${chosenCount})`}
+                      ? t("message.proposal.applying")
+                      : t("message.proposal.applySelected", { count: chosenCount })}
                 </button>
               </div>
             </div>
@@ -333,12 +339,13 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                 const choice = selections[index];
                 if (!choice) return null;
                 const scopedKind = retargetLearningKind(item.kind, choice.scope);
+                const kindLabel = proposalKindLabel(scopedKind, t);
                 return (
                   <div key={`${item.kind}-${item.slug ?? index}`} className="px-3 py-2">
                     <div className="flex items-start gap-2">
                       <input
                         type="checkbox"
-                        aria-label={`Выбрать ${proposalKindLabel(scopedKind)}`}
+                        aria-label={t("message.proposal.selectItem", { kind: kindLabel })}
                         checked={choice.selected}
                         disabled={Boolean(appliedReport)}
                         onChange={(event) =>
@@ -349,11 +356,9 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
                           <Badge variant="outline" size="xs">
-                            {proposalScope(scopedKind)}
+                            {proposalScope(scopedKind, t)}
                           </Badge>
-                          <span className="font-medium text-foreground">
-                            {proposalKindLabel(scopedKind)}
-                          </span>
+                          <span className="font-medium text-foreground">{kindLabel}</span>
                           <span className="font-mono text-muted-foreground">
                             {item.operation}
                           </span>
@@ -364,7 +369,9 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                           ) : null}
                         </div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs text-muted-foreground">Scope:</span>
+                          <span className="text-xs text-muted-foreground">
+                            {t("message.proposal.scopeLabel")}
+                          </span>
                           <div className="flex items-center gap-0.5 rounded-md border border-border/60 p-0.5">
                             <button
                               type="button"
@@ -376,33 +383,33 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                                   : "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
                               }
                             >
-                              Global
+                              {t("message.proposal.scopeGlobal")}
                             </button>
                             <button
                               type="button"
                               onClick={() => updateSelection(index, { scope: "project" })}
                               disabled={!hasProject || Boolean(appliedReport)}
-                              title={hasProject ? undefined : "В этом чате нет активного проекта"}
+                              title={hasProject ? undefined : t("message.proposal.noActiveProject")}
                               className={
                                 choice.scope === "project"
                                   ? "rounded bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-foreground"
                                   : "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
                               }
                             >
-                              Project
+                              {t("message.proposal.scopeProject")}
                             </button>
                           </div>
                         </div>
                         {!hasProject && choice.scope === "project" ? (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning">
                             <AlertTriangle className="size-3.5 shrink-0" />
-                            <span>В этом чате нет активного проекта.</span>
+                            <span>{t("message.proposal.noActiveProjectSentence")}</span>
                             <button
                               type="button"
                               onClick={() => updateSelection(index, { scope: "global" })}
                               className="font-medium underline underline-offset-2 hover:text-foreground"
                             >
-                              Перевести в Global
+                              {t("message.proposal.switchToGlobal")}
                             </button>
                           </div>
                         ) : null}
@@ -412,7 +419,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                         <Collapsible defaultOpen={false} className="mt-1.5">
                           <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">
                             <Eye className="size-3.5" />
-                            <span>Показать текст</span>
+                            <span>{t("message.proposal.showContent")}</span>
                           </CollapsibleTrigger>
                           <CollapsibleContent>
                             <pre className="mt-1 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-xs leading-relaxed">{item.content}</pre>
@@ -426,15 +433,15 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             </div>
             {projectScopeUnavailable ? (
               <div className="border-t border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-                Выбранные пункты с Project нельзя применить без активного проекта. Переведите
-                их в Global.
+                {t("message.proposal.projectUnavailable")}
               </div>
             ) : null}
             {appliedReport ? (
               <div className="border-t border-border/50 px-3 py-2 text-xs text-success">
-                Применено: {appliedReport.applied}{" "}
-                {plural(appliedReport.applied, ["пункт", "пункта", "пунктов"])}. Изменения
-                записаны и подхватятся на следующем ходу.
+                {t("message.proposal.appliedSummary", {
+                  count: appliedReport.applied,
+                  items: formatPlural(appliedReport.applied, chatPlurals.proposalItem, locale),
+                })}
               </div>
             ) : null}
             {proposalState === "error" && proposalError ? (

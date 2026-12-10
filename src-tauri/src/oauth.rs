@@ -404,12 +404,12 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
         let message = if success {
             let _guard = crate::auth_store::AUTH_LOCK.lock().unwrap();
             if crate::auth_store::merge_agent_auth_back(dir.path(), &config_dir).is_err() {
-                "Вход выполнен, но auth.json не удалось синхронизировать".to_string()
+                "Signed in, but failed to sync auth.json".to_string()
             } else {
                 String::new()
             }
         } else {
-            "pi auth login завершился с ошибкой".to_string()
+            "OAuth sign-in failed".to_string()
         };
         let check = check_provider_auth(&config_dir, &task_provider).await;
         let ready = check
@@ -427,7 +427,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                             &provider_for_task,
                             true,
                             &format!(
-                                "Подключено: {} ({})",
+                                "Connected: {} ({})",
                                 connection.name,
                                 connection.models.len()
                             ),
@@ -439,7 +439,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                     OAuthEvent::done(
                         &provider_for_task,
                         true,
-                        &format!("Вход выполнен, но каталог не загрузился: {error}"),
+                        &format!("Signed in, but failed to load model catalog: {error}"),
                     ),
                 ),
             }
@@ -450,7 +450,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
                     &provider_for_task,
                     false,
                     if message.is_empty() {
-                        "Провайдер не подтвердил вход"
+                        "Provider did not confirm sign-in"
                     } else {
                         &message
                     },
@@ -461,7 +461,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
         manager.remove(&task_provider);
     });
 
-    Ok(OAuthEvent::status(provider, "Запускаю pi auth login…"))
+    Ok(OAuthEvent::status(provider, "Starting OAuth sign-in…"))
 }
 
 pub fn cancel(app: &AppHandle, provider: &str) -> Result<(), AppError> {
@@ -472,7 +472,7 @@ pub fn cancel(app: &AppHandle, provider: &str) -> Result<(), AppError> {
         .ok_or_else(|| AppError::Other(format!("No OAuth login for {provider}")))?;
     let _ = session.killer.lock().unwrap().kill();
     let _ = session.writer.lock().unwrap().flush();
-    emit(app, OAuthEvent::done(provider, false, "Вход отменён"));
+    emit(app, OAuthEvent::done(provider, false, "Sign-in cancelled"));
     Ok(())
 }
 
@@ -557,7 +557,7 @@ pub fn submit_value(app: &AppHandle, provider: &str, value: &str) -> Result<(), 
     drop(sessions);
     emit(
         app,
-        OAuthEvent::status(provider, "Ответ отправлен, жду подтверждения…"),
+        OAuthEvent::status(provider, "Response sent, waiting for confirmation…"),
     );
     Ok(())
 }

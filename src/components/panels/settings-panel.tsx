@@ -25,6 +25,7 @@ import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
 import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
+import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
 import { duplicateSlug as nextDuplicateSlug, isValidSlug } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { AuditEvent, MaskingPolicy, PromptRecord, Skill } from "@/lib/types";
@@ -43,63 +44,159 @@ type SettingsSection =
   | "appearance"
   | "runtime";
 
-const SECTION_META: Record<
-  SettingsSection,
-  { title: string; description: string; icon: ReactNode }
-> = {
-  connections: {
-    title: "Подключения LLM",
-    description: "Провайдер, протокол, Base URL, ключ и модель в одном профиле.",
-    icon: <Cpu className="size-4" />,
-  },
-  behavior: {
-    title: "Поведение и лимиты",
-    description: "Модели по умолчанию и ограничения вывода инструментов.",
-    icon: <SlidersHorizontal className="size-4" />,
-  },
-  appearance: {
-    title: "Внешний вид",
-    description: "Масштаб интерфейса: текст, отступы и элементы управления.",
-    icon: <Type className="size-4" />,
-  },
-  builtin: {
-    title: "Инструменты рантайма",
-    description: "Нативные инструменты ядра, не являющиеся MCP-серверами.",
-    icon: <Wrench className="size-4" />,
-  },
-  mcp: {
-    title: "MCP-серверы",
-    description: "Только реальные внешние stdio/HTTP подключения.",
-    icon: <Plug className="size-4" />,
-  },
-  skills: {
-    title: "Скиллы",
-    description: "Глобальные скиллы G Harness и сохранённые шаблоны задач.",
-    icon: <Sparkles className="size-4" />,
-  },
-  prompts: {
-    title: "Промпты",
-    description: "Слэш-промпты из <config_dir>/prompts, доступные в любом чате.",
-    icon: <MessageSquareText className="size-4" />,
-  },
-  rules: {
-    title: "Глобальные правила",
-    description: "Markdown-правила для чатов без проекта и проектов с наследованием.",
-    icon: <ScrollText className="size-4" />,
-  },
-  masking: {
-    title: "Маскирование PII",
-    description: "Политика харнесса для данных, которые уходят в модель и аудит.",
-    icon: <ShieldCheck className="size-4" />,
-  },
-  runtime: {
-    title: "Рантайм и пути",
-    description: "Бинарник pi, база SQLite и диагностика.",
-    icon: <Terminal className="size-4" />,
-  },
+const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
+  connections: <Cpu className="size-4" />,
+  behavior: <SlidersHorizontal className="size-4" />,
+  appearance: <Type className="size-4" />,
+  builtin: <Wrench className="size-4" />,
+  mcp: <Plug className="size-4" />,
+  skills: <Sparkles className="size-4" />,
+  prompts: <MessageSquareText className="size-4" />,
+  rules: <ScrollText className="size-4" />,
+  masking: <ShieldCheck className="size-4" />,
+  runtime: <Terminal className="size-4" />,
 };
 
+function sectionMeta(
+  t: ReturnType<typeof useT>["t"],
+  section: SettingsSection,
+): { title: string; description: string; icon: ReactNode } {
+  switch (section) {
+    case "connections":
+      return {
+        title: t("settings.section.connections.title"),
+        description: t("settings.section.connections.description"),
+        icon: SECTION_ICONS.connections,
+      };
+    case "behavior":
+      return {
+        title: t("settings.section.behavior.title"),
+        description: t("settings.section.behavior.description"),
+        icon: SECTION_ICONS.behavior,
+      };
+    case "appearance":
+      return {
+        title: t("settings.section.appearance.title"),
+        description: t("settings.section.appearance.description"),
+        icon: SECTION_ICONS.appearance,
+      };
+    case "builtin":
+      return {
+        title: t("settings.section.builtin.title"),
+        description: t("settings.section.builtin.description"),
+        icon: SECTION_ICONS.builtin,
+      };
+    case "mcp":
+      return {
+        title: t("settings.section.mcp.title"),
+        description: t("settings.section.mcp.description"),
+        icon: SECTION_ICONS.mcp,
+      };
+    case "skills":
+      return {
+        title: t("settings.section.skills.title"),
+        description: t("settings.section.skills.description"),
+        icon: SECTION_ICONS.skills,
+      };
+    case "prompts":
+      return {
+        title: t("settings.section.prompts.title"),
+        description: t("settings.section.prompts.description"),
+        icon: SECTION_ICONS.prompts,
+      };
+    case "rules":
+      return {
+        title: t("settings.section.rules.title"),
+        description: t("settings.section.rules.description"),
+        icon: SECTION_ICONS.rules,
+      };
+    case "masking":
+      return {
+        title: t("settings.section.masking.title"),
+        description: t("settings.section.masking.description"),
+        icon: SECTION_ICONS.masking,
+      };
+    case "runtime":
+      return {
+        title: t("settings.section.runtime.title"),
+        description: t("settings.section.runtime.description"),
+        icon: SECTION_ICONS.runtime,
+      };
+  }
+}
+
+function localizeBuiltinDescription(
+  t: ReturnType<typeof useT>["t"],
+  tool: { id: string; description: string },
+): string {
+  switch (tool.id) {
+    case "analyze_file":
+      return t("settings.builtin.tool.analyze_file");
+    case "list_files":
+      return t("settings.builtin.tool.list_files");
+    case "grep_project":
+      return t("settings.builtin.tool.grep_project");
+    case "search_sessions":
+      return t("settings.builtin.tool.search_sessions");
+    case "codemode":
+      return t("settings.builtin.tool.codemode");
+    default:
+      return tool.description;
+  }
+}
+
+function localizeBuiltinBadge(t: ReturnType<typeof useT>["t"], badge: string): string {
+  return badge === "Experimental" ? t("settings.builtin.badge.experimental") : badge;
+}
+
+function formatTokenCount(
+  t: ReturnType<typeof useT>["t"],
+  locale: Locale,
+  count: number,
+): string {
+  return t(
+    locale === "ru"
+      ? (pluralRu(
+          count,
+          "skills.editor.tokens.one",
+          "skills.editor.tokens.few",
+          "skills.editor.tokens.many",
+        ) as
+          | "skills.editor.tokens.one"
+          | "skills.editor.tokens.few"
+          | "skills.editor.tokens.many")
+      : (pluralEn(count, "skills.editor.tokens.one", "skills.editor.tokens.many") as
+          | "skills.editor.tokens.one"
+          | "skills.editor.tokens.many"),
+    { count },
+  );
+}
+
+function formatCharCount(
+  t: ReturnType<typeof useT>["t"],
+  locale: Locale,
+  count: number,
+): string {
+  return t(
+    locale === "ru"
+      ? (pluralRu(
+          count,
+          "settings.rules.chars.one",
+          "settings.rules.chars.few",
+          "settings.rules.chars.many",
+        ) as
+          | "settings.rules.chars.one"
+          | "settings.rules.chars.few"
+          | "settings.rules.chars.many")
+      : (pluralEn(count, "settings.rules.chars.one", "settings.rules.chars.many") as
+          | "settings.rules.chars.one"
+          | "settings.rules.chars.many"),
+    { count },
+  );
+}
+
 export function SettingsPanel() {
+  const { t } = useT();
   const open = useApp((state) => state.panel === "settings");
   const closePanel = useApp((state) => state.closePanel);
   const pi = useApp((state) => state.pi);
@@ -118,6 +215,7 @@ export function SettingsPanel() {
   const truncateTailLines = useApp((state) => state.truncateTailLines);
   const warmSpare = useApp((state) => state.warmSpare);
   const uiScale = useApp((state) => state.uiScale);
+  const uiLocale = useApp((state) => state.uiLocale);
   const refreshPi = useApp((state) => state.refreshPi);
   const refreshSkills = useApp((state) => state.refreshSkills);
   const refreshPrompts = useApp((state) => state.refreshPrompts);
@@ -128,6 +226,7 @@ export function SettingsPanel() {
   const setTruncation = useApp((state) => state.setTruncation);
   const setWarmSpare = useApp((state) => state.setWarmSpare);
   const setUiScale = useApp((state) => state.setUiScale);
+  const setUiLocale = useApp((state) => state.setUiLocale);
 
   const [section, setSection] = useState<SettingsSection>("connections");
   const [checkingPi, setCheckingPi] = useState(false);
@@ -161,7 +260,7 @@ export function SettingsPanel() {
     setCheckingPi(true);
     try {
       await refreshPi();
-      toast.success("Статус pi обновлён");
+      toast.success(t("settings.toast.runtimeRefreshed"));
     } finally {
       setCheckingPi(false);
     }
@@ -171,100 +270,104 @@ export function SettingsPanel() {
     await setTruncation(head, tail);
   };
 
-  const meta = SECTION_META[section];
+  const meta = sectionMeta(t, section);
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && closePanel()}>
       <SheetContent
-        title="Настройки"
-        description="Подключения моделей, инструменты, MCP и диагностика рантайма."
+        title={t("settings.title")}
+        description={t("settings.description")}
         icon={<ShieldCheck className="size-4" />}
         className="max-w-[70rem]"
         bodyClassName="p-0"
         footer={
           <div className="flex items-center justify-between text-xs text-muted-foreground/60">
             <span>G Harness 0.1.0 · Tauri 2 · SQLite</span>
-            <span>Изменения сохраняются в локальную SQLite</span>
+            <span>{t("settings.footer.savedInSqlite")}</span>
           </div>
         }
       >
         <div className="flex h-full min-h-0">
           <aside className="w-[15.5rem] shrink-0 overflow-y-auto border-r border-border/60 bg-muted/10 px-3 py-4">
-            <NavGroup label="Модели и доступ">
+            <NavGroup label={t("settings.nav.group.models")}>
               <NavItem
                 active={section === "connections"}
                 onClick={() => setSection("connections")}
                 icon={<Cpu className="size-3.5" />}
-                label="Интеграции и модели"
+                label={t("settings.nav.connections")}
                 badge={String(modelConnections.length)}
               />
               <NavItem
                 active={section === "behavior"}
                 onClick={() => setSection("behavior")}
                 icon={<SlidersHorizontal className="size-3.5" />}
-                label="Поведение и лимиты"
+                label={t("settings.section.behavior.title")}
               />
             </NavGroup>
-            <NavGroup label="Инструменты">
+            <NavGroup label={t("settings.nav.group.tools")}>
               <NavItem
                 active={section === "builtin"}
                 onClick={() => setSection("builtin")}
                 icon={<Wrench className="size-3.5" />}
-                label="Инструменты рантайма"
+                label={t("settings.section.builtin.title")}
                 badge={`${enabledBuiltin}/${builtinTools.length}`}
               />
               <NavItem
                 active={section === "mcp"}
                 onClick={() => setSection("mcp")}
                 icon={<Plug className="size-3.5" />}
-                label="MCP-серверы"
+                label={t("settings.section.mcp.title")}
                 badge={String(servers.length)}
               />
               <NavItem
                 active={section === "skills"}
                 onClick={() => setSection("skills")}
                 icon={<Sparkles className="size-3.5" />}
-                label="Скиллы и шаблоны"
+                label={t("settings.nav.skills")}
                 badge={String(globalSkills.length + templates.length)}
               />
               <NavItem
                 active={section === "prompts"}
                 onClick={() => setSection("prompts")}
                 icon={<MessageSquareText className="size-3.5" />}
-                label="Промпты"
+                label={t("settings.section.prompts.title")}
                 badge={String(prompts.length)}
               />
               <NavItem
                 active={section === "rules"}
                 onClick={() => setSection("rules")}
                 icon={<ScrollText className="size-3.5" />}
-                label="Глобальные правила"
-                badge={globalRules.trim() ? "on" : "off"}
+                label={t("settings.section.rules.title")}
+                badge={globalRules.trim() ? t("settings.badge.on") : t("settings.badge.off")}
               />
             </NavGroup>
-            <NavGroup label="Интерфейс">
+            <NavGroup label={t("settings.nav.group.interface")}>
               <NavItem
                 active={section === "appearance"}
                 onClick={() => setSection("appearance")}
                 icon={<Type className="size-3.5" />}
-                label="Внешний вид"
+                label={t("settings.section.appearance.title")}
                 badge={`${Math.round(uiScale * 100)}%`}
               />
             </NavGroup>
-            <NavGroup label="Безопасность и среда">
+            <NavGroup label={t("settings.nav.group.security")}>
               <NavItem
                 active={section === "masking"}
                 onClick={() => setSection("masking")}
                 icon={<ShieldCheck className="size-3.5" />}
-                label="Маскирование PII"
-                badge="on"
+                label={t("settings.section.masking.title")}
+                badge={t("settings.badge.on")}
               />
               <NavItem
                 active={section === "runtime"}
                 onClick={() => setSection("runtime")}
                 icon={<Terminal className="size-3.5" />}
-                label="Рантайм и пути"
-                badge={pi?.mode === "rpc" ? "ready" : "blocked"}
+                label={t("settings.section.runtime.title")}
+                badge={
+                  pi?.mode === "rpc"
+                    ? t("settings.badge.ready")
+                    : t("settings.badge.blocked")
+                }
               />
             </NavGroup>
           </aside>
@@ -318,8 +421,8 @@ export function SettingsPanel() {
               ) : null}
               {section === "builtin" ? (
                 <Card
-                  title="Built-in инструменты"
-                  description="Отключённый инструмент не передаётся в pi и не выполняет локальную работу."
+                  title={t("settings.builtin.cardTitle")}
+                  description={t("settings.builtin.cardDescription")}
                   action={
                     <Badge variant="outline" size="xs">
                       {enabledBuiltin}/{builtinTools.length}
@@ -335,17 +438,17 @@ export function SettingsPanel() {
                             {tool.name}
                             {tool.badge ? (
                               <Badge variant="warning" size="xs">
-                                {tool.badge}
+                                {localizeBuiltinBadge(t, tool.badge)}
                               </Badge>
                             ) : null}
                           </span>
                         }
-                        description={tool.description}
+                        description={localizeBuiltinDescription(t, tool)}
                         control={
                           <Switch
                             checked={tool.enabled}
                             onCheckedChange={(enabled) => void toggleBuiltinTool(tool.id, enabled)}
-                            aria-label={`Инструмент ${tool.name}`}
+                            aria-label={t("settings.builtin.toggleAria", { name: tool.name })}
                           />
                         }
                       />
@@ -361,7 +464,12 @@ export function SettingsPanel() {
               {section === "rules" ? <RulesSection /> : null}
               {section === "masking" ? <MaskingSection /> : null}
               {section === "appearance" ? (
-                <AppearanceSection uiScale={uiScale} onChange={(scale) => void setUiScale(scale)} />
+                <AppearanceSection
+                  uiScale={uiScale}
+                  onChange={(scale) => void setUiScale(scale)}
+                  uiLocale={uiLocale}
+                  onLocaleChange={(next) => void setUiLocale(next)}
+                />
               ) : null}
               {section === "runtime" ? (
                 <RuntimeSection
@@ -451,18 +559,23 @@ function SectionStatus({
   rulesTokens: number;
   uiScale: number;
 }) {
+  const { t } = useT();
   if (section === "connections") {
     return <Badge variant="outline" size="xs">SQLite</Badge>;
   }
   if (section === "runtime") {
     return (
       <Badge variant={pi === "rpc" ? "success" : "warning"} size="xs">
-        {pi === "rpc" ? "готов" : "заблокирован"}
+        {pi === "rpc" ? t("settings.badge.ready") : t("settings.badge.blocked")}
       </Badge>
     );
   }
   if (section === "builtin") {
-    return <Badge variant="outline" size="xs">{enabled}/{total} включено</Badge>;
+    return (
+      <Badge variant="outline" size="xs">
+        {t("settings.badge.builtinEnabled", { enabled, total })}
+      </Badge>
+    );
   }
   if (section === "mcp") {
     return <Badge variant={mcpCount > 0 ? "info" : "muted"} size="xs">{mcpCount}</Badge>;
@@ -476,18 +589,18 @@ function SectionStatus({
   if (section === "rules") {
     return (
       <Badge variant={rulesTokens > 0 ? "success" : "muted"} size="xs">
-        {rulesTokens} tok
+        {t("settings.badge.tokensShort", { count: rulesTokens })}
       </Badge>
     );
   }
   if (section === "masking") {
-    return <Badge variant="success" size="xs">включено</Badge>;
+    return <Badge variant="success" size="xs">{t("settings.badge.enabled")}</Badge>;
   }
   if (section === "appearance") {
     return <Badge variant="outline" size="xs">{Math.round(uiScale * 100)}%</Badge>;
   }
   if (section === "behavior") {
-    return <Badge variant="outline" size="xs">runtime</Badge>;
+    return <Badge variant="outline" size="xs">{t("settings.badge.runtime")}</Badge>;
   }
   return null;
 }
@@ -543,13 +656,26 @@ function SettingRow({
 
 const UI_SCALE_PRESETS = [0.9, 1, 1.1, 1.2, 1.3] as const;
 
+const UI_LOCALES: ReadonlyArray<{
+  code: Locale;
+  labelKey: "settings.appearance.language.en" | "settings.appearance.language.ru";
+}> = [
+  { code: "en", labelKey: "settings.appearance.language.en" },
+  { code: "ru", labelKey: "settings.appearance.language.ru" },
+];
+
 function AppearanceSection({
   uiScale,
   onChange,
+  uiLocale,
+  onLocaleChange,
 }: {
   uiScale: number;
   onChange: (scale: number) => void;
+  uiLocale: Locale;
+  onLocaleChange: (locale: Locale) => void;
 }) {
+  const { t } = useT();
   const percent = Math.round(uiScale * 100);
   const adjust = (delta: number) => {
     const next = stepUiScale(uiScale, delta);
@@ -559,76 +685,104 @@ function AppearanceSection({
   const setShowActivityThinking = useApp((state) => state.setShowActivityThinking);
 
   return (
-    <Card
-      title="Масштаб интерфейса"
-      description="Размер текста, отступов и элементов управления. Применяется сразу и сохраняется в SQLite."
-      action={<Badge variant="outline" size="xs">{percent}%</Badge>}
-    >
-      <div className="divide-y divide-border/60">
+    <>
+      <Card
+        title={t("settings.appearance.language.title")}
+        description={t("settings.appearance.language.description")}
+        action={<Badge variant="outline" size="xs">{uiLocale.toUpperCase()}</Badge>}
+      >
         <SettingRow
-          label="Показывать размышления в ходе работы"
-          description="Только отображение: блок размышлений внутри «Хода работы». Уровень --thinking модели не меняется."
-          control={
-            <Switch
-              checked={showActivityThinking}
-              onCheckedChange={(checked) => setShowActivityThinking(checked)}
-              aria-label="Показывать размышления в ходе работы"
-            />
-          }
-        />
-        <SettingRow
-          label="Пресеты"
-          description="Быстрый выбор типового масштаба."
+          label={t("settings.appearance.language.rowLabel")}
+          description={t("settings.appearance.language.rowDescription")}
           control={
             <div className="flex items-center gap-1.5">
-              {UI_SCALE_PRESETS.map((preset) => (
+              {UI_LOCALES.map(({ code, labelKey }) => (
                 <Button
-                  key={preset}
-                  variant={preset === uiScale ? "default" : "outline"}
+                  key={code}
+                  variant={uiLocale === code ? "default" : "outline"}
                   size="sm"
-                  aria-pressed={preset === uiScale}
-                  onClick={() => onChange(preset)}
+                  aria-pressed={uiLocale === code}
+                  onClick={() => onLocaleChange(code)}
                 >
-                  {Math.round(preset * 100)}%
+                  {t(labelKey)}
                 </Button>
               ))}
             </div>
           }
         />
-        <SettingRow
-          label="Точная настройка"
-          description="Шаг 5%, диапазон 85–135%. Ctrl + = / Ctrl + −, сброс — Ctrl + 0."
-          control={
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="icon-sm"
-                onClick={() => adjust(-UI_SCALE_STEP)}
-                disabled={uiScale <= UI_SCALE_MIN}
-                aria-label="Уменьшить масштаб"
-              >
-                −
-              </Button>
-              <span className="w-12 text-center font-mono text-xs tabular-nums text-foreground">
-                {percent}%
-              </span>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                onClick={() => adjust(UI_SCALE_STEP)}
-                disabled={uiScale >= UI_SCALE_MAX}
-                aria-label="Увеличить масштаб"
-              >
-                +
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => onChange(1)}>
-                Сбросить 100%
-              </Button>
-            </div>
-          }
-        />
-      </div>
-    </Card>
+      </Card>
+
+      <Card
+        title={t("settings.appearance.scale.title")}
+        description={t("settings.appearance.scale.description")}
+        action={<Badge variant="outline" size="xs">{percent}%</Badge>}
+      >
+        <div className="divide-y divide-border/60">
+          <SettingRow
+            label={t("settings.appearance.thinking.label")}
+            description={t("settings.appearance.thinking.description")}
+            control={
+              <Switch
+                checked={showActivityThinking}
+                onCheckedChange={(checked) => setShowActivityThinking(checked)}
+                aria-label={t("settings.appearance.thinking.label")}
+              />
+            }
+          />
+          <SettingRow
+            label={t("settings.appearance.presets.label")}
+            description={t("settings.appearance.presets.description")}
+            control={
+              <div className="flex items-center gap-1.5">
+                {UI_SCALE_PRESETS.map((preset) => (
+                  <Button
+                    key={preset}
+                    variant={preset === uiScale ? "default" : "outline"}
+                    size="sm"
+                    aria-pressed={preset === uiScale}
+                    onClick={() => onChange(preset)}
+                  >
+                    {Math.round(preset * 100)}%
+                  </Button>
+                ))}
+              </div>
+            }
+          />
+          <SettingRow
+            label={t("settings.appearance.fineTune.label")}
+            description={t("settings.appearance.fineTune.description")}
+            control={
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => adjust(-UI_SCALE_STEP)}
+                  disabled={uiScale <= UI_SCALE_MIN}
+                  aria-label={t("settings.appearance.zoomOutAria")}
+                >
+                  −
+                </Button>
+                <span className="w-12 text-center font-mono text-xs tabular-nums text-foreground">
+                  {percent}%
+                </span>
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => adjust(UI_SCALE_STEP)}
+                  disabled={uiScale >= UI_SCALE_MAX}
+                  aria-label={t("settings.appearance.zoomInAria")}
+                >
+                  +
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => onChange(1)}>
+                  {t("settings.appearance.reset")}
+                </Button>
+              </div>
+            }
+          />
+        </div>
+      </Card>
+    </>
   );
 }
 
@@ -659,16 +813,17 @@ function BehaviorSection({
   onCancel: () => void;
   onSave: () => void;
 }) {
+  const { t } = useT();
   return (
     <>
       <Card
-        title="Модели по умолчанию"
-        description="Используются для новых чатов и побочных вопросов."
+        title={t("settings.behavior.models.title")}
+        description={t("settings.behavior.models.description")}
       >
         <div className="divide-y divide-border/60">
           <SettingRow
-            label="Модель по умолчанию"
-            description="Новые сессии и выбор без сохранённой модели."
+            label={t("settings.behavior.defaultModel.label")}
+            description={t("settings.behavior.defaultModel.description")}
             control={
               <select
                 value={`${defaultConnectionId}::${defaultModelId}`}
@@ -693,15 +848,17 @@ function BehaviorSection({
             }
           />
           <SettingRow
-            label="Модель для /btw"
-            description="Побочные вопросы не меняют основную историю."
+            label={t("settings.behavior.btwModel.label")}
+            description={t("settings.behavior.btwModel.description")}
             control={
               <select
                 value={btwModelId}
                 onChange={(event) => onBtwModel(event.target.value)}
                 className="h-9 min-w-[13.125rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
               >
-                <option value="" className="bg-popover">Как в сессии</option>
+                <option value="" className="bg-popover">
+                  {t("settings.behavior.btwModel.sameAsSession")}
+                </option>
                 {connections.map((connection) => (
                   <option key={connection.id} value={connection.id} className="bg-popover">
                     {connection.name}
@@ -714,13 +871,13 @@ function BehaviorSection({
       </Card>
 
       <Card
-        title="Обрезка вывода инструментов"
-        description="Рантайм сохраняет начало и конец длинного stdout/stderr."
+        title={t("settings.behavior.truncation.title")}
+        description={t("settings.behavior.truncation.description")}
       >
         <div className="divide-y divide-border/60">
           <SettingRow
-            label="Строк head"
-            description="Сколько первых строк оставлять."
+            label={t("settings.behavior.truncation.headLabel")}
+            description={t("settings.behavior.truncation.headDescription")}
             control={
               <Input
                 type="number"
@@ -733,8 +890,8 @@ function BehaviorSection({
             }
           />
           <SettingRow
-            label="Строк tail"
-            description="Сколько последних строк оставлять."
+            label={t("settings.behavior.truncation.tailLabel")}
+            description={t("settings.behavior.truncation.tailDescription")}
             control={
               <Input
                 type="number"
@@ -749,10 +906,10 @@ function BehaviorSection({
         </div>
         <div className="mt-3 flex items-center justify-end gap-1.5 border-t border-border/60 pt-3">
           <Button variant="ghost" size="sm" onClick={onCancel}>
-            Отмена
+            {t("settings.action.cancel")}
           </Button>
           <Button size="sm" onClick={onSave}>
-            Сохранить изменения
+            {t("settings.action.saveChanges")}
           </Button>
         </div>
       </Card>
@@ -771,6 +928,7 @@ function SkillsSection({
   globalSkills: ReturnType<typeof useApp.getState>["skills"];
   templates: ReturnType<typeof useApp.getState>["templates"];
 }) {
+  const { t } = useT();
   const refreshSkills = useApp((state) => state.refreshSkills);
   const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
   // The sidebar no longer carries a templates entry; the picker stays one click
@@ -809,9 +967,7 @@ function SkillsSection({
   const duplicate = async (skill: Skill) => {
     const nextSlug = duplicateSlug.trim();
     if (!isValidSlug(nextSlug)) {
-      setError(
-        "Слаг копии: 1–64 символа, строчные латинские буквы, цифры и дефис; первый символ — буква или цифра.",
-      );
+      setError(t("settings.skills.duplicateSlugError"));
       return;
     }
     setDuplicateBusy(true);
@@ -857,15 +1013,15 @@ function SkillsSection({
   return (
     <>
       <Card
-        title="Глобальные скиллы"
-        description="Файлы из <config_dir>/skills. Включённые скиллы доступны в чатах без проекта."
+        title={t("settings.skills.cardTitle")}
+        description={t("settings.skills.cardDescription")}
         action={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             <Button variant="outline" size="sm" onClick={() => void importSkill()}>
-              Импортировать SKILL.md
+              {t("settings.skills.import")}
             </Button>
             <Button size="sm" onClick={startCreate}>
-              Новый скилл
+              {t("settings.skills.new")}
             </Button>
           </div>
         }
@@ -900,11 +1056,13 @@ function SkillsSection({
                     </span>
                     <Badge variant="outline" size="xs">{skill.slug}</Badge>
                     <Badge variant={skill.enabled ? "success" : "muted"} size="xs">
-                      {skill.enabled ? "по умолчанию" : "выключен"}
+                      {skill.enabled
+                        ? t("settings.skills.badgeDefault")
+                        : t("settings.skills.badgeDisabled")}
                     </Badge>
                   </div>
                   <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                    {skill.description || "Без описания"}
+                    {skill.description || t("settings.skills.noDescription")}
                   </p>
                   {skill.path ? (
                     <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground/50">
@@ -915,21 +1073,21 @@ function SkillsSection({
                 <Switch
                   checked={skill.enabled}
                   onCheckedChange={(enabled) => void toggleGlobalSkill(skill.id, enabled)}
-                  aria-label={`Включить ${skill.name} по умолчанию`}
+                  aria-label={t("settings.skills.toggleAria", { name: skill.name })}
                 />
               </div>
               <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
                 <Button variant="ghost" size="sm" onClick={() => startEdit(skill)}>
-                  Редактировать
+                  {t("settings.action.edit")}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => startDuplicate(skill)}>
-                  Дублировать
+                  {t("settings.skills.duplicate")}
                 </Button>
                 <InlineConfirmButton
                   onConfirm={() => void remove(skill)}
                   className="inline-flex h-8 items-center rounded px-2.5 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
                 >
-                  Удалить
+                  {t("settings.action.delete")}
                 </InlineConfirmButton>
               </div>
               {duplicateOf === skill.id ? (
@@ -937,8 +1095,8 @@ function SkillsSection({
                   <Input
                     value={duplicateSlug}
                     onChange={(event) => setDuplicateSlug(event.target.value)}
-                    placeholder="Слаг копии"
-                    aria-label="Слаг копии"
+                    placeholder={t("settings.skills.duplicateSlugPlaceholder")}
+                    aria-label={t("settings.skills.duplicateSlugPlaceholder")}
                     className="h-8 max-w-[15rem] font-mono text-[0.8125rem]"
                   />
                   <Button
@@ -946,7 +1104,9 @@ function SkillsSection({
                     onClick={() => void duplicate(skill)}
                     disabled={duplicateBusy}
                   >
-                    {duplicateBusy ? "Создаю…" : "Создать копию"}
+                    {duplicateBusy
+                      ? t("settings.skills.creatingCopy")
+                      : t("settings.skills.createCopy")}
                   </Button>
                   <Button
                     variant="ghost"
@@ -954,7 +1114,7 @@ function SkillsSection({
                     onClick={() => setDuplicateOf(null)}
                     disabled={duplicateBusy}
                   >
-                    Отмена
+                    {t("settings.action.cancel")}
                   </Button>
                 </div>
               ) : null}
@@ -962,15 +1122,15 @@ function SkillsSection({
           ))}
           {globalSkills.length === 0 ? (
             <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
-              Глобальных скиллов нет. Создайте SKILL.md или импортируйте файл.
+              {t("settings.skills.empty")}
             </div>
           ) : null}
         </div>
       </Card>
 
       <Card
-        title="Шаблоны задач"
-        description="Сохранённые prompt templates."
+        title={t("settings.templates.cardTitle")}
+        description={t("settings.templates.cardDescription")}
         action={
           <div className="flex items-center gap-1.5">
             <Badge variant="outline" size="xs">
@@ -982,7 +1142,7 @@ function SkillsSection({
               className="h-7 px-2 text-xs"
               onClick={() => openPanel("templates")}
             >
-              Открыть
+              {t("settings.templates.open")}
             </Button>
           </div>
         }
@@ -1003,7 +1163,7 @@ function SkillsSection({
           ))}
           {templates.length === 0 ? (
             <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
-              Шаблонов нет.
+              {t("settings.templates.empty")}
             </div>
           ) : null}
         </div>
@@ -1029,6 +1189,7 @@ const EMPTY_PROMPT_FORM: PromptFormState = {
 };
 
 function PromptsSection() {
+  const { t, locale } = useT();
   const prompts = useApp((state) => state.prompts);
   const createPrompt = useApp((state) => state.createPrompt);
   const updatePrompt = useApp((state) => state.updatePrompt);
@@ -1069,9 +1230,7 @@ function PromptsSection() {
       } else {
         const slug = form.name.trim();
         if (!isValidSlug(slug)) {
-          setError(
-            "Имя промпта: 1–64 символа, строчные латинские буквы, цифры и дефис; первый символ — буква или цифра.",
-          );
+          setError(t("settings.prompts.invalidSlugError"));
           return;
         }
         await createPrompt({
@@ -1102,11 +1261,11 @@ function PromptsSection() {
 
   return (
     <Card
-      title="Глобальные промпты"
-      description="Слэш-промпты из <config_dir>/prompts; доступны как /имя в любом чате."
+      title={t("settings.prompts.cardTitle")}
+      description={t("settings.prompts.cardDescription")}
       action={
         <Button size="sm" onClick={startCreate}>
-          Новый промпт
+          {t("settings.prompts.new")}
         </Button>
       }
     >
@@ -1114,16 +1273,18 @@ function PromptsSection() {
         <div className="mb-3 rounded-xl border border-primary/25 bg-primary/5 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-foreground">
-              {form.id ? "Редактировать промпт" : "Новый глобальный промпт"}
+              {form.id ? t("settings.prompts.formTitleEdit") : t("settings.prompts.formTitleNew")}
             </span>
             <Button variant="ghost" size="sm" onClick={() => setForm(null)} disabled={busy}>
-              Отмена
+              {t("settings.action.cancel")}
             </Button>
           </div>
           <div className="space-y-2">
             <div className="grid gap-2 sm:grid-cols-2">
               <div>
-                <div className="mb-1 text-sm text-muted-foreground">Имя (slug)</div>
+                <div className="mb-1 text-sm text-muted-foreground">
+                  {t("settings.prompts.nameLabel")}
+                </div>
                 <Input
                   value={form.name}
                   readOnly={form.id !== null}
@@ -1134,27 +1295,33 @@ function PromptsSection() {
                 />
               </div>
               <div>
-                <div className="mb-1 text-sm text-muted-foreground">Описание</div>
+                <div className="mb-1 text-sm text-muted-foreground">
+                  {t("settings.prompts.descriptionLabel")}
+                </div>
                 <Input
                   value={form.description}
                   onChange={(event) => setForm({ ...form, description: event.target.value })}
-                  placeholder="Когда использовать"
+                  placeholder={t("settings.prompts.descriptionPlaceholder")}
                 />
               </div>
             </div>
             <div>
-              <div className="mb-1 text-sm text-muted-foreground">Подсказка аргумента</div>
+              <div className="mb-1 text-sm text-muted-foreground">
+                {t("settings.prompts.argHintLabel")}
+              </div>
               <Input
                 value={form.argumentHint}
                 onChange={(event) => setForm({ ...form, argumentHint: event.target.value })}
-                placeholder="<окружение>"
+                placeholder={t("settings.prompts.argHintPlaceholder")}
                 className="font-mono"
               />
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between gap-2 text-muted-foreground">
-                <span className="text-sm">Текст промпта (Markdown)</span>
-                <span className="font-mono text-xs">{Math.ceil(form.body.length / 4)} токенов</span>
+                <span className="text-sm">{t("settings.prompts.bodyLabel")}</span>
+                <span className="font-mono text-xs">
+                  {formatTokenCount(t, locale, Math.ceil(form.body.length / 4))}
+                </span>
               </div>
               <Textarea
                 value={form.body}
@@ -1171,10 +1338,14 @@ function PromptsSection() {
           </div>
           <div className="mt-3 flex justify-end gap-1.5 border-t border-border/50 pt-2">
             <Button variant="ghost" size="sm" onClick={() => setForm(null)} disabled={busy}>
-              Отмена
+              {t("settings.action.cancel")}
             </Button>
             <Button size="sm" onClick={() => void submit()} disabled={busy}>
-              {busy ? "Сохраняю…" : form.id ? "Сохранить" : "Создать"}
+              {busy
+                ? t("settings.action.saving")
+                : form.id
+                  ? t("settings.action.save")
+                  : t("settings.action.create")}
             </Button>
           </div>
         </div>
@@ -1201,7 +1372,7 @@ function PromptsSection() {
                   ) : null}
                 </div>
                 <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                  {prompt.description || "Без описания"}
+                  {prompt.description || t("settings.skills.noDescription")}
                 </p>
                 {prompt.body ? (
                   <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-[0.8125rem] text-muted-foreground/60">
@@ -1212,20 +1383,20 @@ function PromptsSection() {
             </div>
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => startEdit(prompt)}>
-                Редактировать
+                {t("settings.action.edit")}
               </Button>
               <InlineConfirmButton
                 onConfirm={() => void remove(prompt)}
                 className="inline-flex h-8 items-center rounded px-2.5 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                Удалить
+                {t("settings.action.delete")}
               </InlineConfirmButton>
             </div>
           </div>
         ))}
         {prompts.length === 0 ? (
           <div className="py-6 text-center text-[0.8125rem] text-muted-foreground/60">
-            Глобальных промптов нет.
+            {t("settings.prompts.empty")}
           </div>
         ) : null}
       </div>
@@ -1234,6 +1405,7 @@ function PromptsSection() {
 }
 
 function RulesSection() {
+  const { t, locale } = useT();
   const globalRules = useApp((state) => state.globalRules);
   const setGlobalRules = useApp((state) => state.setGlobalRules);
   const [draft, setDraft] = useState(globalRules);
@@ -1257,29 +1429,29 @@ function RulesSection() {
 
   return (
     <Card
-      title="Глобальные правила"
-      description="Markdown из SQLite. Применяются к чатам без проекта и к проектам с включённым наследованием."
+      title={t("settings.rules.cardTitle")}
+      description={t("settings.rules.cardDescription")}
       action={
         <Badge variant={tokens > 0 ? "success" : "muted"} size="xs">
-          {tokens} tok
+          {t("settings.badge.tokensShort", { count: tokens })}
         </Badge>
       }
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[0.8125rem] text-muted-foreground">
-          Правила харнесса для всех подходящих чатов.
+          {t("settings.rules.subtitle")}
         </span>
         <span className="shrink-0 font-mono text-xs text-muted-foreground/70">
-          {tokens} токенов · {draft.length} символов
+          {formatTokenCount(t, locale, tokens)} · {formatCharCount(t, locale, draft.length)}
         </span>
       </div>
       <Textarea
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        placeholder={"# Правила\n\n- Отвечай по-русски.\n- Сначала читай существующий код."}
+        placeholder={t("settings.rules.placeholder")}
         rows={14}
         className="font-mono text-[0.8125rem]"
-        aria-label="Глобальные правила"
+        aria-label={t("settings.rules.aria")}
       />
       <div className="mt-3 flex justify-end gap-1.5 border-t border-border/60 pt-3">
         <Button
@@ -1288,10 +1460,10 @@ function RulesSection() {
           onClick={() => setDraft(globalRules)}
           disabled={!dirty || saving}
         >
-          Отменить
+          {t("settings.rules.revert")}
         </Button>
         <Button size="sm" onClick={() => void save()} disabled={!dirty || saving}>
-          {saving ? "Сохраняю…" : "Сохранить правила"}
+          {saving ? t("settings.action.saving") : t("settings.rules.save")}
         </Button>
       </div>
     </Card>
@@ -1299,6 +1471,7 @@ function RulesSection() {
 }
 
 function MaskingSection() {
+  const { t } = useT();
   const [policy, setPolicy] = useState<MaskingPolicy | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -1310,14 +1483,14 @@ function MaskingSection() {
         if (alive) setPolicy(loaded);
       })
       .catch((error: unknown) => {
-        toast.error("Не удалось загрузить маскирование", {
+        toast.error(t("settings.masking.loadError"), {
           description: error instanceof Error ? error.message : String(error),
         });
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [t]);
 
   const update = async (patch: Partial<MaskingPolicy>) => {
     if (!policy || saving) return;
@@ -1330,7 +1503,7 @@ function MaskingSection() {
       setPolicy(saved);
     } catch (error) {
       setPolicy(previous);
-      toast.error("Не удалось сохранить маскирование", {
+      toast.error(t("settings.masking.saveError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -1339,19 +1512,39 @@ function MaskingSection() {
   };
 
   const rows: Array<[keyof MaskingPolicy, string, string]> = [
-    ["secrets", "Токены, пароли, строки подключения", "password, token, api_key, Bearer, postgres://…"],
-    ["email", "Email-адреса", "адреса в свободном тексте и результатах инструментов"],
-    ["phone", "Телефоны", "номера в формате +7/8 с разделителями"],
-    ["personalId", "Длинные идентификаторы", "номера из 11+ цифр; по умолчанию выключено, чтобы не портить тимстампы и ID"],
+    [
+      "secrets",
+      t("settings.masking.secrets.label"),
+      t("settings.masking.secrets.description"),
+    ],
+    [
+      "email",
+      t("settings.masking.email.label"),
+      t("settings.masking.email.description"),
+    ],
+    [
+      "phone",
+      t("settings.masking.phone.label"),
+      t("settings.masking.phone.description"),
+    ],
+    [
+      "personalId",
+      t("settings.masking.personalId.label"),
+      t("settings.masking.personalId.description"),
+    ],
   ];
 
   return (
     <Card
-      title="Политика маскирования"
-      description="Категории по умолчанию для чатов вне проектов. Проект может переопределить их в своих настройках; применённая политика действует на ввод, стрим, результаты инструментов и записи в базе."
+      title={t("settings.masking.cardTitle")}
+      description={t("settings.masking.cardDescription")}
       action={
         <Badge variant={policy?.secrets ? "success" : "outline"} size="xs">
-          {policy === null ? "…" : policy.secrets ? "секреты скрыты" : "секреты открыты"}
+          {policy === null
+            ? "…"
+            : policy.secrets
+              ? t("settings.masking.secretsHidden")
+              : t("settings.masking.secretsVisible")}
         </Badge>
       }
     >
@@ -1393,21 +1586,22 @@ function RuntimeSection({
   warmSpare: boolean;
   onWarmSpare: (enabled: boolean) => void;
 }) {
+  const { t, locale } = useT();
   return (
     <>
       <Card
-        title="pi runtime"
-        description="Диагностика бинарника и режима запуска."
+        title={t("settings.runtime.piCard.title")}
+        description={t("settings.runtime.piCard.description")}
         action={
           <Button variant="ghost" size="sm" onClick={onCheck} disabled={checking}>
             <RefreshCw className={cn("size-3.5", checking && "animate-spin")} />
-            Проверить
+            {t("settings.runtime.piCard.check")}
           </Button>
         }
       >
         <div className="divide-y divide-border/60">
           <SettingRow
-            label="Статус"
+            label={t("settings.runtime.piCard.statusLabel")}
             description={pi?.detail}
             control={
               <Badge variant={pi?.mode === "rpc" ? "success" : "warning"} size="xs">
@@ -1416,42 +1610,53 @@ function RuntimeSection({
             }
           />
           <SettingRow
-            label="Бинарник"
-            description="Путь из PI_BIN или PATH."
+            label={t("settings.runtime.piCard.binaryLabel")}
+            description={t("settings.runtime.piCard.binaryDescription")}
             control={
               <span className="max-w-[20rem] truncate font-mono text-[0.8125rem] text-muted-foreground">
-                {pi?.binaryPath ?? "не найден"}
+                {pi?.binaryPath ?? t("settings.runtime.piCard.notFound")}
               </span>
             }
           />
           <SettingRow
-            label="Версия"
-            description="Версия pi-coding-agent."
-            control={<span className="font-mono text-[0.8125rem] text-muted-foreground">{pi?.version ?? "—"}</span>}
+            label={t("settings.runtime.piCard.versionLabel")}
+            description={t("settings.runtime.piCard.versionDescription")}
+            control={
+              <span className="font-mono text-[0.8125rem] text-muted-foreground">
+                {pi?.version ?? "—"}
+              </span>
+            }
           />
         </div>
       </Card>
 
-      <Card title="Пути" description="Локальные файлы приложения.">
+      <Card
+        title={t("settings.runtime.paths.title")}
+        description={t("settings.runtime.paths.description")}
+      >
         <div className="space-y-2 font-mono text-[0.8125rem] text-muted-foreground">
           <PathRow label="SQLite" value={dbPath} />
         </div>
       </Card>
 
       <Card
-        title="Прогрев процесса"
-        description="Дополнительный процесс под активный проект."
-        action={<Badge variant={warmSpare ? "success" : "outline"} size="xs">{warmSpare ? "on" : "off"}</Badge>}
+        title={t("settings.runtime.warmSpare.title")}
+        description={t("settings.runtime.warmSpare.description")}
+        action={
+          <Badge variant={warmSpare ? "success" : "outline"} size="xs">
+            {warmSpare ? t("settings.badge.on") : t("settings.badge.off")}
+          </Badge>
+        }
       >
         <div className="divide-y divide-border/60">
           <SettingRow
-            label="Держать прогретый процесс pi (warm spare)"
-            description="Один дополнительный процесс под активный проект. Выключено по умолчанию; сбрасывается при смене модели, thinking, режима, MCP или правил."
+            label={t("settings.runtime.warmSpare.label")}
+            description={t("settings.runtime.warmSpare.detail")}
             control={
               <Switch
                 checked={warmSpare}
                 onCheckedChange={(enabled) => onWarmSpare(enabled)}
-                aria-label="Держать прогретый процесс pi (warm spare)"
+                aria-label={t("settings.runtime.warmSpare.label")}
               />
             }
           />
@@ -1459,8 +1664,8 @@ function RuntimeSection({
       </Card>
 
       <Card
-        title="Последние события аудита"
-        description="Журнал действий харнесса."
+        title={t("settings.runtime.audit.title")}
+        description={t("settings.runtime.audit.description")}
         action={<Badge variant="outline" size="xs">SQLite</Badge>}
       >
         <div className="space-y-1">
@@ -1471,7 +1676,7 @@ function RuntimeSection({
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs text-foreground/75">{event.kind}</span>
                   <span className="text-xs text-muted-foreground/45">
-                    {new Date(event.createdAt).toLocaleString("ru-RU")}
+                    {new Date(event.createdAt).toLocaleString(locale === "ru" ? "ru-RU" : "en-US")}
                   </span>
                 </div>
                 <div className="truncate font-mono text-[0.8125rem] text-muted-foreground/50">
@@ -1482,7 +1687,7 @@ function RuntimeSection({
           ))}
           {audit.length === 0 ? (
             <div className="py-4 text-center text-[0.8125rem] text-muted-foreground/55">
-              Записей пока нет.
+              {t("settings.runtime.audit.empty")}
             </div>
           ) : null}
         </div>
