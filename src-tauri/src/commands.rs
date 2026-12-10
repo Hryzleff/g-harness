@@ -556,6 +556,21 @@ pub fn delete_session(
 }
 
 #[tauri::command]
+pub fn rename_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    title: String,
+) -> Result<(), AppError> {
+    let title = title.trim();
+    if title.chars().count() > 120 {
+        return Err(AppError::Other(
+            "Session title is longer than 120 characters".into(),
+        ));
+    }
+    state.db.set_session_title(&session_id, title)
+}
+
+#[tauri::command]
 pub fn set_session_model(
     app: AppHandle,
     state: State<'_, AppState>,

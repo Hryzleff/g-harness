@@ -70,13 +70,20 @@ export function ContextUsage({
       : percent != null && percent >= 80
         ? "warn"
         : "normal";
+  // The pill stays a single number: the full window and the breakdown live in
+  // the tooltip and the report, never in the composer row.
   const label = stats
     ? window
-      ? `${formatShare(percent)} от ${formatCompact(window)}`
-      : `~${formatCompact(used)} токенов`
+      ? formatShare(percent)
+      : `~${formatCompact(used)}`
     : loading
-      ? "Контекст"
-      : "~0 токенов";
+      ? "…"
+      : "—";
+  const detail = stats
+    ? window
+      ? `Контекст: ${formatShare(percent)} из ${formatCompact(window)} (~${formatCompact(used)} токенов)`
+      : `Контекст: ~${formatCompact(used)} токенов, окно модели неизвестно`
+    : "Контекст текущей сессии";
 
   return (
     <div ref={wrapperRef} className="relative flex items-center">
@@ -84,16 +91,17 @@ export function ContextUsage({
         type="button"
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex h-8 items-center gap-1.5 rounded-full border border-border/70 bg-background/35 pl-1.5 pr-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground",
+          "flex h-8 items-center gap-1 rounded-full border border-border/70 bg-background/35 pl-1.5 pr-2 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground",
           open && "border-primary/35 bg-accent/50 text-foreground",
           alert === "warn" && "border-warning/35 bg-warning/5 text-warning",
           alert === "critical" && "border-destructive/40 bg-destructive/5 text-destructive",
         )}
-        title="Контекст текущей сессии"
+        title={detail}
+        aria-label={detail}
         aria-expanded={open}
       >
         <ContextRing percent={percent} tone={tone} />
-        <span className="font-mono tabular-nums">{label}</span>
+        <span className="font-mono text-[0.75rem] tabular-nums">{label}</span>
       </button>
 
       {open ? (

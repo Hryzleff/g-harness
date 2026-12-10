@@ -328,6 +328,36 @@ try {
   await projectInput.press("Enter");
   await page.getByText("GUI E2E").first().waitFor({ timeout: 20_000 });
 
+  // Right-click must open the app's own menu, not the WebView2 browser menu.
+  const projectRow = page.locator('aside [role="button"]', { hasText: "GUI E2E" }).first();
+  await projectRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Новый чат в проекте" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("menuitem", { name: "Настройки проекта" }).waitFor({ timeout: 10_000 });
+  await page.keyboard.press("Escape");
+
+  // The frameless window is driven by our own title bar.
+  await page.getByRole("button", { name: "Свернуть окно" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Развернуть окно" }).click();
+  await page.getByRole("button", { name: "Восстановить окно" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Восстановить окно" }).click();
+  await page.getByRole("button", { name: "Развернуть окно" }).waitFor({ timeout: 10_000 });
+  const maximized = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("plugin:window|is_maximized"),
+  );
+  if (maximized !== false) throw new Error("The window did not restore after maximizing");
+
+  // A double click anywhere on the drag strip is Tauri's own maximise/restore.
+  const dragStrip = page.locator('header[data-tauri-drag-region="deep"]').first();
+  const isMaximized = () =>
+    page.evaluate(() => window.__TAURI_INTERNALS__.invoke("plugin:window|is_maximized"));
+  await dragStrip.dblclick({ position: { x: 600, y: 18 } });
+  await page.getByRole("button", { name: "Восстановить окно" }).waitFor({ timeout: 10_000 });
+  if ((await isMaximized()) !== true) {
+    throw new Error("A double click on the drag region did not maximize the window");
+  }
+  await page.getByRole("button", { name: "Восстановить окно" }).click();
+  await page.getByRole("button", { name: "Развернуть окно" }).waitFor({ timeout: 10_000 });
+
   const projectId = await page.evaluate(async () => {
     const data = await window.__TAURI_INTERNALS__.invoke("get_bootstrap");
     const project = data.projects.find((item) => item.name === "GUI E2E");
@@ -376,15 +406,26 @@ try {
   await page.locator("#composer-input").fill("/learn");
   await page.getByRole("button", { name: "Отправить" }).click();
   await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
-  const skillCounter = page.getByRole("button", { name: /^Скиллы: \d+ активных$/ });
-  const skillsBefore = await skillCounter.getAttribute("aria-label");
+  // MCP servers and skills now live in one "Инструменты" popover, so the count
+  // is read from its skills header instead of a standalone composer pill.
+  const toolsButton = page.getByRole("button", { name: /^Инструменты: \d+ активных$/ });
   const countSkills = (label) => Number(label?.match(/(\d+)/)?.[1] ?? -1);
+  const skillsCounter = page.locator('[data-testid="composer-skills-count"]');
+  const readSkills = async () => {
+    await toolsButton.click();
+    await skillsCounter.waitFor({ timeout: 10_000 });
+    const label = await skillsCounter.innerText();
+    await page.keyboard.press("Escape");
+    await skillsCounter.waitFor({ state: "detached", timeout: 10_000 });
+    return label;
+  };
+  const skillsBefore = await readSkills();
   await page.getByRole("button", { name: /Применить выбранные \(4\)/ }).click();
   await page.getByText("Применено").first().waitFor({ timeout: 30_000 });
   let skillsAfter = skillsBefore;
   const skillDeadline = Date.now() + 30_000;
   while (Date.now() < skillDeadline && countSkills(skillsAfter) <= countSkills(skillsBefore)) {
-    skillsAfter = await skillCounter.getAttribute("aria-label");
+    skillsAfter = await readSkills();
     if (countSkills(skillsAfter) > countSkills(skillsBefore)) break;
     await sleep(100);
   }
@@ -494,6 +535,12 @@ try {
         learnedRules: [PROJECT_RULE, PROJECT_RULE_2],
         learnedSkills: [SKILL_NAME, GLOBAL_SKILL_NAME],
         skillCounter: { before: skillsBefore, after: skillsAfter },
+        windowFrame: {
+          controls: "minimize/maximize/close",
+          restored: true,
+          doubleClick: "drag region maximizes and the restore button brings it back",
+        },
+        contextMenu: { project: ["Новый чат в проекте", "Настройки проекта"] },
         dragDrop: { hint: "shown on enter", attached: "seed.txt" },
       },
       null,

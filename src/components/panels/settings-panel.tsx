@@ -773,6 +773,9 @@ function SkillsSection({
 }) {
   const refreshSkills = useApp((state) => state.refreshSkills);
   const toggleGlobalSkill = useApp((state) => state.toggleGlobalSkill);
+  // The sidebar no longer carries a templates entry; the picker stays one click
+  // away from the settings that describe the templates.
+  const openPanel = useApp((state) => state.openPanel);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Skill | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -968,7 +971,21 @@ function SkillsSection({
       <Card
         title="Шаблоны задач"
         description="Сохранённые prompt templates."
-        action={<Badge variant="outline" size="xs">{templates.length}</Badge>}
+        action={
+          <div className="flex items-center gap-1.5">
+            <Badge variant="outline" size="xs">
+              {templates.length}
+            </Badge>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => openPanel("templates")}
+            >
+              Открыть
+            </Button>
+          </div>
+        }
       >
         <div className="divide-y divide-border/60">
           {templates.map((template) => (

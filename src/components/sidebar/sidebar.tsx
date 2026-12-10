@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Folder,
   FolderInput,
-  LayoutTemplate,
   LogOut,
   MoreHorizontal,
   Pin,
@@ -14,13 +13,11 @@ import {
   Search,
   Settings,
   Settings2,
-  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
 import { useMemo, useState, useEffect, type ReactNode } from "react";
-import { LogoMark, LogoWordmark } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -35,11 +32,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/input";
 import { ConfirmActions } from "@/components/ui/inline-confirm";
+import { openContextMenu } from "@/lib/context-menu";
+import { SIDEBAR_WIDTH_CLASS } from "@/lib/layout";
 import type { SessionStatus } from "@/lib/session-runs";
 import { useApp } from "@/lib/store";
 import type { McpServer, Project, Session } from "@/lib/types";
 import { cn, initials, relativeTime } from "@/lib/utils";
-import { ModelSwitcher } from "./model-switcher";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const mod = isMac ? "⌘" : "Ctrl";
@@ -47,7 +45,6 @@ const mod = isMac ? "⌘" : "Ctrl";
 export function Sidebar() {
   const sessions = useApp((state) => state.sessions);
   const servers = useApp((state) => state.servers);
-  const templates = useApp((state) => state.templates);
   const projects = useApp((state) => state.projects);
   const activeProjectId = useApp((state) => state.activeProjectId);
   const activeSessionId = useApp((state) => state.activeSessionId);
@@ -64,6 +61,7 @@ export function Sidebar() {
   const toggleProjectsExpanded = useApp((state) => state.toggleProjectsExpanded);
   const createProject = useApp((state) => state.createProject);
   const newChat = useApp((state) => state.newChat);
+  const newChatInProject = useApp((state) => state.newChatInProject);
   const togglePin = useApp((state) => state.togglePin);
   const removeSession = useApp((state) => state.removeSession);
   const moveSession = useApp((state) => state.moveSession);
@@ -105,17 +103,13 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="flex w-[18rem] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
-      <div className="flex h-[3.75rem] items-center gap-2.5 px-3.5">
-        <LogoMark />
-        <LogoWordmark />
-      </div>
-
-      <div className="px-3">
-        <ModelSwitcher />
-      </div>
-
-      <div className="px-3 pt-3">
+    <aside
+      className={cn(
+        "flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar",
+        SIDEBAR_WIDTH_CLASS,
+      )}
+    >
+      <div className="px-3 pt-2.5">
         <div className="group relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
           <input
@@ -199,6 +193,7 @@ export function Sidebar() {
               count={countFor(project)}
               onSelect={() => void selectProject(project.id)}
               onSettings={() => void openProjectSettings(project.id)}
+              onNewChat={() => void newChatInProject(project.id)}
             />
           ))}
           {projects.length === 0 ? (
@@ -335,14 +330,8 @@ export function Sidebar() {
           onClick={() => openPanel("mcp")}
         />
         <QuickAction
-          icon={<LayoutTemplate className="size-3.5" />}
-          label="Шаблоны задач"
-          meta={<span className="font-mono text-xs text-muted-foreground">{templates.length}</span>}
-          onClick={() => openPanel("templates")}
-        />
-        <QuickAction
-          icon={<ShieldCheck className="size-3.5" />}
-          label="Настройки и безопасность"
+          icon={<Settings className="size-3.5" />}
+          label="Настройки"
           onClick={() => openPanel("settings")}
         />
       </div>
@@ -446,12 +435,14 @@ function ProjectRow({
   count,
   onSelect,
   onSettings,
+  onNewChat,
 }: {
   project: Project;
   active: boolean;
   count: number;
   onSelect: () => void;
   onSettings: () => void;
+  onNewChat: () => void;
 }) {
   return (
     <div
@@ -463,6 +454,14 @@ function ProjectRow({
           event.preventDefault();
           onSelect();
         }
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openContextMenu(
+          { kind: "project", projectId: project.id, projectName: project.name },
+          event,
+        );
       }}
       className={cn(
         "group relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
@@ -478,18 +477,36 @@ function ProjectRow({
       >
         {project.name}
       </span>
-      <span className="font-mono text-xs text-muted-foreground/40">{count}</span>
-      <button
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onSettings();
-        }}
-        className="flex size-5 items-center justify-center rounded text-muted-foreground/40 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
-        aria-label={`Настройки проекта ${project.name}`}
-      >
-        <Settings2 className="size-3.5" />
-      </button>
+      <span className="font-mono text-xs text-muted-foreground/40 group-hover:hidden group-focus-within:hidden">
+        {count}
+      </span>
+      {/* Two hover affordances only: a new chat in this project and its settings. */}
+      <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onNewChat();
+          }}
+          className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+          aria-label={`Новый чат в проекте ${project.name}`}
+          title="Новый чат в проекте"
+        >
+          <Plus className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSettings();
+          }}
+          className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+          aria-label={`Настройки проекта ${project.name}`}
+          title="Настройки проекта"
+        >
+          <Settings2 className="size-3.5" />
+        </button>
+      </span>
     </div>
   );
 }
@@ -531,6 +548,20 @@ function ChatRow({
           event.preventDefault();
           onSelect(session.id);
         }
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openContextMenu(
+          {
+            kind: "chat",
+            sessionId: session.id,
+            sessionTitle: session.title,
+            pinned: session.pinned,
+            projectId: session.projectId,
+          },
+          event,
+        );
       }}
       className={cn(
         "group relative cursor-pointer rounded-md px-2 py-1.5 text-left transition-colors",

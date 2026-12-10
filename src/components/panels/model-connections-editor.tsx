@@ -8,6 +8,7 @@ import {
   oauthStatusLabel,
   type OAuthCardState,
 } from "@/lib/oauth-events";
+import { ProviderIcon, resolveProviderIcon } from "@/components/brand/provider-icons";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
@@ -426,6 +427,10 @@ export function ModelConnectionsEditor() {
                 onClick={() => void startOauth(preset)}
                 className="flex items-center gap-2 rounded-md border border-border/60 bg-card/30 px-2.5 py-2 text-left hover:border-border"
               >
+                <ProviderIcon
+                  id={resolveProviderIcon(preset.id, preset.label)}
+                  className="size-4 self-start text-muted-foreground"
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-foreground/90">
                     {preset.label}
@@ -583,6 +588,10 @@ export function ModelConnectionsEditor() {
                 onClick={() => openPreset(preset)}
                 className="flex items-center gap-2 rounded-md border border-border/60 bg-card/30 px-2.5 py-2 text-left hover:border-border"
               >
+                <ProviderIcon
+                  id={resolveProviderIcon(preset.id, preset.label)}
+                  className="size-4 self-start text-muted-foreground"
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-foreground/90">
                     {preset.label}
@@ -980,6 +989,10 @@ export function ModelConnectionsEditor() {
             className="rounded-md border border-border/60 bg-card/30 px-2.5 py-1.5"
           >
             <div className="flex items-center gap-1.5">
+              <ProviderIcon
+                id={resolveProviderIcon(connection.provider, connection.name)}
+                className="size-4 text-muted-foreground"
+              />
               <span className="truncate text-sm font-medium text-foreground/90">
                 {connection.name}
               </span>

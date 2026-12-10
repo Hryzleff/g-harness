@@ -41,6 +41,10 @@ const mocks = vi.hoisted(() => ({
   toggleProjectRuleFile: vi.fn(),
   setProjectInheritGlobalRules: vi.fn(),
   updateProject: vi.fn(),
+  renameSession: vi.fn(),
+  togglePin: vi.fn(),
+  deleteSession: vi.fn(),
+  moveSessionToProject: vi.fn(),
   setGlobalRules: vi.fn(),
   setUiScale: vi.fn(),
   getContextPreview: vi.fn(),
@@ -1509,6 +1513,49 @@ describe("project profile composer defaults", () => {
       thinkingLevel: "high",
       executionMode: "auto",
     });
+  });
+
+  it("opens an empty chat bound to the project from the sidebar `+`", async () => {
+    useApp.setState({
+      projects: [projectRow({ id: "p1", name: "Alpha" })],
+      sessions: [sessionA],
+      activeSessionId: sessionA.id,
+      activeProjectId: null,
+      messages: [{ id: "m1" } as ChatMessage],
+      draft: "half-written ask",
+      servers: [],
+    });
+
+    await useApp.getState().newChatInProject("p1");
+
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: "p1",
+      activeSessionId: null,
+      projectSettingsId: null,
+      messages: [],
+      draft: "",
+    });
+  });
+
+  it("refuses a project id the sidebar no longer knows", async () => {
+    useApp.setState({ projects: [], activeProjectId: null, activeSessionId: "a" });
+    await useApp.getState().newChatInProject("gone");
+    expect(useApp.getState()).toMatchObject({
+      activeProjectId: null,
+      activeSessionId: "a",
+    });
+  });
+
+  it("renames a chat optimistically and restores the old title when the backend refuses", async () => {
+    useApp.setState({ sessions: [sessionA] });
+    mocks.renameSession.mockResolvedValueOnce(undefined);
+    await expect(useApp.getState().renameSession("a", "  Weekly gaps ")).resolves.toBe(true);
+    expect(useApp.getState().sessions[0].title).toBe("Weekly gaps");
+    expect(mocks.renameSession).toHaveBeenCalledWith("a", "Weekly gaps");
+
+    mocks.renameSession.mockRejectedValueOnce(new Error("db is locked"));
+    await expect(useApp.getState().renameSession("a", "Renamed")).resolves.toBe(false);
+    expect(useApp.getState().sessions[0].title).toBe("Weekly gaps");
   });
 
   it("seeds the empty composer from bootstrap project defaults in init", async () => {

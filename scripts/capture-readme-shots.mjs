@@ -21,7 +21,13 @@ import { chromium } from "playwright-core";
 const ROOT = resolve(import.meta.dirname, "..");
 const BIN = join(ROOT, "src-tauri", "target", "release", "g-harness.exe");
 const MASTER = join(ROOT, "assets", "icon-master.png");
-const OUT = join(ROOT, "docs", "assets");
+// The README set is exactly three files under `docs/assets`. Pointing
+// `GH_SHOTS_OUT` elsewhere writes the same shots plus the picker diagnostics
+// into that directory, so a visual review never dirties the repository.
+const OUT = process.env.GH_SHOTS_OUT
+  ? resolve(process.env.GH_SHOTS_OUT)
+  : join(ROOT, "docs", "assets");
+const EXTRA = Boolean(process.env.GH_SHOTS_OUT);
 
 const SHOT = { width: 1440, height: 900 };
 const ICON = { size: 256, inset: 62, canvas: 1024 };
@@ -281,6 +287,74 @@ async function captureIcon(page) {
   return path;
 }
 
+/**
+ * Diagnostic shots (only when `GH_SHOTS_OUT` redirects the output): the model
+ * picker and the tools popover, the two surfaces the README shot keeps closed.
+ */
+async function captureComposerSurface(page, theme) {
+  const picker = page.getByRole("button", { name: /^Модель: / });
+  await picker.click();
+  await page.getByPlaceholder("Поиск моделей").waitFor({ timeout: 10_000 });
+  const modelsPath = join(OUT, `shot-models-${theme}.png`);
+  await page.screenshot({ path: modelsPath, animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  const tools = page.getByRole("button", { name: /^Инструменты: \d+ активных$/ });
+  await tools.click();
+  await page.getByTestId("composer-skills-count").waitFor({ timeout: 10_000 });
+  const toolsPath = join(OUT, `shot-tools-${theme}.png`);
+  await page.screenshot({ path: toolsPath, animations: "disabled" });
+  await page.keyboard.press("Escape");
+  return [modelsPath, toolsPath];
+}
+
+/** Hover affordances and one right-click menu, the two sidebar surfaces. */
+async function captureSidebarSurfaces(page, theme, projectName) {
+  const projectRow = page.locator('aside [role="button"]', { hasText: projectName }).first();
+  await projectRow.hover();
+  const hoverPath = join(OUT, `shot-project-hover-${theme}.png`);
+  await page.screenshot({ path: hoverPath, animations: "disabled" });
+
+  await projectRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Переименовать" }).waitFor({ timeout: 10_000 });
+  const menuPath = join(OUT, `shot-context-menu-${theme}.png`);
+  await page.screenshot({ path: menuPath, animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  // A chat row: rename, pin, delete — plus the move submenu when the fixture
+  // has a second project to move the chat to.
+  const chatRow = page.locator('aside [role="button"]', { hasText: "capture-demo" }).first();
+  await chatRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Закрепить" }).waitFor({ timeout: 10_000 });
+  const moveItem = page.getByRole("menuitem", { name: "Перенести в проект" });
+  if ((await moveItem.count()) > 0) await moveItem.hover();
+  const chatMenuPath = join(OUT, `shot-chat-menu-${theme}.png`);
+  await page.screenshot({ path: chatMenuPath, animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // Selecting text in a message then right-clicking offers both copies.
+  await page.evaluate(() => {
+    const done = [...document.querySelectorAll("p, div")].find(
+      (node) => node.textContent?.trim() === "Checklist saved to capture-demo.md.",
+    );
+    if (!done) throw new Error("assistant answer not found");
+    const range = document.createRange();
+    range.selectNodeContents(done);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    done.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, clientX: 700, clientY: 320 }),
+    );
+  });
+  await page.getByRole("menuitem", { name: "Копировать выделенное" }).waitFor({ timeout: 10_000 });
+  const messageMenuPath = join(OUT, `shot-message-menu-${theme}.png`);
+  await page.screenshot({ path: messageMenuPath, animations: "disabled" });
+  await page.keyboard.press("Escape");
+  return [hoverPath, menuPath, chatMenuPath, messageMenuPath];
+}
+
 let child;
 let browser;
 let logs = "";
@@ -349,8 +423,14 @@ try {
   await page.getByRole("button", { name: "Отправить" }).click();
   await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
 
-  // Collapse the tool call so the whole thread — tool card and /learn card — is above the fold.
-  await page.locator("button", { hasText: "built-in tool" }).first().click();
+  // The turn is one collapsed activity block, so the tool call is already one
+  // line: no card to collapse before the shot. Assert that it stays closed so a
+  // future change cannot silently push the /learn card below the fold.
+  const activityToggle = page.locator('[data-testid="activity-toggle"]').first();
+  await activityToggle.waitFor({ timeout: 30_000 });
+  if ((await activityToggle.getAttribute("data-state")) === "open") {
+    await activityToggle.click();
+  }
 
   // Frame the thread from its first message.
   await page.evaluate(() => {
@@ -388,14 +468,17 @@ try {
   const lightBackground = await expectBackground(page, oklchToSrgb(...LIGHT_PAPER_OKLCH), "light");
   const lightPath = join(OUT, "shot-light.png");
   await page.screenshot({ path: lightPath, animations: "disabled" });
-
+  const lightExtras = EXTRA ? await captureComposerSurface(page, "light") : [];
+  if (EXTRA) lightExtras.push(...(await captureSidebarSurfaces(page, "light", PROJECT)));
   // ---- dark ----
   await setTheme(page, "dark");
   const darkBackground = await expectBackground(page, oklchToSrgb(...DARK_PAPER_OKLCH), "dark");
   const darkPath = join(OUT, "shot-dark.png");
   await page.screenshot({ path: darkPath, animations: "disabled" });
+  const darkExtras = EXTRA ? await captureComposerSurface(page, "dark") : [];
+  if (EXTRA) darkExtras.push(...(await captureSidebarSurfaces(page, "dark", PROJECT)));
 
-  written.push(await captureIcon(page), lightPath, darkPath);
+  written.push(await captureIcon(page), lightPath, darkPath, ...lightExtras, ...darkExtras);
 
   console.log(
     JSON.stringify(

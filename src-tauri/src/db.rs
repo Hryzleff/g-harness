@@ -641,6 +641,25 @@ impl Db {
         Ok(())
     }
 
+    /// A user-chosen title. Unlike `touch_session`, this is not an auto-title:
+    /// an empty name is refused instead of blanking the row, and an unknown id
+    /// is an error rather than a silent no-op.
+    pub fn set_session_title(&self, id: &str, title: &str) -> Result<(), AppError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(AppError::Other("Session title cannot be empty".into()));
+        }
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE sessions SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, title, now_iso()],
+        )?;
+        if updated == 0 {
+            return Err(AppError::Other(format!("Unknown session: {id}")));
+        }
+        Ok(())
+    }
+
     pub fn set_session_model_selection(
         &self,
         id: &str,
@@ -3429,6 +3448,39 @@ mod tests {
 
         db.delete_session(&session.id).expect("delete");
         assert!(db.get_session(&session.id).is_err());
+    }
+
+    #[test]
+    fn rename_session_trims_and_rejects_an_empty_title() {
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Auto title",
+                connection_id: "local-ollama",
+                model_id: "qwen2.5-coder:7b",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+
+        db.set_session_title(&session.id, "  Weekly gaps  ")
+            .expect("rename");
+        assert_eq!(
+            db.get_session(&session.id).expect("session").title,
+            "Weekly gaps"
+        );
+
+        // An empty name must not blank a persisted chat or pretend to succeed.
+        assert!(db.set_session_title(&session.id, "   ").is_err());
+        assert_eq!(
+            db.get_session(&session.id).expect("session").title,
+            "Weekly gaps"
+        );
+
+        // A stale row id is an error, not a silent no-op.
+        assert!(db.set_session_title("missing", "Name").is_err());
     }
 
     #[test]

@@ -23,7 +23,7 @@
         "fullscreen": false,
         "theme": "Dark",
         "backgroundColor": "#0e0f13",
-        "titleBarStyle": "Visible"
+        "decorations": false
       }
     ],
     "security": {

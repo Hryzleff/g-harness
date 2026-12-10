@@ -3,7 +3,7 @@ import {
   Brain,
   Check,
   ChevronDown,
-  Cpu,
+  Eye,
   FileSpreadsheet,
   FileText,
   Hand,
@@ -11,19 +11,20 @@ import {
   LockKeyhole,
   MessageCircleQuestion,
   Paperclip,
-  Plus,
   Search,
   Settings2,
   ShieldCheck,
   Sparkles,
   Square,
   Target,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ProviderIcon, resolveProviderIcon } from "@/components/brand/provider-icons";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,7 +41,14 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isImageAttachment, isTauri } from "@/lib/api";
 import { activeSkillCount, skillsForChat } from "@/lib/chat-skills";
-import { protocolMeta, protocolShort } from "@/lib/protocols";
+import { openContextMenu } from "@/lib/context-menu";
+import {
+  activeToolCount,
+  modelGroups,
+  recentModelOptions,
+  shortModelName,
+  type ModelOption,
+} from "@/lib/model-picker";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
 import { THINKING_LEVELS, type SlashCommand } from "@/lib/types";
@@ -138,30 +146,23 @@ export function Composer() {
     activeConnection?.defaultModelId ??
     activeConnection?.models[0] ??
     "";
-  const recentPairs = useMemo(() => {
-    const seen = new Set<string>();
-    const pairs: Array<{ connectionId: string; modelId: string }> = [];
-    for (const item of sessions) {
-      const key = `${item.connectionId}::${item.modelId}`;
-      if (!item.connectionId || !item.modelId || seen.has(key)) continue;
-      seen.add(key);
-      pairs.push({ connectionId: item.connectionId, modelId: item.modelId });
-      if (pairs.length >= 5) break;
-    }
-    return pairs;
-  }, [sessions]);
-  const modelQuery = modelSearch.trim().toLowerCase();
-  const visibleConnections = modelConnections
-    .map((connection) => ({
-      connection,
-      models: connection.models.filter(
-        (model) =>
-          !modelQuery ||
-          model.toLowerCase().includes(modelQuery) ||
-          connection.name.toLowerCase().includes(modelQuery),
-      ),
-    }))
-    .filter((entry) => entry.models.length > 0);
+  const activeTarget = useMemo(
+    () =>
+      activeConnection && activeModel
+        ? { connectionId: activeConnection.id, modelId: activeModel }
+        : null,
+    [activeConnection, activeModel],
+  );
+  const groups = useMemo(
+    () => modelGroups(modelConnections, modelSearch, activeTarget),
+    [modelConnections, modelSearch, activeTarget],
+  );
+  const recentOptions = useMemo(
+    () => recentModelOptions(modelConnections, sessions, activeTarget),
+    [modelConnections, sessions, activeTarget],
+  );
+  const modelQuery = modelSearch.trim();
+  const activeIcon = resolveProviderIcon(activeConnection?.provider ?? "", activeConnection?.name);
   // Only the visible chat decides whether the composer is blocked: a background
   // session streaming on its own must not freeze this input.
   //
@@ -190,12 +191,10 @@ export function Composer() {
     setSlashIndex(0);
   }, [slashQuery]);
 
-  const mcpPills = useMemo(
+  const activeMcp = useMemo(
     () => servers.filter((server) => server.enabled && sessionMcp.includes(server.id)),
     [servers, sessionMcp],
   );
-  const visiblePills = mcpPills.slice(0, 3);
-  const hiddenPills = mcpPills.slice(3);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
   const chatSkills = useMemo(
@@ -211,6 +210,9 @@ export function Composer() {
   const enabledSkillCount = activeProjectId
     ? activeSkillCount(chatSkills, projectSkillIds)
     : activeSkillCount(chatSkills);
+  // One number for the single tools button: this chat's MCP servers plus its
+  // enabled skills, so the composer row never grows a pill per connector.
+  const activeTools = activeToolCount(activeMcp.length, enabledSkillCount);
 
   useEffect(() => {
     setSkillsError(null);
@@ -383,6 +385,11 @@ export function Composer() {
           <textarea
             id="composer-input"
             ref={textareaRef}
+            data-custom-context-menu
+            onContextMenu={(event) => {
+              event.preventDefault();
+              openContextMenu({ kind: "composer" }, event);
+            }}
             rows={1}
             value={draft}
             onChange={(event) => {
@@ -434,19 +441,18 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-8 max-w-[17.5rem] shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    aria-label={`Модель: ${activeConnection?.name ?? "не выбрано"} · ${activeModel || "—"}`}
+                    title={`${activeConnection?.name ?? "Подключение не выбрано"} · ${activeModel || "—"}`}
+                    className="flex h-8 max-w-[15rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-accent"
                   >
-                    <Cpu className="size-4 shrink-0 text-muted-foreground/60" />
-                    <span className="truncate">
-                      {activeConnection?.name ?? "Модель"} / {activeModel || "—"}
+                    <ProviderIcon id={activeIcon} className="size-3.5 text-muted-foreground" />
+                    <span className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground/85">
+                      {shortModelName(activeModel)}
                     </span>
-                    <Badge variant="outline" size="xs" className="shrink-0 font-mono text-xs uppercase">
-                      {thinkingLevel}
-                    </Badge>
-                    <ChevronDown className="size-4 shrink-0 opacity-60" />
+                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/50" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[360px]">
+                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[24rem]">
                   <div className="p-1.5">
                     <div className="relative">
                       <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50" />
@@ -459,76 +465,44 @@ export function Composer() {
                       />
                     </div>
                   </div>
-                  {recentPairs.length > 0 && !modelQuery ? (
+                  {recentOptions.length > 0 && !modelQuery ? (
                     <>
                       <DropdownMenuLabel>Недавние</DropdownMenuLabel>
-                      {recentPairs.map((pair) => {
-                        const connection = modelConnections.find(
-                          (item) => item.id === pair.connectionId,
-                        );
-                        if (!connection || !connection.models.includes(pair.modelId)) return null;
-                        const selected =
-                          connection.id === activeConnection?.id && pair.modelId === activeModel;
-                        return (
-                          <DropdownMenuItem
-                            key={`recent-${pair.connectionId}-${pair.modelId}`}
-                            onSelect={() => void setModel(pair.connectionId, pair.modelId)}
-                          >
-                            <Check
-                              className={cn(
-                                "size-3.5",
-                                selected ? "text-primary" : "text-transparent",
-                              )}
-                            />
-                            <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                              {pair.modelId}
-                            </span>
-                            <span className="max-w-[110px] truncate text-xs text-muted-foreground">
-                              {connection.name}
-                            </span>
-                          </DropdownMenuItem>
-                        );
-                      })}
+                      {recentOptions.map((option) => (
+                        <ModelRow
+                          key={`recent-${option.connectionId}-${option.modelId}`}
+                          option={option}
+                          showProvider
+                          onSelect={() => void setModel(option.connectionId, option.modelId)}
+                        />
+                      ))}
                       <DropdownMenuSeparator />
                     </>
                   ) : null}
-                  {visibleConnections.map(({ connection, models }) => (
-                    <div key={connection.id} className="pb-1">
+                  {groups.map((group) => (
+                    <div key={group.connectionId} className="pb-1">
                       <DropdownMenuLabel className="flex items-center gap-1.5">
-                        <span className="truncate">{connection.name}</span>
-                        <Badge
-                          variant="outline"
-                          size="xs"
-                          className={cn("font-mono", protocolMeta(connection.protocol).tone)}
-                        >
-                          {protocolShort(connection.protocol)}
-                        </Badge>
+                        <ProviderIcon
+                          id={group.iconId}
+                          className="size-3.5 text-muted-foreground/70"
+                        />
+                        <span className="min-w-0 truncate normal-case tracking-normal text-[0.8125rem] font-medium text-foreground/80">
+                          {group.connectionName}
+                        </span>
+                        <span className="ml-auto shrink-0 font-mono text-[0.75rem] normal-case tracking-normal text-muted-foreground/50">
+                          {group.provider}
+                        </span>
                       </DropdownMenuLabel>
-                      {models.map((model) => {
-                        const selected =
-                          connection.id === activeConnection?.id && model === activeModel;
-                        return (
-                          <DropdownMenuItem
-                            key={`${connection.id}-${model}`}
-                            onSelect={() => void setModel(connection.id, model)}
-                            className={cn("font-mono text-xs", selected && "bg-accent/60")}
-                          >
-                            <Check
-                              className={cn(
-                                "size-3.5",
-                                selected ? "text-primary" : "text-transparent",
-                              )}
-                            />
-                            <span className="min-w-0 flex-1 truncate">{model}</span>
-                            {connection.defaultModelId === model ? (
-                              <span className="text-xs text-warning/80">default</span>
-                            ) : null}
-                          </DropdownMenuItem>
-                        );
-                      })}
+                      {group.models.map((option) => (
+                        <ModelRow
+                          key={`${option.connectionId}-${option.modelId}`}
+                          option={option}
+                          onSelect={() => void setModel(option.connectionId, option.modelId)}
+                        />
+                      ))}
                     </div>
                   ))}
-                  {visibleConnections.length === 0 ? (
+                  {groups.length === 0 ? (
                     <div className="px-2 py-4 text-center text-xs text-muted-foreground">
                       Модели не найдены.
                     </div>
@@ -545,13 +519,15 @@ export function Composer() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    aria-label={`Уровень рассуждений: ${thinkingLevel}`}
+                    title={`Уровень рассуждений: ${thinkingLevel}`}
+                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <Brain className="size-4 text-muted-foreground/60" />
-                    Thinking: {thinkingLevel}
+                    <Brain className="size-3.5 text-muted-foreground/60" />
+                    <span className="font-mono text-[0.75rem]">{thinkingLevel}</span>
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[190px]">
+                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[12.5rem]">
                   <DropdownMenuLabel>Уровень рассуждений</DropdownMenuLabel>
                   {THINKING_LEVELS.map((level) => (
                     <DropdownMenuItem
@@ -635,93 +611,65 @@ export function Composer() {
 
               <span className="h-3 w-px shrink-0 bg-border" />
 
-              <div className="flex min-w-0 items-center gap-1 overflow-hidden">
-                {visiblePills.map((server) => (
-                  <Tooltip key={server.id} content={`${server.name} · отключить для этого чата`}>
-                    <button
-                      type="button"
-                      onClick={() => void toggleSessionMcp(server.id)}
-                      className="group flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-background/35 pl-2.5 pr-2 text-xs transition-colors hover:border-primary/30"
-                    >
-                      <span
-                        className={cn(
-                          "size-1.5 rounded-full",
-                          server.status === "online" ? "bg-success" : "bg-muted-foreground/40",
-                        )}
-                      />
-                      <span className="font-mono uppercase tracking-[0.05em] text-muted-foreground group-hover:text-foreground">
-                        {server.shortName}
-                      </span>
-                      <X className="size-3.5 text-muted-foreground/40 group-hover:text-muted-foreground" />
-                    </button>
-                  </Tooltip>
-                ))}
-
-                {hiddenPills.length > 0 ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="flex h-8 shrink-0 items-center rounded-full border border-border/80 px-2.5 font-mono text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        +{hiddenPills.length}
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[260px]">
-                      <DropdownMenuLabel>Активные MCP чата</DropdownMenuLabel>
-                      {mcpPills.map((server) => (
-                        <DropdownMenuCheckboxItem
-                          key={server.id}
-                          checked
-                          onCheckedChange={() => void toggleSessionMcp(server.id)}
-                        >
-                          {server.name}
-                        </DropdownMenuCheckboxItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : null}
-
-                {mcpPills.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => openPanel("mcp")}
-                    className="flex h-8 items-center gap-1.5 rounded-full border border-dashed border-border px-3 text-xs text-muted-foreground/70 transition-colors hover:border-primary/30 hover:text-foreground"
-                  >
-                    <Plus className="size-3.5" />
-                    MCP
-                  </button>
-                ) : (
-                  <Tooltip content="Добавить MCP-коннектор">
-                    <button
-                      type="button"
-                      onClick={() => openPanel("mcp")}
-                      className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground/50 transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <Plus className="size-4" />
-                    </button>
-                  </Tooltip>
-                )}
-              </div>
-
-              <span className="h-3 w-px shrink-0 bg-border" />
-
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    title={activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}
-                    aria-label={`Скиллы: ${enabledSkillCount} активных`}
-                    className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-background/35 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
+                    aria-label={`Инструменты: ${activeTools} активных`}
+                    title="MCP и скиллы этой сессии"
+                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <Sparkles className="size-4 text-muted-foreground/60" />
-                    <span className="font-mono">{enabledSkillCount}</span>
+                    <Wrench className="size-3.5" />
+                    <span className="font-mono text-[0.75rem] tabular-nums">{activeTools}</span>
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[22rem]">
+                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[23rem]">
+                  <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                    <span>MCP этой сессии</span>
+                    <span className="font-mono normal-case tracking-normal text-muted-foreground/60">
+                      {activeMcp.length} из {servers.filter((server) => server.enabled).length}
+                    </span>
+                  </DropdownMenuLabel>
+                  {servers.length === 0 ? (
+                    <div className="px-2 pb-1.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      Коннекторы не настроены.
+                    </div>
+                  ) : (
+                    servers.map((server) => (
+                      <DropdownMenuCheckboxItem
+                        key={server.id}
+                        checked={sessionMcp.includes(server.id)}
+                        disabled={!server.enabled}
+                        onCheckedChange={() => void toggleSessionMcp(server.id)}
+                        title={server.enabled ? server.name : `${server.name} · выключен в настройках`}
+                      >
+                        <span
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            server.status === "online" ? "bg-success" : "bg-muted-foreground/40",
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{server.name}</span>
+                        <span className="shrink-0 font-mono text-[0.75rem] text-muted-foreground/60">
+                          {server.shortName}
+                        </span>
+                      </DropdownMenuCheckboxItem>
+                    ))
+                  )}
+                  <DropdownMenuItem
+                    onSelect={() => openPanel("mcp")}
+                    className="text-xs text-muted-foreground"
+                  >
+                    <Settings2 className="size-3.5" />
+                    Управлять коннекторами
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuLabel className="flex items-center justify-between gap-2">
                     <span>{activeProjectId ? "Скиллы проекта" : "Глобальные скиллы"}</span>
-                    <span className="font-mono normal-case tracking-normal text-muted-foreground/60">
+                    <span
+                      data-testid="composer-skills-count"
+                      className="font-mono normal-case tracking-normal text-muted-foreground/60"
+                    >
                       {enabledSkillCount} из {chatSkills.length}
                     </span>
                   </DropdownMenuLabel>
@@ -748,7 +696,7 @@ export function Composer() {
                       </DropdownMenuItem>
                     </div>
                   ) : (
-                    <div className="max-h-[20rem] overflow-y-auto py-0.5">
+                    <div className="max-h-[16rem] overflow-y-auto py-0.5">
                       {chatSkills.map((skill) => {
                         const enabled = activeProjectId
                           ? projectSkillIds.has(skill.id)
@@ -855,20 +803,24 @@ export function Composer() {
           </div>
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between px-1 text-xs text-muted-foreground/50">
-          <span className="flex items-center gap-1.5">
-            <Kbd className="text-xs">Enter</Kbd>
-            отправить
-            <span className="text-border">·</span>
-            <Kbd className="text-xs">Shift Enter</Kbd>
-            перенос строки
-            <span className="hidden text-border sm:inline">·</span>
-            <span className="hidden items-center gap-1 sm:inline">
-              <Kbd className="text-xs">/</Kbd>
-              слэш-команды
+        {/* Only the empty new chat teaches the keys; a live conversation keeps
+            the strip under the composer silent. */}
+        {!activeSessionId && !draft.trim() ? (
+          <div className="mt-1.5 flex items-center justify-between px-1 text-xs text-muted-foreground/40">
+            <span className="flex items-center gap-1.5">
+              <Kbd className="text-xs">Enter</Kbd>
+              отправить
+              <span className="text-border">·</span>
+              <Kbd className="text-xs">Shift Enter</Kbd>
+              перенос строки
+              <span className="hidden text-border sm:inline">·</span>
+              <span className="hidden items-center gap-1 sm:inline">
+                <Kbd className="text-xs">/</Kbd>
+                слэш-команды
+              </span>
             </span>
-          </span>
-        </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -879,4 +831,61 @@ function SlashIcon({ command }: { command: SlashCommand }) {
   if (command.name === "btw") return <MessageCircleQuestion className="size-3.5" />;
   if (command.kind === "skill") return <Brain className="size-3.5" />;
   return <Sparkles className="size-3.5" />;
+}
+
+/**
+ * One row of the model picker.
+ *
+ * The provider mark is always visible, the family mark distinguishes
+ * "deepseek" from "gpt" on the same gateway, the window badge is the real
+ * reported window (or `—`), and the check mark belongs to the active model
+ * only — it used to be drawn for every row, which made the list unreadable.
+ */
+function ModelRow({
+  option,
+  onSelect,
+  showProvider = false,
+}: {
+  option: ModelOption;
+  onSelect: () => void;
+  showProvider?: boolean;
+}) {
+  return (
+    <DropdownMenuItem
+      onSelect={onSelect}
+      title={`${option.connectionName}${option.isDefault ? " · по умолчанию" : ""} · окно ${option.windowLabel}`}
+      className={cn("gap-2 font-mono text-xs", option.isActive && "bg-accent/60")}
+    >
+      <span className="flex size-3.5 shrink-0 items-center justify-center">
+        {option.isActive ? <Check className="size-3.5 text-primary" /> : null}
+      </span>
+      <ProviderIcon id={option.iconId} className="size-3.5 text-muted-foreground/70" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[0.8125rem] text-foreground/90">
+          {option.modelId}
+        </span>
+        {showProvider ? (
+          <span className="block truncate text-[0.75rem] text-muted-foreground/60">
+            {option.connectionName}
+          </span>
+        ) : null}
+      </span>
+      {option.reasoning ? (
+        <Brain className="size-3.5 shrink-0 text-muted-foreground/45" aria-label="reasoning" />
+      ) : null}
+      {option.vision ? (
+        <Eye className="size-3.5 shrink-0 text-muted-foreground/45" aria-label="vision" />
+      ) : null}
+      <span
+        className={cn(
+          "shrink-0 rounded border border-border/70 px-1 text-[0.75rem] tabular-nums",
+          option.windowSource === "default"
+            ? "text-muted-foreground/40"
+            : "text-muted-foreground/70",
+        )}
+      >
+        {option.windowLabel}
+      </span>
+    </DropdownMenuItem>
+  );
 }

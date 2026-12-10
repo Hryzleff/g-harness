@@ -121,6 +121,10 @@ export async function deleteSession(sessionId: string): Promise<void> {
   await call<void>("delete_session", { sessionId });
 }
 
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  await call<void>("rename_session", { sessionId, title });
+}
+
 export async function setSessionMcp(sessionId: string, mcpIds: string[]): Promise<void> {
   await call<void>("set_session_mcp", { sessionId, mcpIds });
 }

@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 import { Toaster } from "sonner";
 import { LogoMark } from "@/components/brand/logo";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { ContextMenuHost } from "@/components/layout/context-menu-host";
+import { TitleBar } from "@/components/layout/titlebar";
 import { McpPanel } from "@/components/panels/mcp-panel";
 import { SettingsPanel } from "@/components/panels/settings-panel";
 import { TemplatesPanel } from "@/components/panels/templates-panel";
@@ -30,6 +32,23 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    /**
+     * Edge WebView2 ships its own browser menu ("Reload", "Inspect", "Save as"),
+     * which has no place in a desktop app. Every right-click is suppressed here;
+     * fields that need the system cut/copy/paste keep it, and the composer
+     * opts out with `data-custom-context-menu` to show the app menu instead.
+     */
+    const handler = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const field = target?.closest<HTMLElement>("input, textarea, [contenteditable='true']");
+      if (field && !field.hasAttribute("data-custom-context-menu")) return;
+      event.preventDefault();
+    };
+    document.addEventListener("contextmenu", handler);
+    return () => document.removeEventListener("contextmenu", handler);
+  }, []);
 
   useEffect(() => {
     // While a hotkey write is in flight its target is newer than committed
@@ -136,10 +155,14 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className="flex h-full w-full overflow-hidden bg-background">
-        <Sidebar />
-        <ChatWorkspace />
+      <div className="flex h-full w-full flex-col overflow-hidden bg-background">
+        <TitleBar />
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <Sidebar />
+          <ChatWorkspace />
+        </div>
       </div>
+      <ContextMenuHost />
       <McpPanel />
       <TemplatesPanel />
       <SettingsPanel />

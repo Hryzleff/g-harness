@@ -18,6 +18,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/reui/collapsible";
 import { isImageAttachment } from "@/lib/api";
+import { openContextMenu } from "@/lib/context-menu";
 import { parseLearningProposal } from "@/lib/learning-proposal";
 import {
   buildSelectedProposalJson,
@@ -44,7 +45,13 @@ export function MessageItem({
 }) {
   if (message.role === "user") {
     return (
-      <div className="flex animate-rise-in justify-end gap-2.5">
+      <div
+        className="flex animate-rise-in justify-end gap-2.5"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          openContextMenu({ kind: "message", text: message.content }, event);
+        }}
+      >
         <div className="flex max-w-[78%] flex-col items-end gap-1.5">
           {message.attachments.length > 0 ? (
             <div className="flex flex-wrap justify-end gap-1.5">
@@ -185,7 +192,13 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   };
 
   return (
-    <div className="group flex animate-rise-in gap-3">
+    <div
+      className="group flex animate-rise-in gap-3"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        openContextMenu({ kind: "message", text: message.content }, event);
+      }}
+    >
       <LogoMark className="mt-0.5 size-6 rounded-md" />
       <div className="min-w-0 flex-1 pt-0.5">
         <div className="mb-2 flex min-h-5 items-center gap-1.5 text-[0.8125rem]">

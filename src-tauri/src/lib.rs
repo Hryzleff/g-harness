@@ -83,6 +83,7 @@ pub fn run() {
             commands::compact_session_context,
             commands::create_session,
             commands::toggle_pin,
+            commands::rename_session,
             commands::delete_session,
             commands::set_session_model,
             commands::set_session_thinking,

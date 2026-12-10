@@ -327,6 +327,12 @@ type AppStore = {
 
   togglePin: (id: string) => Promise<void>;
   removeSession: (id: string) => Promise<void>;
+  /** Persists a user-chosen chat title; false when the backend refused it. */
+  renameSession: (id: string, title: string) => Promise<boolean>;
+  /** Starts an empty chat bound to this project (the sidebar `+`). */
+  newChatInProject: (projectId: string) => Promise<void>;
+  /** Persists a user-chosen project name; false when the backend refused it. */
+  renameProject: (projectId: string, name: string) => Promise<boolean>;
 
   toggleServer: (id: string) => Promise<void>;
   toggleSessionMcp: (id: string) => Promise<void>;
@@ -1737,6 +1743,57 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.error("Не удалось изменить закрепление", {
         description: error instanceof Error ? error.message : String(error),
       });
+    }
+  },
+
+  renameSession: async (id, title) => {
+    const name = title.trim();
+    if (!name) return false;
+    // Optimistic: the row renames immediately, and a refusal restores the
+    // server's truth from `previous` instead of leaving a fake title on screen.
+    const previous = get().sessions.find((item) => item.id === id)?.title ?? "";
+    set({
+      sessions: get().sessions.map((item) => (item.id === id ? { ...item, title: name } : item)),
+    });
+    try {
+      await api.renameSession(id, name);
+      return true;
+    } catch (error) {
+      set({
+        sessions: get().sessions.map((item) =>
+          item.id === id ? { ...item, title: previous } : item,
+        ),
+      });
+      toast.error("Не удалось переименовать чат", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
+
+  newChatInProject: async (projectId) => {
+    // The `+` on a project row opens a chat in that project: same reset as
+    // `newChat`, with the project (and its MCP set) selected first.
+    if (!get().projects.some((project) => project.id === projectId)) return;
+    await get().selectProject(projectId);
+  },
+
+  renameProject: async (projectId, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    try {
+      const updated = await api.updateProject(projectId, { name: trimmed });
+      set({
+        projects: get().projects.map((project) =>
+          project.id === projectId ? updated : project,
+        ),
+      });
+      return true;
+    } catch (error) {
+      toast.error("Не удалось переименовать проект", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   },
 
