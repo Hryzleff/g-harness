@@ -3,7 +3,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 function source(relative: string): string {
-  return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+  return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
 }
 
 const composer = source("../components/chat/composer.tsx");

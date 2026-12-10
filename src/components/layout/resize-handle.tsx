@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -41,6 +41,16 @@ export function PanelResizeHandle({
     document.body.style.userSelect = "";
     document.body.style.cursor = "";
   };
+
+  useEffect(() => {
+    return () => {
+      if (drag.current) {
+        drag.current = null;
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+      }
+    };
+  }, []);
 
   return (
     <div
