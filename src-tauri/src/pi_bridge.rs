@@ -391,6 +391,40 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
     Ok(tools.join(","))
 }
 
+static BUNDLED_PI_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Registers the Tauri resource directory that holds the bundled standalone `pi`
+/// runtime (`<resource_dir>/pi`). Called once from `lib.rs` during `setup`,
+/// before any command probes or spawns the runtime.
+pub(crate) fn set_bundled_pi_dir(dir: PathBuf) {
+    let _ = BUNDLED_PI_DIR.set(dir);
+}
+
+fn bundled_pi_filename() -> &'static str {
+    if cfg!(windows) {
+        "pi.exe"
+    } else {
+        "pi"
+    }
+}
+
+fn bundled_pi_binary_in(dir: &Path) -> Option<PathBuf> {
+    let candidate = dir.join(bundled_pi_filename());
+    candidate.is_file().then_some(candidate)
+}
+
+/// Checks the Tauri resource dir first, then `<exe_dir>/pi` for portable
+/// standalone installs (such as a zipped Windows folder).
+fn bundled_pi_binary() -> Option<PathBuf> {
+    if let Some(dir) = BUNDLED_PI_DIR.get() {
+        if let Some(found) = bundled_pi_binary_in(dir) {
+            return Some(found);
+        }
+    }
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    bundled_pi_binary_in(&exe_dir.join("pi"))
+}
+
 /// Raw `PI_BIN` value; an empty or whitespace-only value counts as unset.
 fn pi_bin() -> Option<String> {
     std::env::var("PI_BIN")
@@ -399,10 +433,11 @@ fn pi_bin() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Where `pi` comes from, in priority order: `PI_BIN`, the login-shell PATH, the
-/// PATH this process inherited. An explicit `PI_BIN` is authoritative — a bad
-/// value is reported as such, never papered over by a PATH hit that the user did
-/// not ask for. Cached: the answer cannot change while the app runs.
+/// Where `pi` comes from, in priority order: explicit `PI_BIN`, the bundled
+/// sidecar (`<resource_dir>/pi` or `<exe_dir>/pi`), the login-shell PATH, and
+/// the PATH this process inherited. An explicit `PI_BIN` is authoritative — a
+/// bad value is reported as such, never papered over by a bundled or PATH hit.
+/// Cached: the answer cannot change while the app runs.
 fn binary_path() -> Option<std::path::PathBuf> {
     static RESOLVED: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
     RESOLVED.get_or_init(resolve_binary).clone()
@@ -412,17 +447,37 @@ pub(crate) fn resolve_pi_binary() -> Option<std::path::PathBuf> {
     binary_path()
 }
 
-fn resolve_binary() -> Option<std::path::PathBuf> {
-    if let Some(raw) = pi_bin() {
+fn resolve_binary_with(
+    explicit_pi_bin: Option<&str>,
+    bundled: Option<PathBuf>,
+    shell_path: &str,
+    inherited_path: &str,
+) -> Option<PathBuf> {
+    if let Some(raw) = explicit_pi_bin
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         // `is_file`, not `exists`: a directory or a dangling symlink would only
         // fail later, at spawn, with a much less readable error.
-        let path = PathBuf::from(&raw);
+        let path = PathBuf::from(raw);
         return path.is_file().then_some(path);
     }
-    if let Some(found) = mcp_registry::find_in_path_var("pi", &spawn_path()) {
+    if let Some(found) = bundled {
         return Some(found);
     }
-    mcp_registry::find_in_path_var("pi", &std::env::var("PATH").unwrap_or_default())
+    if let Some(found) = mcp_registry::find_in_path_var("pi", shell_path) {
+        return Some(found);
+    }
+    mcp_registry::find_in_path_var("pi", inherited_path)
+}
+
+fn resolve_binary() -> Option<std::path::PathBuf> {
+    resolve_binary_with(
+        pi_bin().as_deref(),
+        bundled_pi_binary(),
+        &spawn_path(),
+        &std::env::var("PATH").unwrap_or_default(),
+    )
 }
 
 /// The PATH pi children run with: the login-shell snapshot first (it carries the
@@ -501,7 +556,7 @@ pub fn missing_pi_detail(
             "Runtime binary found, but failed to start: {}",
             pi_failure(path, agent_dir)
         ),
-        None => "Runtime binary not found on login-shell PATH or system PATH".to_string(),
+        None => "Runtime binary not found (bundled sidecar missing and not on PATH)".to_string(),
     }
 }
 
@@ -6076,6 +6131,60 @@ mod tests {
         );
         assert!(detail.contains("failed to start"), "got: {detail}");
         let _ = std::fs::remove_dir_all(agent_dir);
+    }
+
+    #[test]
+    fn resolve_binary_prefers_explicit_pi_bin_then_bundled_sidecar_then_path() {
+        let dir = std::env::temp_dir().join(format!("gh-sidecar-{}", uuid::Uuid::new_v4()));
+        let bundled_dir = dir.join("bundled");
+        let path_dir = dir.join("path");
+        std::fs::create_dir_all(&bundled_dir).expect("bundled dir");
+        std::fs::create_dir_all(&path_dir).expect("path dir");
+
+        let bundled_bin = bundled_dir.join(bundled_pi_filename());
+        let path_bin = path_dir.join(bundled_pi_filename());
+        let custom_bin = dir.join("custom-pi.exe");
+        std::fs::write(&bundled_bin, b"bundled").expect("bundled bin");
+        std::fs::write(&path_bin, b"path").expect("path bin");
+        std::fs::write(&custom_bin, b"custom").expect("custom bin");
+
+        let path_str = path_dir.to_string_lossy().to_string();
+
+        // 1. Explicit PI_BIN wins over bundled and PATH.
+        assert_eq!(
+            resolve_binary_with(
+                Some(custom_bin.to_str().unwrap()),
+                bundled_pi_binary_in(&bundled_dir),
+                &path_str,
+                "",
+            ),
+            Some(custom_bin.clone())
+        );
+
+        // 2. Bad explicit PI_BIN fails loudly and never falls through to bundled.
+        assert_eq!(
+            resolve_binary_with(
+                Some(dir.join("missing.exe").to_str().unwrap()),
+                bundled_pi_binary_in(&bundled_dir),
+                &path_str,
+                "",
+            ),
+            None
+        );
+
+        // 3. Bundled sidecar wins over PATH when PI_BIN is unset.
+        assert_eq!(
+            resolve_binary_with(None, bundled_pi_binary_in(&bundled_dir), &path_str, ""),
+            Some(bundled_bin)
+        );
+
+        // 4. PATH is used when no bundled sidecar is staged (dev builds).
+        assert_eq!(
+            resolve_binary_with(None, None, &path_str, ""),
+            Some(path_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

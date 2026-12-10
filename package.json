@@ -13,6 +13,7 @@
     "test": "vitest run",
     "verify:harness": "cargo test --manifest-path src-tauri/Cargo.toml --test harness_e2e",
     "verify:gui": "node scripts/verify-gui.mjs",
+    "stage:pi": "node scripts/stage-pi-sidecar.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

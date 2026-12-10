@@ -58,6 +58,9 @@ pub fn run() {
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let runtime_dir = data_dir.join("runtime");
             std::fs::create_dir_all(&runtime_dir)?;
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                pi_bridge::set_bundled_pi_dir(resource_dir.join("pi"));
+            }
             let pool = PiPool::new();
             // Per-process directories live under `<runtime>/pi/<id>`; the pool
             // needs the root to remove a spare's directory when it is discarded.

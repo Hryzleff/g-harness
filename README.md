@@ -53,7 +53,7 @@ endpoint fails with a readable error; nothing is replaced by demo data.
   identifiers are masked before they reach a model, the UI or the log.
 - **Drag and drop** — drop files or images onto the window to attach them; the backend stats each
   path, so a folder or a vanished file is refused with a reason instead of silently attaching.
-- **Two themes** — Ink & Paper and Graphite & Bone, both built from a single token layer.
+- **Two themes, two languages** — Ink & Paper and Graphite & Bone, English (default) and Russian, all persisted in SQLite.
 
 ## Measured
 
@@ -66,23 +66,25 @@ Numbers below were measured on the release build in this repository, not estimat
 | Idle RAM, app + 6 WebView2 processes | 417 MB |
 | Local accounts | 0 — there is no accounts table and no sign-in |
 | Local storage | one SQLite database, `g-harness.db` (with its `-wal`/`-shm` sidecars) |
-| `npm run verify:harness` | 14 live scenarios, 15 s |
-| `npm run verify:gui` | full UI drive through CDP, 7 s |
-| `cargo test --lib` / `npm test` | 310 Rust unit tests / 173 frontend tests |
+| `npm run verify:harness` | 18 live scenarios, 15 s |
+| `npm run verify:gui` | full UI drive through CDP (including live EN/RU switch), 15 s |
+| `cargo test --lib` / `npm test` | 329 Rust unit tests / 278 frontend tests |
 
 ## Install
 
 ### Windows
 
 Download the installer from [Releases](https://github.com/Hryzleff/g-harness/releases) and run it.
-WebView2 is downloaded by the installer when the runtime is missing.
+The standalone `pi` runtime is bundled inside the installer (no Node.js or CLI setup required);
+WebView2 is downloaded automatically when missing.
 
 ### macOS
 
-Download the `.dmg` from the same page; macOS 11.0 or newer. The build is not notarized, so
-Gatekeeper asks for confirmation: right-click the app and choose **Open** once.
+Download the `.dmg` from the same page; macOS 11.0 or newer. The standalone `pi` runtime is
+bundled inside the `.app`. The build is not notarized, so Gatekeeper asks for confirmation:
+right-click the app and choose **Open** once.
 
-`pi` must be on `PATH` (or pinned with `PI_BIN`) before the first prompt.
+Set `PI_BIN` only if you want to override the bundled runtime with a custom binary.
 
 ## Build from source
 
@@ -90,16 +92,18 @@ Gatekeeper asks for confirmation: right-click the app and choose **Open** once.
 git clone https://github.com/Hryzleff/g-harness.git
 cd g-harness
 npm install
+npm run stage:pi
 npm run tauri build
 ```
 
 Requirements:
 
-- [`pi`](https://github.com/earendil-works/pi) available as `pi` on `PATH`, or `PI_BIN` set to it.
 - Rust stable 1.92+ with Cargo.
 - Node.js 20.19+ or 22.12+.
 - Platform tooling for Tauri: WebView2 on Windows, Xcode Command Line Tools on macOS, and a C
   toolchain for bundled SQLite.
+- `npm run stage:pi` downloads and SHA256-verifies the official standalone `pi` runtime into
+  `src-tauri/resources/pi/` for bundling (or have `pi` on `PATH` / `PI_BIN` during `tauri dev`).
 
 For development:
 
@@ -121,11 +125,12 @@ cargo build --release --features tauri/custom-protocol --manifest-path src-tauri
 npm run verify:gui
 ```
 
-`verify:harness` runs 14 live scenarios against the installed `pi`, the real permission
+`verify:harness` runs 18 live scenarios against the real `pi` runtime, the real permission
 extension and the real `g-harness --mcp-memory` server: the full system prompt, loopback context
-metadata, session memory over MCP, sandbox containment in `smart` and `auto`, the three execution
-modes, pool reuse with turn attachments, thinking levels, multi-turn reuse with intermediate
-text, hermetic isolation, the `/learn` round trip, and four codemode scenarios.
+metadata, session memory over MCP, sandbox containment in `smart` and `auto`, execution modes and
+live mid-turn mode switching, pool reuse with turn attachments, thinking levels and per-step thought
+segments, live checklist updates and reminders, multi-turn reuse with intermediate text, hermetic
+isolation, the `/learn` round trip, and four codemode scenarios.
 
 `verify:gui` launches the release binary, attaches to its WebView2 over CDP and drives the real
 UI: model connection, project, a write approval, the file on disk, `/learn`, applying the

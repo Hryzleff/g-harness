@@ -19,3 +19,5 @@ src-tauri/gen
 *.sqlite-shm
 .env
 .env.*
+src-tauri/resources/pi/*
+!src-tauri/resources/pi/.gitkeep

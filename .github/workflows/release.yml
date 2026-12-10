@@ -19,14 +19,17 @@ jobs:
           - platform: windows-latest
             label: Windows x64
             target: ""
+            sidecar_target: x86_64-pc-windows-msvc
             args: ""
           - platform: macos-14
             label: macOS Apple Silicon
             target: aarch64-apple-darwin
+            sidecar_target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
           - platform: macos-14
             label: macOS Intel
             target: x86_64-apple-darwin
+            sidecar_target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
     runs-on: ${{ matrix.platform }}
     steps:
@@ -55,6 +58,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Stage bundled pi runtime (${{ matrix.sidecar_target }})
+        run: node scripts/stage-pi-sidecar.mjs --target ${{ matrix.sidecar_target }}
+
       # `beforeBuildCommand` in src-tauri/tauri.conf.json builds the frontend, so
       # the action only has to compile the app and bundle it.
       - uses: tauri-apps/tauri-action@v0
@@ -66,9 +72,7 @@ jobs:
           releaseBody: |
             Download the installer for your platform below.
 
-            `pi` must be available as `pi` on PATH (or pinned with `PI_BIN`) before the first
-            prompt. On macOS the build is not notarized, so the first launch needs
-            right-click → Open.
+            The standalone `pi` runtime is bundled inside the installer — no Node.js or manual CLI setup is required (set `PI_BIN` only if you want to override it with a custom binary). On macOS the build is not notarized, so the first launch needs right-click → Open.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

@@ -43,6 +43,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "resources/pi": "pi"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
