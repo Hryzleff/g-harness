@@ -2417,6 +2417,9 @@ struct TurnBuffers {
     /// `timeline`. Nothing else may append here, which is what keeps two
     /// segments from being glued together.
     segment_text: String,
+    /// Thinking of the assistant message that is streaming right now. One block
+    /// at a time: it is emptied when the block closes, so two thoughts of a turn
+    /// can never end up in one string.
     thinking: String,
     /// Masking waits for a complete line, so a delta that ends inside a secret
     /// is held here until the line ends or the turn is flushed.
@@ -2428,11 +2431,11 @@ struct TurnBuffers {
     failed: bool,
     last_error: Option<String>,
     usage_recorded: bool,
-    /// Assistant messages of this turn that carried thinking; a later segment is
-    /// appended, not replacing what an earlier one wrote.
-    authoritative_thinking_messages: usize,
-    /// Byte offset in `thinking` where the current assistant message started.
-    segment_thinking_start: usize,
+    /// When the open thinking block started, for its `duration_ms`.
+    thinking_started_at: Option<std::time::Instant>,
+    /// A thinking block of the current message was already stored: the
+    /// authoritative replay at `message_end` must not add it twice.
+    segment_thinking_closed: bool,
     /// Intermediate text segments, in order, with the tool count they followed.
     timeline: Vec<TimelineSegment>,
     /// The answer: the text of the last assistant message (`stopReason: stop`).
@@ -2501,16 +2504,133 @@ impl TurnBuffers {
         if kind == "final" {
             self.final_text = Some(text.clone());
         } else {
-            self.timeline.push(TimelineSegment {
-                text: text.clone(),
-                after_tools,
-            });
+            self.timeline
+                .push(TimelineSegment::note(text.clone(), after_tools));
         }
         Some(PiEvent::SegmentClosed {
             kind: kind.to_string(),
             text,
             after_tools,
+            duration_ms: None,
         })
+    }
+
+    /// Whether a thinking block is open right now: it has content or a start
+    /// time that was never closed.
+    fn has_open_thought(&self) -> bool {
+        self.thinking_started_at.is_some() || !self.thinking.trim().is_empty()
+    }
+
+    /// Close one thinking block: it becomes its own `thought` segment at the
+    /// current position of the chronology, and the streaming buffer is emptied
+    /// so the next block starts from scratch.
+    ///
+    /// `authoritative` is the masked thinking of the finished pi message; it
+    /// covers providers that report a block only in `message_end`.
+    fn close_thought(&mut self, authoritative: Option<String>) -> Option<PiEvent> {
+        // The streamer holds back an unterminated line: it belongs to this block
+        // and has to be released before the block is measured.
+        let tail = self.thinking_stream.finish();
+        self.thinking.push_str(&tail);
+        let streamed = std::mem::take(&mut self.thinking);
+        let duration_ms = self
+            .thinking_started_at
+            .take()
+            .map(|start| start.elapsed().as_millis() as u64);
+        let text = match authoritative {
+            Some(text) if !text.trim().is_empty() => text,
+            _ => streamed,
+        };
+        // A block without text is not a thought: an empty one would only add a
+        // blank row to the chronology.
+        if text.trim().is_empty() {
+            return None;
+        }
+        let after_tools = self.tool_call_count;
+        self.segment_thinking_closed = true;
+        self.timeline.push(TimelineSegment::thought(
+            text.clone(),
+            after_tools,
+            duration_ms,
+        ));
+        Some(PiEvent::SegmentClosed {
+            kind: SEGMENT_THOUGHT.to_string(),
+            text,
+            after_tools,
+            duration_ms,
+        })
+    }
+
+    /// Apply one `assistantMessageEvent` of the stream and return the event the
+    /// UI needs, if any.
+    ///
+    /// Thinking is per block here: `thinking_start` opens one, `thinking_delta`
+    /// grows it, and `thinking_end` stores it as its own `thought` segment and
+    /// empties the buffer. That is what keeps a forty-step turn from stacking
+    /// every thought into one wall of text.
+    fn apply_assistant_event(&mut self, event: &Value) -> Option<PiEvent> {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match kind {
+            "text_delta" => {
+                let delta = event
+                    .get("delta")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let delta = self.text_stream.push_delta(delta);
+                if delta.is_empty() {
+                    return None;
+                }
+                self.segment_text.push_str(&delta);
+                Some(PiEvent::TextDelta { delta })
+            }
+            "thinking_start" => {
+                // A block whose end never arrived is closed here instead of being
+                // merged into the new one.
+                let closed = if self.has_open_thought() {
+                    self.close_thought(None)
+                } else {
+                    None
+                };
+                self.thinking_started_at = Some(std::time::Instant::now());
+                closed
+            }
+            "thinking_delta" => {
+                let delta = event
+                    .get("delta")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let delta = self.thinking_stream.push_delta(delta);
+                if delta.is_empty() {
+                    return None;
+                }
+                if self.thinking_started_at.is_none() {
+                    // A provider that streams deltas without a start still gets a
+                    // duration, measured from the first delta.
+                    self.thinking_started_at = Some(std::time::Instant::now());
+                }
+                self.thinking.push_str(&delta);
+                Some(PiEvent::ThinkingDelta { delta })
+            }
+            "thinking_end" => self.close_thought(None),
+            "error" => {
+                let message = event
+                    .get("error")
+                    .or_else(|| event.get("reason"))
+                    .map(value_to_string)
+                    .unwrap_or_else(|| "Model provider error".to_string());
+                self.failed = true;
+                self.last_error = Some(message.clone());
+                // Provider errors quote the request: mask before the text leaves
+                // for the UI.
+                Some(PiEvent::Error {
+                    message: masking::mask_with(&message, &self.masking).text,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// What the assistant row gets as `content`: the final answer, or — when the
@@ -2526,12 +2646,15 @@ impl TurnBuffers {
         if !streamed.trim().is_empty() {
             return streamed;
         }
-        while let Some(segment) = self.timeline.pop() {
-            if !segment.text.trim().is_empty() {
-                return segment.text;
-            }
+        // A thought is never the answer: only a narrated step can stand in for
+        // one, and it leaves the chronology so it is not shown twice.
+        let fallback = self.timeline.iter().rposition(|segment| {
+            segment.kind != SEGMENT_THOUGHT && !segment.text.trim().is_empty()
+        });
+        match fallback {
+            Some(index) => self.timeline.remove(index).text,
+            None => String::new(),
         }
-        String::new()
     }
 }
 
@@ -2694,62 +2817,13 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     let Some(event) = value.get("assistantMessageEvent") else {
                         continue;
                     };
-                    match event
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                    {
-                        "text_delta" => {
-                            let delta = event
-                                .get("delta")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
-                            let delta = buffers.text_stream.push_delta(delta);
-                            if !delta.is_empty() {
-                                buffers.segment_text.push_str(&delta);
-                                if turn.is_some() {
-                                    context
-                                        .events
-                                        .push(&session_id, PiEvent::TextDelta { delta });
-                                }
-                            }
+                    // Every buffer mutation and every event of one assistant
+                    // message delta lives in `apply_assistant_event`, which is
+                    // also what the unit tests drive.
+                    if let Some(event) = buffers.apply_assistant_event(event) {
+                        if turn.is_some() {
+                            context.events.push(&session_id, event);
                         }
-                        "thinking_delta" => {
-                            let delta = event
-                                .get("delta")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
-                            let delta = buffers.thinking_stream.push_delta(delta);
-                            if !delta.is_empty() {
-                                buffers.thinking.push_str(&delta);
-                                if turn.is_some() {
-                                    context
-                                        .events
-                                        .push(&session_id, PiEvent::ThinkingDelta { delta });
-                                }
-                            }
-                        }
-                        "error" => {
-                            let message = event
-                                .get("error")
-                                .or_else(|| event.get("reason"))
-                                .map(value_to_string)
-                                .unwrap_or_else(|| "Model provider error".to_string());
-                            buffers.failed = true;
-                            buffers.last_error = Some(message.clone());
-                            if turn.is_some() {
-                                // Provider errors quote the request: mask before
-                                // the text leaves for the UI.
-                                context.events.push(
-                                    &session_id,
-                                    PiEvent::Error {
-                                        message: masking::mask_with(&message, &buffers.masking)
-                                            .text,
-                                    },
-                                );
-                            }
-                        }
-                        _ => {}
                     }
                 }
                 "message_start" => {
@@ -2765,7 +2839,17 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 }
                             }
                         }
-                        buffers.segment_thinking_start = buffers.thinking.len();
+                        // A thinking block that never closed (its `thinking_end`
+                        // was lost) is stored before the next message starts, so
+                        // it cannot be glued to the next one.
+                        if buffers.has_open_thought() {
+                            if let Some(event) = buffers.close_thought(None) {
+                                if turn.is_some() {
+                                    context.events.push(&session_id, event);
+                                }
+                            }
+                        }
+                        buffers.segment_thinking_closed = false;
                     }
                 }
                 // The permission extension asks the host before a tool executes; the
@@ -2941,15 +3025,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     buffers.flush_streamed(&context.events, &session_id, turn.is_some());
                     let policy = turn.as_ref().map(|turn| turn.masking).unwrap_or_default();
                     let (segment_text, segment_thinking) = authoritative_segments(message, &policy);
-                    let append_thinking = buffers.authoritative_thinking_messages > 0;
-                    let had_thinking = merge_thinking(
-                        &mut buffers.thinking,
-                        &segment_thinking,
-                        append_thinking,
-                        buffers.segment_thinking_start,
-                    );
-                    if had_thinking {
-                        buffers.authoritative_thinking_messages += 1;
+                    // A provider that reports thinking only in `message_end` (no
+                    // `thinking_end` event at all) still gets its own segment; one
+                    // that already sent `thinking_end` is not stored twice.
+                    if !buffers.segment_thinking_closed && !segment_thinking.trim().is_empty() {
+                        if let Some(event) = buffers.close_thought(Some(segment_thinking)) {
+                            if turn.is_some() {
+                                context.events.push(&session_id, event);
+                            }
+                        }
                     }
                     // `toolUse` ends a step the model will follow with a call;
                     // `stop` ends the answer. Anything else (length, aborted,
@@ -3207,8 +3291,14 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
     let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
     // The final answer of this turn, or the last meaningful step when the turn
     // stopped without one. Taken before the empty check so both paths agree on
-    // what the answer is.
+    // what the answer is, and before a trailing thought joins the chronology.
     let mut answer = buffers.answer();
+    // A thinking block the provider never closed still belongs to the turn: it
+    // becomes its own segment here instead of staying in `message.thinking` and
+    // rendering outside the chronology.
+    if let Some(event) = buffers.close_thought(None) {
+        context.events.push(&session_id, event);
+    }
     // The process is alive: an empty answer is "pi finished the turn without
     // text", never "pi exited". A user-stopped turn is already explained by the
     // stop itself, so unrelated stderr must not turn it into an error.
@@ -3315,6 +3405,10 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, mut buffers: Tur
         },
     );
     let text = append_error_detail(buffers.answer(), &message);
+    // The turn is over: whatever thinking was still streaming is its own segment.
+    if let Some(event) = buffers.close_thought(None) {
+        context.events.push(&session_id, event);
+    }
     let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
     if let Err(err) = context.db.update_message(
         &turn.assistant_message_id,
@@ -4307,26 +4401,6 @@ fn authoritative_segments(message: &Value, policy: &masking::MaskingPolicy) -> (
     )
 }
 
-/// Joins one assistant message's thinking to what earlier messages of the turn
-/// already wrote. Segments are separated by a blank line, never concatenated.
-fn merge_thinking(thinking: &mut String, segment: &str, append: bool, start: usize) -> bool {
-    if segment.is_empty() {
-        return false;
-    }
-    let prefix = &thinking[..start.min(thinking.len())];
-    if append && !prefix.is_empty() {
-        let mut joined = prefix.trim_end().to_string();
-        if !joined.ends_with('\n') {
-            joined.push_str("\n\n");
-        }
-        joined.push_str(segment);
-        *thinking = joined;
-    } else {
-        *thinking = segment.to_string();
-    }
-    true
-}
-
 fn value_to_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -4337,6 +4411,192 @@ fn value_to_string(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One `assistantMessageEvent` as pi sends it inside `message_update`.
+    fn assistant_event(buffers: &mut TurnBuffers, event: Value) -> Option<PiEvent> {
+        buffers.apply_assistant_event(&event)
+    }
+
+    fn thought_of(event: Option<PiEvent>) -> (String, usize, Option<u64>) {
+        match event {
+            Some(PiEvent::SegmentClosed {
+                kind,
+                text,
+                after_tools,
+                duration_ms,
+            }) => {
+                assert_eq!(kind, SEGMENT_THOUGHT, "a thinking block is a thought");
+                (text, after_tools, duration_ms)
+            }
+            other => panic!("expected a thought segment, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_thinking_blocks_of_one_turn_stay_two_segments() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+
+        // Step 1: think, close the block, then call a tool.
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "first thought" }),
+        );
+        let (first_text, first_after, first_duration) = thought_of(assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_end" }),
+        ));
+        assert_eq!(first_text, "first thought");
+        assert_eq!(first_after, 0, "no tool had started yet");
+        assert!(first_duration.is_some(), "a closed block has a duration");
+        assert!(
+            buffers.thinking.is_empty(),
+            "the buffer is emptied per block"
+        );
+
+        // The tool call of step 1, then step 2's own thinking.
+        buffers.tool_call_count += 1;
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "second thought" }),
+        );
+        let (second_text, second_after, _) = thought_of(assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_end" }),
+        ));
+        assert_eq!(second_text, "second thought");
+        assert_eq!(second_after, 1, "one tool call had started");
+
+        assert_eq!(buffers.timeline.len(), 2, "{:?}", buffers.timeline);
+        assert_eq!(buffers.timeline[0].kind, SEGMENT_THOUGHT);
+        assert_eq!(buffers.timeline[1].kind, SEGMENT_THOUGHT);
+        assert_eq!(buffers.timeline[0].text, "first thought");
+        assert_eq!(buffers.timeline[1].text, "second thought");
+        assert!(
+            !buffers.timeline[0].text.contains(&buffers.timeline[1].text)
+                && !buffers.timeline[1].text.contains(&buffers.timeline[0].text),
+            "two blocks must never be glued: {:?}",
+            buffers.timeline
+        );
+    }
+
+    #[test]
+    fn a_thought_is_masked_before_it_reaches_the_chronology() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "the contact is a.sokolova@corp.local\n" }),
+        );
+        let (text, _, _) = thought_of(assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_end" }),
+        ));
+
+        assert!(text.contains('•'), "the thought was not masked: {text}");
+        assert!(!text.contains("a.sokolova@corp.local"), "{text}");
+    }
+
+    #[test]
+    fn an_unclosed_thinking_block_is_closed_by_the_end_of_the_turn() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "no end arrived" }),
+        );
+
+        let (text, _, _) = thought_of(buffers.close_thought(None));
+        assert_eq!(text, "no end arrived");
+        assert!(
+            buffers.close_thought(None).is_none(),
+            "closing twice must not duplicate the segment"
+        );
+        assert_eq!(buffers.timeline.len(), 1, "{:?}", buffers.timeline);
+    }
+
+    #[test]
+    fn a_second_thinking_start_closes_the_previous_block_instead_of_merging() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "first" }),
+        );
+        // No `thinking_end`: the next block must not extend this one.
+        let (text, _, _) = thought_of(assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_start" }),
+        ));
+        assert_eq!(text, "first");
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "second" }),
+        );
+        // The streaming masker holds an unterminated line back, so the block is
+        // measured when it closes.
+        let (second, _, _) = thought_of(buffers.close_thought(None));
+        assert_eq!(second, "second");
+
+        assert_eq!(buffers.timeline.len(), 2, "{:?}", buffers.timeline);
+        assert_eq!(buffers.timeline[0].text, "first");
+        assert_eq!(buffers.timeline[1].text, "second");
+    }
+
+    #[test]
+    fn a_narrated_step_stays_a_note_next_to_a_thought() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+        assistant_event(&mut buffers, json!({ "type": "thinking_start" }));
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "thinking_delta", "delta": "look first" }),
+        );
+        buffers.close_thought(None).expect("thought");
+        // A finished line is released by the masker at once; an unterminated one
+        // waits for the end of the segment.
+        assistant_event(
+            &mut buffers,
+            json!({ "type": "text_delta", "delta": "I will look first.\n" }),
+        );
+        buffers.close_segment("intermediate", None).expect("note");
+
+        let kinds: Vec<&str> = buffers
+            .timeline
+            .iter()
+            .map(|segment| segment.kind.as_str())
+            .collect();
+        assert_eq!(kinds, vec![SEGMENT_THOUGHT, SEGMENT_NOTE]);
+    }
+
+    #[test]
+    fn a_thought_never_becomes_the_answer_of_a_turn_without_one() {
+        let mut buffers = TurnBuffers::with_policy(masking::MaskingPolicy::default());
+        buffers.timeline.push(TimelineSegment::thought(
+            "a private thought".into(),
+            0,
+            Some(5),
+        ));
+
+        assert_eq!(buffers.answer(), "", "a thought is not an answer");
+        assert_eq!(buffers.timeline.len(), 1, "and it stays in the chronology");
+    }
+
+    #[test]
+    fn timeline_rows_written_before_kind_existed_are_notes() {
+        let legacy: TimelineSegment =
+            serde_json::from_value(json!({ "text": "old step", "afterTools": 2 }))
+                .expect("legacy row");
+
+        assert_eq!(legacy.kind, SEGMENT_NOTE);
+        assert_eq!(legacy.duration_ms, None);
+        assert_eq!(legacy.after_tools, 2);
+        // A note writes no duration: the field is absent, not zero.
+        assert_eq!(
+            serde_json::to_value(TimelineSegment::note("step".into(), 1)).expect("json"),
+            json!({ "text": "step", "afterTools": 1, "kind": "note" })
+        );
+    }
 
     fn server(id: &str, name: &str) -> McpServer {
         McpServer {

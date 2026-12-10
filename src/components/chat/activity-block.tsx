@@ -95,11 +95,52 @@ function ActivityRow({ call, sessionId }: { call: ToolCall; sessionId: string })
   );
 }
 
+/** One closed thinking block, folded into a single line until clicked. */
+function ThoughtRow({
+  text,
+  durationMs,
+  streaming,
+}: {
+  text: string;
+  durationMs?: number;
+  streaming: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const duration = durationMs ? formatDuration(durationMs) : "";
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
+        <Brain className="size-3.5 shrink-0 text-muted-foreground/60" />
+        <span className="shrink-0">Мысль{duration ? ` · ${duration}` : ""}</span>
+        {streaming ? (
+          <span className="size-1 animate-pulse-dot rounded-full bg-info" aria-hidden />
+        ) : null}
+        <ChevronDown
+          className={cn(
+            "ml-auto size-3.5 shrink-0 text-muted-foreground/50 transition-transform",
+            open && "rotate-180",
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words px-3 pb-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80">
+          {text}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 /**
  * The whole turn above its answer: one collapsed line that says what happened,
  * and — when opened — the chronology of steps, tool calls and (optionally) the
  * model's thinking. Replaces the wall of separate cards: a long turn used to be
  * eight screens of them.
+ *
+ * Thinking is per block: every closed block is its own folded row in its own
+ * chronological position, and only the block that is still streaming sits at
+ * the end. Toggling the setting off hides thoughts entirely.
  */
 export function ActivityBlock({
   message,
@@ -115,9 +156,11 @@ export function ActivityBlock({
   const thinking = (message.thinking ?? "").trim();
   if (items.length === 0 && !thinking) return null;
 
+  const visible = showThinking ? items : items.filter((item) => item.kind !== "thought");
+  const showLiveThinking = showThinking && thinking.length > 0;
   const errors = summary?.errors ?? 0;
   const live = streaming;
-  const stepCount = items.length;
+  const stepCount = items.filter((item) => item.kind !== "thought").length;
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="mb-2.5">
@@ -162,15 +205,19 @@ export function ActivityBlock({
 
         <CollapsibleContent>
           <div className="border-t border-border/60">
-            {items.length > 0 ? (
+            {visible.length > 0 ? (
               <ol className="divide-y divide-border/40 py-0.5">
-                {items.map((item, index) =>
+                {visible.map((item, index) =>
                   item.kind === "note" ? (
                     <li
                       key={`note-${index}-${item.text.slice(0, 16)}`}
                       className="whitespace-pre-wrap break-words px-3 py-2 text-[0.8125rem] leading-relaxed text-muted-foreground/85"
                     >
                       {item.text}
+                    </li>
+                  ) : item.kind === "thought" ? (
+                    <li key={`thought-${index}-${item.text.slice(0, 16)}`}>
+                      <ThoughtRow text={item.text} durationMs={item.durationMs} streaming={false} />
                     </li>
                   ) : (
                     <ActivityRow
@@ -183,25 +230,13 @@ export function ActivityBlock({
               </ol>
             ) : null}
 
-            {thinking && showThinking ? (
-              <Collapsible defaultOpen={false} className="border-t border-border/40">
-                <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
-                  <Brain className="size-3.5 text-muted-foreground/60" />
-                  <span>Размышление</span>
-                  {streaming ? (
-                    <span className="size-1 animate-pulse-dot rounded-full bg-info" />
-                  ) : null}
-                  <ChevronDown className="ml-auto size-3.5 text-muted-foreground/50" />
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words px-3 pb-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80">
-                    {thinking}
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
+            {showLiveThinking ? (
+              <div className="border-t border-border/40">
+                <ThoughtRow text={thinking} streaming={streaming} />
+              </div>
             ) : null}
 
-            {items.length === 0 && !(thinking && showThinking) ? (
+            {visible.length === 0 && !showLiveThinking ? (
               <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground/60">
                 <FileText className="size-3.5" />
                 Ход работы скрыт настройкой.

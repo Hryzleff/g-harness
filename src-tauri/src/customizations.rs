@@ -402,12 +402,10 @@ fn compose_system_prompt(
         }
     }
 
-    prompt.push_str(
-        "\n## Sandbox limits\n\
-         - Read files only inside project folders.\n\
-         - Writing, deletion, and arbitrary bash are disabled.\n\
-         - Never output tokens, passwords, or personal identifiers; they are masked.\n",
-    );
+    // Rights and roots are not repeated here: `## Execution mode` and
+    // `## Sandbox` are built from the live policy in the bridge and are the only
+    // description of what the agent may do. A stale "bash is disabled" line next
+    // to a working sandbox list is a contradiction the model cannot resolve.
     prompt
 }
 
@@ -647,6 +645,33 @@ mod tests {
             .as_ref()
             .is_some_and(|path| path.ends_with("huge.md"))
             && item.demoted));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_prompt_never_claims_that_bash_and_writing_are_disabled() {
+        // The customizations addendum used to end with a `## Sandbox limits`
+        // block that contradicted the live execution mode and the real sandbox
+        // roots the bridge appends after it.
+        let root = std::env::temp_dir().join(format!("gh-prompt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("root");
+        let project = project_in(&root);
+
+        let snapshot =
+            build_from(Some(&project), String::new(), Vec::new(), Vec::new()).expect("context");
+
+        assert!(!snapshot.system_prompt.contains("## Sandbox limits"));
+        assert!(!snapshot
+            .system_prompt
+            .contains("Writing, deletion, and arbitrary bash are disabled"));
+        // The sections that do describe the run are still there: the MCP catalog
+        // is the last thing the addendum writes.
+        assert!(snapshot.system_prompt.contains("## Project MCP connectors"));
+        assert!(snapshot
+            .system_prompt
+            .trim_end()
+            .ends_with("No external MCP is configured."));
 
         let _ = std::fs::remove_dir_all(root);
     }

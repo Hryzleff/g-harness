@@ -1,8 +1,15 @@
 import { Check, Copy, Loader2, Maximize2, Minimize2, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/reui/badge";
+import { PanelResizeHandle } from "@/components/layout/resize-handle";
 import { useApp } from "@/lib/store";
 import { formatDuration } from "@/lib/activity";
+import {
+  clampSidebarWidth,
+  clampTaskDrawerWidth,
+  TASK_DRAWER_DEFAULT_WIDTH,
+  taskDrawerWideWidth,
+} from "@/lib/panel-widths";
 import type { SessionTask } from "@/lib/tasks";
 import { cn, copyText, truncate } from "@/lib/utils";
 
@@ -100,6 +107,11 @@ export function TaskOutputDrawer() {
   const openTaskId = useApp((state) => state.openTaskId);
   const open = useApp((state) => state.taskDrawerOpen);
   const wide = useApp((state) => state.taskDrawerWide);
+  const storedWidth = useApp((state) => state.taskDrawerWidth);
+  const sidebarWidth = useApp((state) => state.sidebarWidth);
+  const viewportWidth = useApp((state) => state.viewportWidth);
+  const setTaskDrawerWidth = useApp((state) => state.setTaskDrawerWidth);
+  const setTaskDrawerWide = useApp((state) => state.setTaskDrawerWide);
   const closeTaskDrawer = useApp((state) => state.closeTaskDrawer);
   const toggleTaskDrawerWide = useApp((state) => state.toggleTaskDrawerWide);
   const openTask = useApp((state) => state.openTask);
@@ -116,6 +128,11 @@ export function TaskOutputDrawer() {
   const task = tasks.find((item) => item.id === openTaskId) ?? null;
   if (!open || !task) return null;
 
+  const sidebarRenderWidth = clampSidebarWidth(sidebarWidth, viewportWidth);
+  const width = wide
+    ? taskDrawerWideWidth(viewportWidth, sidebarRenderWidth)
+    : clampTaskDrawerWidth(storedWidth, viewportWidth, sidebarRenderWidth);
+
   const duration = task.status === "running"
     ? Math.max(0, now - task.startedAt)
     : (task.durationMs ?? 0);
@@ -129,12 +146,27 @@ export function TaskOutputDrawer() {
 
   return (
     <aside
-      className={cn(
-        "flex min-h-0 shrink-0 flex-col border-l border-border/70 bg-card/25",
-        wide ? "w-[42rem]" : "w-[26rem]",
-      )}
+      data-testid="task-drawer"
+      style={{ width }}
+      className="relative flex min-h-0 shrink-0 flex-col border-l border-border/70 bg-card/25"
       aria-label="Вывод задач"
     >
+      <PanelResizeHandle
+        side="left"
+        label="Изменить ширину панели вывода"
+        width={width}
+        testId="task-drawer-resize"
+        onResize={(next) => {
+          // A drag out of the expanded state adopts the dragged width, so the
+          // button never snaps the panel back to 42rem afterwards.
+          setTaskDrawerWide(false);
+          setTaskDrawerWidth(next);
+        }}
+        onReset={() => {
+          setTaskDrawerWide(false);
+          setTaskDrawerWidth(TASK_DRAWER_DEFAULT_WIDTH);
+        }}
+      />
       <div className="flex items-center gap-1 border-b border-border/60 px-2 py-1.5">
         <Terminal className="size-3.5 shrink-0 text-muted-foreground/60" />
         <span className="text-[0.8125rem] font-medium text-foreground/90">Вывод задач</span>

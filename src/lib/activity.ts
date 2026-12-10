@@ -10,36 +10,45 @@ const TASK_TOOLS = new Set(["bash", "codemode"]);
 
 export type ActivityItem =
   | { kind: "tool"; call: ToolCall }
-  | { kind: "note"; text: string };
+  | { kind: "note"; text: string }
+  | { kind: "thought"; text: string; durationMs?: number };
 
 /**
- * Interleaves the intermediate notes of a turn with its tool calls.
+ * Interleaves the segments of a turn with its tool calls.
  *
- * `afterTools` is the number of calls that had already started when the note
+ * `afterTools` is the number of calls that had already started when the segment
  * closed, so the chronology is rebuilt by position instead of by timestamp —
- * several events of one turn share the same second.
+ * several events of one turn share the same second. A `thought` keeps its own
+ * `thought` kind: one thinking block is one row, never a merged wall of text.
  */
 export function activityItems(
   timeline: TimelineSegment[],
   toolCalls: ToolCall[],
 ): ActivityItem[] {
-  const notes = timeline
+  const segments = timeline
     .map((segment, index) => ({ segment, index }))
     .filter((item) => item.segment.text.trim().length > 0)
     .sort((left, right) => left.segment.afterTools - right.segment.afterTools || left.index - right.index);
   const items: ActivityItem[] = [];
   let cursor = 0;
   let emittedTools = 0;
+  const emit = (segment: TimelineSegment) => {
+    items.push(
+      segment.kind === "thought"
+        ? { kind: "thought", text: segment.text, durationMs: segment.durationMs }
+        : { kind: "note", text: segment.text },
+    );
+  };
   for (const call of toolCalls) {
-    while (cursor < notes.length && notes[cursor].segment.afterTools <= emittedTools) {
-      items.push({ kind: "note", text: notes[cursor].segment.text });
+    while (cursor < segments.length && segments[cursor].segment.afterTools <= emittedTools) {
+      emit(segments[cursor].segment);
       cursor += 1;
     }
     items.push({ kind: "tool", call });
     emittedTools += 1;
   }
-  while (cursor < notes.length) {
-    items.push({ kind: "note", text: notes[cursor].segment.text });
+  while (cursor < segments.length) {
+    emit(segments[cursor].segment);
     cursor += 1;
   }
   return items;
@@ -80,7 +89,9 @@ export type ActivitySummary = {
 export function summarizeActivity(message: ChatMessage): ActivitySummary | null {
   const items = itemsOf(message);
   const calls = items.flatMap((item) => (item.kind === "tool" ? [item.call] : []));
-  if (calls.length === 0 && items.length === 0) return null;
+  // A thought is context, not a step: it must not inflate "шаг N" or the label.
+  const steps = items.filter((item) => item.kind !== "thought").length;
+  if (calls.length === 0 && steps === 0) return null;
 
   const counts = new Map<string, number>();
   for (const call of calls) {
@@ -108,7 +119,7 @@ export function summarizeActivity(message: ChatMessage): ActivitySummary | null 
 
   return {
     actions: calls.length,
-    steps: items.length,
+    steps,
     errors,
     running,
     durationMs,

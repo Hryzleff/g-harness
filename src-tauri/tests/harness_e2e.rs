@@ -1127,6 +1127,29 @@ fn execution_modes_readonly_smart_auto() {
         std::fs::read_to_string(auto_workspace.join("auto.txt")).unwrap(),
         "auto"
     );
+
+    // Rights are described once, by the live `## Execution mode`/`## Sandbox`
+    // sections: the old `## Sandbox limits` block claimed bash was disabled while
+    // the same prompt handed the model a working sandbox.
+    for (mode, server) in [
+        ("smart", &smart_server),
+        ("auto", &auto_server),
+        ("readonly", &readonly_server),
+    ] {
+        let system = system_message(&server.requests()[0]);
+        assert!(
+            !system.contains("arbitrary bash are disabled"),
+            "{mode} still promises a disabled bash:\n{system}"
+        );
+        assert!(
+            !system.contains("## Sandbox limits"),
+            "{mode} still carries the stale sandbox limits block"
+        );
+        assert!(
+            system.contains("## Execution mode") && system.contains("## Sandbox"),
+            "{mode} must describe its rights through the live sections"
+        );
+    }
 }
 
 #[test]
@@ -1265,7 +1288,7 @@ fn multi_turn_pool_reuse_and_intermediate_text() {
     assert_eq!(first_message.content, "Final answer.");
     assert_eq!(
         serde_json::to_value(&first_message.timeline).expect("timeline"),
-        json!([{ "text": "I will inspect the file first.", "afterTools": 0 }]),
+        json!([{ "text": "I will inspect the file first.", "afterTools": 0, "kind": "note" }]),
         "the intermediate step must survive as a timeline segment"
     );
 
@@ -1949,7 +1972,7 @@ fn checklist_steps_and_the_activity_chronology() {
     assert_eq!(message.content, "The tests passed.");
     assert_eq!(
         serde_json::to_value(&message.timeline).expect("timeline"),
-        json!([{ "text": "I will run the tests.", "afterTools": 0 }]),
+        json!([{ "text": "I will run the tests.", "afterTools": 0, "kind": "note" }]),
         "the intermediate step belongs to the chronology, not to the answer"
     );
     assert_eq!(message.steps.len(), 2, "{:?}", message.steps);
@@ -1988,5 +2011,170 @@ fn checklist_steps_and_the_activity_chronology() {
     assert!(
         live.iter().any(|chunk| chunk.contains("line one")),
         "the running command must stream its output: {live:?}"
+    );
+}
+
+/// Captures `pi://events` of one session so a test can assert what the UI saw.
+fn capture_events(env: &TestEnv, session_id: &str) -> Arc<Mutex<Vec<Value>>> {
+    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = events.clone();
+    let sid = session_id.to_string();
+    env.app.listen("pi://events", move |event| {
+        let Ok(payload) = serde_json::from_str::<Value>(event.payload()) else {
+            return;
+        };
+        if payload.get("sessionId").and_then(Value::as_str) != Some(sid.as_str()) {
+            return;
+        }
+        let Some(items) = payload.get("events").and_then(Value::as_array) else {
+            return;
+        };
+        captured.lock().unwrap().extend(items.iter().cloned());
+    });
+    events
+}
+
+/// Two steps that think before they act stay two thoughts: the chronology keeps
+/// one row per block instead of gluing the whole turn into one wall of text.
+#[test]
+fn thinking_blocks_become_separate_activity_segments() {
+    let _guard = e2e_lock();
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply {
+            text: None,
+            reasoning: Some("first thought".to_string()),
+            tool_calls: vec![("bash".to_string(), json!({ "command": "printf 'one'" }))],
+        },
+        1 => MockReply {
+            text: None,
+            reasoning: Some("second thought".to_string()),
+            tool_calls: vec![("bash".to_string(), json!({ "command": "printf 'two'" }))],
+        },
+        _ => MockReply::text("both commands ran"),
+    });
+    let env = TestEnv::new("thoughts", &server);
+    let session = env.session("auto", "medium", None);
+    let events = capture_events(&env, &session.id);
+    env.install_approval_listener(&session.id, Arc::new(|_, _| true));
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "think twice", Vec::new()))
+    };
+    assert_eq!(content.trim(), "both commands ran");
+
+    let message = env
+        .db
+        .messages(&session.id)
+        .expect("messages")
+        .into_iter()
+        .rfind(|message| message.role == "assistant")
+        .expect("assistant");
+    let thoughts: Vec<(String, usize, Option<u64>)> = message
+        .timeline
+        .iter()
+        .filter(|segment| segment.kind == "thought")
+        .map(|segment| {
+            (
+                segment.text.clone(),
+                segment.after_tools,
+                segment.duration_ms,
+            )
+        })
+        .collect();
+    assert_eq!(thoughts.len(), 2, "{:#?}", message.timeline);
+    assert_eq!(thoughts[0].0, "first thought");
+    assert_eq!(thoughts[0].1, 0, "no tool had started yet");
+    assert_eq!(thoughts[1].0, "second thought");
+    assert_eq!(thoughts[1].1, 1, "one tool call had started");
+    assert!(
+        thoughts.iter().all(|thought| thought.2.is_some()),
+        "a closed block keeps its duration: {thoughts:#?}"
+    );
+    assert!(
+        !thoughts[0].0.contains("second") && !thoughts[1].0.contains("first"),
+        "the blocks were glued together: {:#?}",
+        message.timeline
+    );
+    assert!(
+        message
+            .thinking
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .is_empty(),
+        "a closed block must leave message.thinking empty: {:?}",
+        message.thinking
+    );
+
+    let events = events.lock().unwrap().clone();
+    let closed: Vec<Value> = events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("segment_closed"))
+        .filter(|event| event.get("kind").and_then(Value::as_str) == Some("thought"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        closed.len(),
+        2,
+        "the UI must be told about both blocks: {closed:?}"
+    );
+    assert!(
+        closed
+            .iter()
+            .all(|event| event.get("durationMs").and_then(Value::as_u64).is_some()),
+        "{closed:?}"
+    );
+}
+
+/// The extension nudges a stale checklist once per window of ten other calls.
+#[test]
+fn a_stale_checklist_gets_one_reminder_per_window() {
+    let _guard = e2e_lock();
+    let steps = json!([
+        { "title": "Read the file", "status": "in_progress" },
+        { "title": "Report", "status": "pending" }
+    ]);
+    let server = MockServer::start(move |index, _| match index {
+        0 => MockReply::tool("update_steps", json!({ "steps": steps })),
+        1..=10 => MockReply::tool("read", json!({ "path": "seed.txt" })),
+        _ => MockReply::text("checked"),
+    });
+    let env = TestEnv::new("reminder", &server);
+    let project = env.project("Reminder");
+    let mut session = env.session("smart", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("seed.txt"), "seed").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "loop", Vec::new()));
+    }
+
+    let requests = server.requests();
+    let reminder = "[Checklist reminder: 10 tool calls since last update_steps";
+    let text_of = |request: &Value| serde_json::to_string(request).expect("request json");
+    // The tenth read carries the reminder, so the eleventh request sees it.
+    assert!(
+        !text_of(&requests[10]).contains(reminder),
+        "the reminder arrived a call too early"
+    );
+    assert!(
+        text_of(&requests[11]).contains(reminder),
+        "the tenth call after update_steps must carry the reminder"
+    );
+    assert_eq!(
+        text_of(&requests[11]).matches(reminder).count(),
+        1,
+        "one reminder per window, not one per call"
     );
 }

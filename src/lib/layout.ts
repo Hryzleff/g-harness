@@ -1,9 +1,9 @@
 /**
  * Layout constants shared by the title bar and the sidebar.
  *
- * They stay literal Tailwind classes so the JIT compiler sees them in a scanned
- * source file; the two surfaces must keep the same width or the frameless
- * window shows a seam between the drag strip and the sidebar below it.
+ * The height stays a literal Tailwind class so the JIT compiler sees it in a
+ * scanned source file. The sidebar width is no longer a class: it is dragged,
+ * so the title bar reads the same clamped width from the store to keep the
+ * frameless window's brand block flush with the panel below it.
  */
-export const SIDEBAR_WIDTH_CLASS = "w-[18rem]";
 export const TITLEBAR_HEIGHT_CLASS = "h-9";

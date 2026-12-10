@@ -193,18 +193,58 @@ pub struct ToolCall {
     pub created_at: String,
 }
 
-/// One intermediate text segment of a turn: an assistant message that ended
-/// before the answer (`stopReason: "toolUse"`) and therefore belongs inside the
-/// activity chronology, never in `ChatMessage::content`.
+/// A narrated step: an assistant message that ended before the answer
+/// (`stopReason: "toolUse"`) and therefore belongs inside the activity
+/// chronology, never in `ChatMessage::content`.
+pub const SEGMENT_NOTE: &str = "note";
+/// A closed block of the model's thinking. One block, one row: two thoughts of
+/// one turn are never glued into a single wall of text.
+pub const SEGMENT_THOUGHT: &str = "thought";
+
+/// Rows stored before `kind` existed are narrated steps, so a `timeline_json`
+/// written by an older build keeps rendering without a database migration.
+fn default_segment_kind() -> String {
+    SEGMENT_NOTE.to_string()
+}
+
+/// One segment of a turn's chronology.
 ///
 /// `after_tools` is the number of tool calls that had started when the segment
-/// closed, so the UI interleaves notes and calls without trusting timestamps.
+/// closed, so the UI interleaves notes, thoughts and calls without trusting
+/// timestamps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineSegment {
     pub text: String,
     #[serde(default)]
     pub after_tools: usize,
+    #[serde(default = "default_segment_kind")]
+    pub kind: String,
+    /// How long the model spent thinking, for a `thought` segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+impl TimelineSegment {
+    /// A narrated step of the turn.
+    pub fn note(text: String, after_tools: usize) -> Self {
+        Self {
+            text,
+            after_tools,
+            kind: SEGMENT_NOTE.to_string(),
+            duration_ms: None,
+        }
+    }
+
+    /// One closed thinking block.
+    pub fn thought(text: String, after_tools: usize, duration_ms: Option<u64>) -> Self {
+        Self {
+            text,
+            after_tools,
+            kind: SEGMENT_THOUGHT.to_string(),
+            duration_ms,
+        }
+    }
 }
 
 /// One item of the live checklist the model keeps through `update_steps`.
@@ -447,6 +487,9 @@ pub enum PiEvent {
         kind: String,
         text: String,
         after_tools: usize,
+        /// Only a `thought` segment carries one; the others omit the field.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// The model rewrote its checklist through `update_steps`.
     StepsUpdated {

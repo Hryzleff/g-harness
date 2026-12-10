@@ -51,6 +51,17 @@ import {
   type SessionTask,
 } from "./tasks";
 import { composerDefaultsForProject } from "./project-defaults";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_WIDTH_KEY,
+  TASK_DRAWER_DEFAULT_WIDTH,
+  TASK_DRAWER_WIDTH_KEY,
+  clampSidebarWidth,
+  clampTaskDrawerWidth,
+  readStoredWidth,
+  storeWidth,
+  type WidthStorage,
+} from "./panel-widths";
 
 type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
@@ -79,6 +90,24 @@ function applyTheme(theme: Theme) {
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.style.colorScheme = theme;
   window.localStorage.setItem(THEME_KEY, theme);
+}
+
+/** `localStorage` for the panel widths, or `null` where there is no window. */
+function widthStorage(): WidthStorage | null {
+  return typeof window === "undefined" ? null : window.localStorage;
+}
+
+/** The width the user dragged to; the rendered width is clamped per viewport. */
+function initialSidebarWidth(): number {
+  return readStoredWidth(widthStorage(), SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT_WIDTH);
+}
+
+function initialTaskDrawerWidth(): number {
+  return readStoredWidth(widthStorage(), TASK_DRAWER_WIDTH_KEY, TASK_DRAWER_DEFAULT_WIDTH);
+}
+
+function initialViewportWidth(): number {
+  return typeof window === "undefined" ? 1_280 : window.innerWidth;
 }
 
 /**
@@ -211,6 +240,12 @@ type AppStore = {
   warmSpare: boolean;
   /** Global UI scale (`1` = 100 %). */
   uiScale: number;
+  /** The width the sidebar was dragged to; `clampSidebarWidth` renders it. */
+  sidebarWidth: number;
+  /** The width the task drawer was dragged to, same contract. */
+  taskDrawerWidth: number;
+  /** `window.innerWidth`: both panels are clamped against it on every resize. */
+  viewportWidth: number;
   dbPath: string;
   sessionMcp: string[];
 
@@ -303,6 +338,12 @@ type AppStore = {
   setWarmSpare: (enabled: boolean) => Promise<void>;
   /** Validates locally, persists, and returns false when the backend refuses. */
   setUiScale: (scale: number) => Promise<boolean>;
+  /** Stores and applies a dragged sidebar width, clamped to this viewport. */
+  setSidebarWidth: (width: number) => void;
+  /** Stores and applies a dragged drawer width, leaving the expand button alone. */
+  setTaskDrawerWidth: (width: number) => void;
+  setTaskDrawerWide: (wide: boolean) => void;
+  setViewportWidth: (width: number) => void;
 
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -509,6 +550,9 @@ export const useApp = create<AppStore>()((set, get) => ({
   truncateTailLines: 120,
   warmSpare: false,
   uiScale: 1,
+  sidebarWidth: initialSidebarWidth(),
+  taskDrawerWidth: initialTaskDrawerWidth(),
+  viewportWidth: initialViewportWidth(),
   dbPath: "",
   sessionMcp: [],
 
@@ -673,6 +717,23 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
   closeTaskDrawer: () => set({ taskDrawerOpen: false }),
   toggleTaskDrawerWide: () => set({ taskDrawerWide: !get().taskDrawerWide }),
+  setSidebarWidth: (width) => {
+    const next = clampSidebarWidth(width, get().viewportWidth);
+    if (next === get().sidebarWidth) return;
+    storeWidth(widthStorage(), SIDEBAR_WIDTH_KEY, next);
+    set({ sidebarWidth: next });
+  },
+  setTaskDrawerWidth: (width) => {
+    const next = clampTaskDrawerWidth(width, get().viewportWidth, get().sidebarWidth);
+    if (next === get().taskDrawerWidth) return;
+    storeWidth(widthStorage(), TASK_DRAWER_WIDTH_KEY, next);
+    set({ taskDrawerWidth: next });
+  },
+  setTaskDrawerWide: (wide) => set({ taskDrawerWide: wide }),
+  setViewportWidth: (width) => {
+    if (width === get().viewportWidth) return;
+    set({ viewportWidth: width });
+  },
   setShowActivityThinking: (visible) => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(SHOW_THINKING_KEY, visible ? "true" : "false");
@@ -2301,7 +2362,25 @@ export function handlePiEvent(
       break;
     case "segment_closed":
       // `intermediate` moves the streamed text into the chronology, `final`
-      // makes it the answer. `content` never holds both.
+      // makes it the answer, `thought` stores one closed thinking block and
+      // empties the live buffer, so the next step starts a new row. `content`
+      // never holds both.
+      if (event.kind === "thought") {
+        patchStream((message) => ({
+          ...message,
+          thinking: "",
+          timeline: [
+            ...(message.timeline ?? []),
+            {
+              kind: "thought",
+              text: event.text,
+              afterTools: event.afterTools,
+              ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
+            },
+          ],
+        }));
+        break;
+      }
       patchStream((message) =>
         event.kind === "final"
           ? { ...message, content: event.text }
@@ -2310,7 +2389,7 @@ export function handlePiEvent(
               content: "",
               timeline: [
                 ...(message.timeline ?? []),
-                { text: event.text, afterTools: event.afterTools },
+                { kind: "note", text: event.text, afterTools: event.afterTools },
               ],
             },
       );

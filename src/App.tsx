@@ -24,6 +24,7 @@ export default function App() {
   const openPanel = useApp((state) => state.openPanel);
   const closePanel = useApp((state) => state.closePanel);
   const setUiScale = useApp((state) => state.setUiScale);
+  const setViewportWidth = useApp((state) => state.setViewportWidth);
   // Hotkey presses can arrive faster than the backend commits, so the target
   // lives in a ref that is advanced synchronously before the async write.
   const scaleTarget = useRef(uiScale);
@@ -32,6 +33,16 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  // Both side panels are clamped against the window: a resize has to reach the
+  // store, or a wide drawer left over from a big window would squeeze the chat
+  // below its 360 px floor.
+  useEffect(() => {
+    const sync = () => setViewportWidth(window.innerWidth);
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [setViewportWidth]);
 
   useEffect(() => {
     /**

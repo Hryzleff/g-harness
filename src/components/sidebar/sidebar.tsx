@@ -33,7 +33,8 @@ import {
 import { Kbd } from "@/components/ui/input";
 import { ConfirmActions } from "@/components/ui/inline-confirm";
 import { openContextMenu } from "@/lib/context-menu";
-import { SIDEBAR_WIDTH_CLASS } from "@/lib/layout";
+import { clampSidebarWidth, SIDEBAR_DEFAULT_WIDTH } from "@/lib/panel-widths";
+import { PanelResizeHandle } from "@/components/layout/resize-handle";
 import type { SessionStatus } from "@/lib/session-runs";
 import { useApp } from "@/lib/store";
 import type { McpServer, Project, Session } from "@/lib/types";
@@ -67,6 +68,11 @@ export function Sidebar() {
   const moveSession = useApp((state) => state.moveSession);
   const openPanel = useApp((state) => state.openPanel);
   const toggleTheme = useApp((state) => state.toggleTheme);
+  const sidebarWidth = useApp((state) => state.sidebarWidth);
+  const viewportWidth = useApp((state) => state.viewportWidth);
+  const setSidebarWidth = useApp((state) => state.setSidebarWidth);
+  // The stored width is the user's preference; the viewport caps what is drawn.
+  const width = clampSidebarWidth(sidebarWidth, viewportWidth);
 
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
@@ -104,11 +110,18 @@ export function Sidebar() {
 
   return (
     <aside
-      className={cn(
-        "flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar",
-        SIDEBAR_WIDTH_CLASS,
-      )}
+      data-testid="sidebar"
+      style={{ width }}
+      className="relative flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar"
     >
+      <PanelResizeHandle
+        side="right"
+        label="Изменить ширину списка чатов"
+        width={width}
+        testId="sidebar-resize"
+        onResize={setSidebarWidth}
+        onReset={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+      />
       <div className="px-3 pt-2.5">
         <div className="group relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />

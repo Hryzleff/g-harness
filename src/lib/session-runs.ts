@@ -86,7 +86,9 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
     case "segment_closed":
       // The streamed buffer of one assistant message ends here: an intermediate
       // step leaves the live text (it now lives in the chronology), the final
-      // one replaces it with the authoritative, masked answer.
+      // one replaces it with the authoritative, masked answer, and a closed
+      // thought only empties the live thinking buffer of this step.
+      if (event.kind === "thought") return { ...recovered(run), thinking: "" };
       return event.kind === "final"
         ? { ...recovered(run), text: event.text }
         : { ...recovered(run), text: "" };

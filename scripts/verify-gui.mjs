@@ -481,7 +481,74 @@ try {
   await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
   await page.getByText("Вывод задач").first().waitFor({ timeout: 30_000 });
   await page.getByText("gui-log").first().waitFor({ timeout: 30_000 });
+
+  // --- resizable panels -----------------------------------------------------
+  const boxOf = async (testId) => {
+    const box = await page.locator(`[data-testid="${testId}"]`).boundingBox();
+    if (!box) throw new Error(`[data-testid="${testId}"] has no box`);
+    return box;
+  };
+  const stored = (key) =>
+    page.evaluate((name) => Number.parseInt(window.localStorage.getItem(name) ?? "", 10), key);
+  const dragBy = async (testId, deltaX, steps = 6) => {
+    const handle = await boxOf(testId);
+    const startX = handle.x + Math.floor(handle.width / 2);
+    const startY = handle.y + Math.floor(handle.height / 2);
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    // Several moves, so the pointer-capture path is exercised, not just one jump.
+    for (let step = 1; step <= steps; step += 1) {
+      await page.mouse.move(startX + Math.round((deltaX * step) / steps), startY);
+    }
+    await page.mouse.up();
+  };
+
+  const drawerBefore = await boxOf("task-drawer");
+  await dragBy("task-drawer-resize", -64);
+  const drawerAfter = await boxOf("task-drawer");
+  const drawerGrew = drawerAfter.width - drawerBefore.width;
+  if (Math.abs(drawerGrew - 64) > 4) {
+    throw new Error(
+      `Dragging the task drawer's left edge by -64 px changed it by ${drawerGrew} px`,
+    );
+  }
+  const storedDrawer = await stored("gh.taskDrawerWidth");
+  if (Math.abs(storedDrawer - drawerAfter.width) > 4) {
+    throw new Error(
+      `gh.taskDrawerWidth is ${storedDrawer}, the drawer is ${drawerAfter.width} px wide`,
+    );
+  }
+
   await page.getByRole("button", { name: "Закрыть панель вывода" }).click();
+  await page.getByText("Вывод задач").first().waitFor({ state: "detached", timeout: 10_000 });
+
+  const sidebarBefore = await boxOf("sidebar");
+  const brandBefore = await boxOf("titlebar-brand");
+  await dragBy("sidebar-resize", 42);
+  const sidebarAfter = await boxOf("sidebar");
+  const brandAfter = await boxOf("titlebar-brand");
+  const sidebarGrew = sidebarAfter.width - sidebarBefore.width;
+  if (Math.abs(sidebarGrew - 42) > 4) {
+    throw new Error(`Dragging the sidebar's right edge by 42 px changed it by ${sidebarGrew} px`);
+  }
+  if (Math.abs(brandAfter.width - sidebarAfter.width) > 2) {
+    throw new Error(
+      `The title bar brand is ${brandAfter.width} px over a ${sidebarAfter.width} px sidebar`,
+    );
+  }
+  if (Math.abs((await stored("gh.sidebarWidth")) - sidebarAfter.width) > 4) {
+    throw new Error("gh.sidebarWidth does not match the dragged sidebar");
+  }
+
+  // A double click on the handle returns the panel to its 288 px default.
+  await page.locator('[data-testid="sidebar-resize"]').dblclick();
+  const resetSidebar = await boxOf("sidebar");
+  if (Math.abs(resetSidebar.width - 288) > 2) {
+    throw new Error(`A double click left the sidebar at ${resetSidebar.width} px, not 288`);
+  }
+  // Back to the dragged width: the reload below proves it was persisted.
+  await dragBy("sidebar-resize", 42);
+  const persistedSidebar = (await boxOf("sidebar")).width;
 
   const last = requests.at(-1);
   const system = systemText(last);
@@ -526,6 +593,48 @@ try {
     throw new Error("The drop hint stayed visible after the drop");
   }
 
+  // Both widths must come back after a reload: they live in localStorage, not
+  // in component state. The chat is found by its command, not by "the newest
+  // session", so the check cannot drift onto another chat.
+  const commandChat = await page.evaluate(async () => {
+    const data = await window.__TAURI_INTERNALS__.invoke("get_bootstrap");
+    for (const session of data.sessions) {
+      const messages = await window.__TAURI_INTERNALS__.invoke("get_messages", {
+        sessionId: session.id,
+      });
+      if (JSON.stringify(messages).includes("echo gui-log")) return session.title;
+    }
+    throw new Error("The chat that ran the loopback command is gone");
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const commandChatRow = page.getByText(commandChat, { exact: true }).first();
+  await commandChatRow.waitFor({ timeout: 30_000 });
+  await commandChatRow.click();
+  await page.locator("#composer-input").waitFor({ timeout: 30_000 });
+  const reloadedSidebar = await boxOf("sidebar");
+  if (Math.abs(reloadedSidebar.width - persistedSidebar) > 2) {
+    throw new Error(
+      `The sidebar came back at ${reloadedSidebar.width} px, not ${persistedSidebar}`,
+    );
+  }
+  const reloadedPill = page.getByRole("button", { name: /^Задачи чата: / });
+  // The command pill only tracks live turns; a history-loaded chat opens the
+  // same drawer through the activity row's «Лог» button.
+  if ((await reloadedPill.count()) > 0) {
+    await reloadedPill.click();
+    await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
+  } else {
+    await page.locator('[data-testid="activity-toggle"]').last().click();
+    await page.getByRole("button", { name: "Лог" }).last().click();
+  }
+  const reloadedDrawer = await boxOf("task-drawer");
+  if (Math.abs(reloadedDrawer.width - drawerAfter.width) > 2) {
+    throw new Error(
+      `The task drawer came back at ${reloadedDrawer.width} px, not ${drawerAfter.width}`,
+    );
+  }
+  await page.getByRole("button", { name: "Закрыть панель вывода" }).click();
+
   console.log(
     JSON.stringify(
       {
@@ -542,6 +651,14 @@ try {
         },
         contextMenu: { project: ["Новый чат в проекте", "Настройки проекта"] },
         dragDrop: { hint: "shown on enter", attached: "seed.txt" },
+        panelResize: {
+          sidebar: { from: sidebarBefore.width, to: sidebarAfter.width, reset: 288 },
+          taskDrawer: { from: drawerBefore.width, to: drawerAfter.width },
+          persistedAfterReload: {
+            sidebar: reloadedSidebar.width,
+            taskDrawer: reloadedDrawer.width,
+          },
+        },
       },
       null,
       2,

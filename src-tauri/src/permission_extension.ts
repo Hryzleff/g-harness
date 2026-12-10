@@ -14,6 +14,17 @@ const CODEMODE_TOOL = "codemode";
 const UPDATE_STEPS_TOOL = "update_steps";
 const STEP_STATUSES = ["pending", "in_progress", "done", "failed", "skipped"] as const;
 const MAX_STEPS = 12;
+/**
+ * How many other tool calls may pass before the reminder fires. The model is the
+ * one who forgets to close a step, so the nudge travels with a tool result it
+ * will read anyway instead of a separate message it can ignore.
+ */
+export const CHECKLIST_REMINDER_AFTER_CALLS = 10;
+export const CHECKLIST_REMINDER =
+  "[Checklist reminder: 10 tool calls since last update_steps — update completed step statuses before continuing.]";
+
+/** The two statuses that mean the checklist is still in flight. */
+const OPEN_STEP_STATUSES = new Set(["pending", "in_progress"]);
 const MEMORY_TOOLS = new Set([
   "search_sessions",
   "mcp__harness_memory__search_sessions",
@@ -29,6 +40,30 @@ type SandboxConfig = {
   allowedFiles: string[];
   denyRoots: string[];
 };
+
+type ChecklistStep = { title: string; status: string };
+
+/**
+ * The checklist out of an `update_steps` result. A malformed argument keeps the
+ * previous checklist: a broken report is not a checklist reset.
+ */
+function checklistFrom(input: unknown): ChecklistStep[] | null {
+  if (typeof input !== "object" || input === null) return null;
+  const steps = (input as Record<string, unknown>).steps;
+  if (!Array.isArray(steps)) return null;
+  const parsed: ChecklistStep[] = [];
+  for (const step of steps) {
+    if (typeof step !== "object" || step === null) return null;
+    const { title, status } = step as Record<string, unknown>;
+    if (typeof title !== "string" || typeof status !== "string") return null;
+    parsed.push({ title, status });
+  }
+  return parsed;
+}
+
+function hasOpenSteps(steps: ChecklistStep[]): boolean {
+  return steps.some((step) => OPEN_STEP_STATUSES.has(step.status));
+}
 
 function stringList(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -156,6 +191,44 @@ export function looksLikeShellEscape(command: string): string | null {
 }
 
 export default function (pi: ExtensionAPI) {
+  // Per-run checklist state: `agent_start` opens a new run, so a reminder never
+  // leaks from the previous prompt. `agent_settled`/`turn_start` are wrong
+  // signals here — `turn_start` fires again for every model step of one run.
+  let checklist: ChecklistStep[] = [];
+  let checklistReported = false;
+  let otherCallsSinceUpdate = 0;
+
+  pi.on("agent_start", () => {
+    checklist = [];
+    checklistReported = false;
+    otherCallsSinceUpdate = 0;
+  });
+
+  pi.on("tool_result", (event) => {
+    if (event.toolName === UPDATE_STEPS_TOOL) {
+      const reported = checklistFrom(event.input);
+      if (reported === null) return undefined;
+      checklist = reported;
+      checklistReported = true;
+      otherCallsSinceUpdate = 0;
+      return undefined;
+    }
+
+    otherCallsSinceUpdate += 1;
+    if (
+      !checklistReported ||
+      otherCallsSinceUpdate < CHECKLIST_REMINDER_AFTER_CALLS ||
+      !hasOpenSteps(checklist)
+    ) {
+      return undefined;
+    }
+    // Reset instead of latching: the model gets another window of calls before
+    // the next nudge, so a forgetful turn is not buried in reminders.
+    otherCallsSinceUpdate = 0;
+    return {
+      content: [...event.content, { type: "text", text: CHECKLIST_REMINDER }],
+    };
+  });
   // Declared here, next to the permission hook that auto-allows it: the model
   // reports its plan, the host renders it, and nothing touches the file system.
   pi.registerTool<UpdateStepsInput>({
@@ -167,6 +240,8 @@ export default function (pi: ExtensionAPI) {
     promptGuidelines: [
       "Use update_steps instead of narrating progress in the chat; the checklist is what the user sees while you work.",
       "Write short imperative titles, at most 12 steps, and keep exactly one step in_progress.",
+      "Call update_steps at every transition to the next step — beside the first tool call of that step — so the checklist follows the work while it happens.",
+      "Before you finish the turn, call update_steps one last time with every step closed: done, failed or skipped, never left pending or in_progress.",
     ],
     parameters: Type.Object({
       steps: Type.Array(

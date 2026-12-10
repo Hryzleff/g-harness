@@ -3,7 +3,9 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { LogoMark } from "@/components/brand/logo";
 import { isTauri } from "@/lib/api";
-import { SIDEBAR_WIDTH_CLASS, TITLEBAR_HEIGHT_CLASS } from "@/lib/layout";
+import { TITLEBAR_HEIGHT_CLASS } from "@/lib/layout";
+import { clampSidebarWidth } from "@/lib/panel-widths";
+import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,6 +17,11 @@ import { cn } from "@/lib/utils";
  * maximise/restore), the brand at the sidebar's width, and the window controls.
  */
 export function TitleBar() {
+  // The brand block sits exactly above the sidebar: a resized sidebar would
+  // otherwise leave a seam between the drag strip and the panel below it.
+  const sidebarWidth = useApp((state) => state.sidebarWidth);
+  const viewportWidth = useApp((state) => state.viewportWidth);
+
   return (
     <header
       data-tauri-drag-region="deep"
@@ -25,10 +32,9 @@ export function TitleBar() {
     >
       <div
         data-tauri-drag-region="deep"
-        className={cn(
-          "flex shrink-0 items-center gap-2 border-r border-sidebar-border bg-sidebar px-3",
-          SIDEBAR_WIDTH_CLASS,
-        )}
+        data-testid="titlebar-brand"
+        style={{ width: clampSidebarWidth(sidebarWidth, viewportWidth) }}
+        className="flex shrink-0 items-center gap-2 border-r border-sidebar-border bg-sidebar px-3"
       >
         <LogoMark className="size-[18px] rounded-[5px]" />
         <span className="min-w-0 truncate text-[0.8125rem] font-semibold tracking-[-0.01em] text-foreground">

@@ -39,11 +39,45 @@ declare module "@earendil-works/pi-coding-agent" {
     }>;
   };
 
+  /** One text or image block of a tool result. */
+  export type ToolResultContent = { type: string; text?: string };
+
+  /**
+   * A finished tool call. A `tool_result` handler that returns an object patches
+   * the result: pi merges the returned fields, so `content` can be extended
+   * without dropping `details`/`structuredContent`.
+   */
+  export type ToolResultEvent = {
+    type: "tool_result";
+    toolName: string;
+    toolCallId: string;
+    input: Record<string, unknown>;
+    content: ToolResultContent[];
+    details?: unknown;
+    structuredContent?: unknown;
+    isError?: boolean;
+  };
+
+  /** What a `tool_result` handler may return: a patch of the finished result. */
+  export type ToolResultPatch = {
+    content?: ToolResultContent[];
+    details?: unknown;
+    isError?: boolean;
+  };
+
+  /** The user prompt's agent run starts here: once per prompt, not per step. */
+  export type AgentStartEvent = { type: "agent_start" };
+
   export type ExtensionAPI = {
     on(
       event: "tool_call",
       handler: (event: ToolCallEvent, ctx: ExtensionContext) => unknown,
     ): void;
+    on(
+      event: "tool_result",
+      handler: (event: ToolResultEvent) => ToolResultPatch | undefined | void,
+    ): void;
+    on(event: "agent_start", handler: (event: AgentStartEvent) => void): void;
     registerTool<Input>(tool: ToolDefinition<Input>): void;
   };
 }

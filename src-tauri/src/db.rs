@@ -2839,14 +2839,9 @@ mod tests {
             },
         ];
         let timeline = vec![
-            TimelineSegment {
-                text: "I will inspect the file first.".into(),
-                after_tools: 1,
-            },
-            TimelineSegment {
-                text: "Now the tests.".into(),
-                after_tools: 2,
-            },
+            TimelineSegment::note("I will inspect the file first.".into(), 1),
+            TimelineSegment::thought("header is valid".into(), 1, Some(1_200)),
+            TimelineSegment::note("Now the tests.".into(), 2),
         ];
 
         db.set_message_steps(&assistant.id, &steps).expect("steps");

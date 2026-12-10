@@ -181,10 +181,19 @@ export type ToolCall = {
   createdAt: string;
 };
 
-/** One intermediate text segment of a turn, with the tool count it followed. */
+/**
+ * `note` is a narrated step of the turn, `thought` one closed block of the
+ * model's thinking. Rust writes both.
+ */
+export type TimelineSegmentKind = "note" | "thought";
+
+/** One segment of a turn's chronology, with the tool count it followed. */
 export type TimelineSegment = {
   text: string;
   afterTools: number;
+  kind: TimelineSegmentKind;
+  /** How long the model spent thinking; only a `thought` has one. */
+  durationMs?: number;
 };
 
 export const STEP_STATUSES = ["pending", "in_progress", "done", "failed", "skipped"] as const;
@@ -461,14 +470,16 @@ export type PiEvent =
       durationMs: number;
     }
   /**
-   * One assistant message of the turn ended. `intermediate` moves the streamed
-   * text into the activity timeline, `final` makes it the answer.
+   * One assistant message, or one thinking block, of the turn ended.
+   * `intermediate` moves the streamed text into the activity timeline, `final`
+   * makes it the answer, `thought` closes a thinking block on its own row.
    */
   | {
       type: "segment_closed";
-      kind: "intermediate" | "final";
+      kind: "intermediate" | "final" | "thought";
       text: string;
       afterTools: number;
+      durationMs?: number;
     }
   /** The model rewrote its checklist through `update_steps`. */
   | { type: "steps_updated"; steps: PlanStep[] }

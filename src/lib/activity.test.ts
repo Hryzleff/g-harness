@@ -34,19 +34,22 @@ function message(overrides: Partial<ChatMessage> = {}): ChatMessage {
 
 describe("activityItems", () => {
   it("interleaves a note before the call it introduced", () => {
-    const items = activityItems([{ text: "Let me look first.", afterTools: 0 }], [call()]);
+    const items = activityItems(
+      [{ kind: "note", text: "Let me look first.", afterTools: 0 }],
+      [call()],
+    );
     expect(items.map((item) => item.kind)).toEqual(["note", "tool"]);
   });
 
   it("keeps a note after the calls it followed", () => {
     const items = activityItems(
       [
-        { text: "First.", afterTools: 1 },
-        { text: "Second.", afterTools: 2 },
+        { kind: "note", text: "First.", afterTools: 1 },
+        { kind: "note", text: "Second.", afterTools: 2 },
       ],
       [call({ id: "c1" }), call({ id: "c2" })],
     );
-    expect(items.map((item) => (item.kind === "note" ? item.text : item.call.id))).toEqual([
+    expect(items.map((item) => (item.kind === "tool" ? item.call.id : item.text))).toEqual([
       "c1",
       "First.",
       "c2",
@@ -55,13 +58,44 @@ describe("activityItems", () => {
   });
 
   it("drops an empty note and survives a message without a timeline", () => {
-    expect(activityItems([{ text: "   ", afterTools: 0 }], [call()])).toHaveLength(1);
+    expect(
+      activityItems([{ kind: "note", text: "   ", afterTools: 0 }], [call()]),
+    ).toHaveLength(1);
     expect(activityItems([], [call(), call({ id: "c2" })])).toHaveLength(2);
   });
 
   it("puts a note that outlived every call at the end", () => {
-    const items = activityItems([{ text: "Late.", afterTools: 9 }], [call()]);
+    const items = activityItems([{ kind: "note", text: "Late.", afterTools: 9 }], [call()]);
     expect(items.map((item) => item.kind)).toEqual(["tool", "note"]);
+  });
+
+  it("keeps every thought in its own chronological position", () => {
+    const items = activityItems(
+      [
+        { kind: "thought", text: "Look at the bridge.", afterTools: 0, durationMs: 1_200 },
+        { kind: "note", text: "I will read it.", afterTools: 0 },
+        { kind: "thought", text: "Now the tests.", afterTools: 1, durationMs: 3_400 },
+      ],
+      [call({ id: "c1" }), call({ id: "c2" })],
+    );
+
+    expect(
+      items.map((item) =>
+        item.kind === "tool"
+          ? item.call.id
+          : item.kind === "thought"
+            ? `thought:${item.text}`
+            : `note:${item.text}`,
+      ),
+    ).toEqual([
+      "thought:Look at the bridge.",
+      "note:I will read it.",
+      "c1",
+      "thought:Now the tests.",
+      "c2",
+    ]);
+    const [first] = items;
+    expect(first.kind === "thought" && first.durationMs).toBe(1_200);
   });
 });
 
@@ -92,11 +126,35 @@ describe("summarizeActivity", () => {
     const summary = summarizeActivity(
       message({
         toolCalls: [call({ status: "running" })],
-        timeline: [{ text: "Checking.", afterTools: 0 }],
+        timeline: [{ kind: "note", text: "Checking.", afterTools: 0 }],
       }),
     );
     expect(summary!.steps).toBe(2);
     expect(summary!.running).toBe(true);
+  });
+
+  it("does not count thoughts as steps", () => {
+    const summary = summarizeActivity(
+      message({
+        toolCalls: [call()],
+        timeline: [
+          { kind: "thought", text: "Thinking it over.", afterTools: 0, durationMs: 900 },
+        ],
+      }),
+    );
+
+    expect(summary!.steps).toBe(1);
+    expect(summary!.label).toBe("1 действие · 1 bash · 1.0 с");
+  });
+
+  it("says nothing about a turn that only thought", () => {
+    expect(
+      summarizeActivity(
+        message({
+          timeline: [{ kind: "thought", text: "Hmm.", afterTools: 0, durationMs: 100 }],
+        }),
+      ),
+    ).toBeNull();
   });
 
   it("says nothing about a message that did nothing", () => {

@@ -96,7 +96,7 @@ describe("the activity chronology of one turn", () => {
 
     const row = useApp.getState().messagesBySession.a[0];
     expect(row.content).toBe("All good.");
-    expect(row.timeline).toEqual([{ text: "I will look first.", afterTools: 0 }]);
+    expect(row.timeline).toEqual([{ kind: "note", text: "I will look first.", afterTools: 0 }]);
     expect(useApp.getState().bufferedText("a")).toBe("All good.");
   });
 
@@ -113,6 +113,66 @@ describe("the activity chronology of one turn", () => {
 
     expect(useApp.getState().bufferedText("a")).toBe("");
     expect(useApp.getState().messagesBySession.a[0].content).toBe("");
+  });
+
+  it("keeps one thinking block per step in its own row, without gluing", () => {
+    streaming([message("m-a")]);
+
+    dispatch({ type: "thinking_delta", delta: "first thought" });
+    dispatch({
+      type: "segment_closed",
+      kind: "thought",
+      text: "first thought",
+      afterTools: 0,
+      durationMs: 1200,
+    });
+    dispatch({
+      type: "tool_call_start",
+      toolCall: {
+        id: "c1",
+        serverId: "pi",
+        serverName: "pi · built-in tool",
+        toolName: "read",
+        args: { path: "a.ts" },
+        status: "running",
+        createdAt: "2026-12-07T00:00:00.000Z",
+      },
+    });
+    dispatch({ type: "thinking_delta", delta: "second thought" });
+    dispatch({
+      type: "segment_closed",
+      kind: "thought",
+      text: "second thought",
+      afterTools: 1,
+      durationMs: 3400,
+    });
+
+    const row = useApp.getState().messagesBySession.a[0];
+    expect(row.timeline).toEqual([
+      { kind: "thought", text: "first thought", afterTools: 0, durationMs: 1200 },
+      { kind: "thought", text: "second thought", afterTools: 1, durationMs: 3400 },
+    ]);
+    expect(row.thinking).toBe("");
+    expect(useApp.getState().runStates.a.thinking).toBe("");
+  });
+
+  it("drops the live thought from the buffer when its block closes", () => {
+    streaming([message("m-a")]);
+
+    dispatch({ type: "thinking_delta", delta: "step one" });
+    dispatch({
+      type: "segment_closed",
+      kind: "thought",
+      text: "step one",
+      afterTools: 0,
+      durationMs: 800,
+    });
+    dispatch({ type: "thinking_delta", delta: "step two" });
+
+    const row = useApp.getState().messagesBySession.a[0];
+    expect(row.thinking).toBe("step two");
+    expect(row.timeline).toHaveLength(1);
+    expect(useApp.getState().runStates.a.thinking).toBe("step two");
   });
 
   it("stores the checklist the model reported", () => {
