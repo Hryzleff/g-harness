@@ -4,11 +4,14 @@ import { useEffect, useRef } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import { ProjectSettingsView } from "@/components/project/project-settings-view";
 import { useApp } from "@/lib/store";
+import type { SessionTask } from "@/lib/tasks";
 import { initials } from "@/lib/utils";
 import { Composer } from "./composer";
+import { ComposerTasksPill } from "./composer-tasks-pill";
 import { EmptyState } from "./empty-state";
 import { MessageItem } from "./message-item";
 import { SideQuestionCard } from "./side-question-card";
+import { TaskOutputDrawer } from "./task-output-drawer";
 
 /**
  * Rows below this count are cheap enough to render eagerly, and eager rendering
@@ -20,6 +23,9 @@ import { SideQuestionCard } from "./side-question-card";
  * testable path — a handful of messages — on the plain list.
  */
 const VIRTUALIZE_THRESHOLD = 40;
+
+/** A stable empty list: a fresh `[]` every render would re-subscribe forever. */
+const NO_TASKS: SessionTask[] = [];
 
 export function ChatWorkspace() {
   const messages = useApp((state) => state.messages);
@@ -36,6 +42,10 @@ export function ChatWorkspace() {
   );
   const uiScale = useApp((state) => state.uiScale);
   const approveTool = useApp((state) => state.approveTool);
+  const tasks = useApp((state) =>
+    state.activeSessionId ? (state.tasksBySession[state.activeSessionId] ?? NO_TASKS) : NO_TASKS,
+  );
+  const openTask = useApp((state) => state.openTask);
 
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -123,144 +133,153 @@ export function ChatWorkspace() {
       {projectSettingsId ? (
         <ProjectSettingsView />
       ) : (
-        <>
-          {activeSessionId ? (
-            <div
-              ref={listRef}
-              onScroll={() => {
-                const element = listRef.current;
-                if (!element) return;
-                const distance =
-                  element.scrollHeight - element.scrollTop - element.clientHeight;
-                stick.current = distance < 140;
-              }}
-              id="message-list"
-              className="relative flex-1 overflow-y-auto"
-            >
-              <div className="mx-auto w-full max-w-[58rem] px-8 pb-6 pt-6">
-                {loadingMessages && messages.length === 0 ? (
-                  <MessageSkeleton />
-                ) : messages.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-28 text-center">
-                    <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
-                      <MessageSquare className="size-4" />
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            {activeSessionId ? (
+              <div
+                ref={listRef}
+                onScroll={() => {
+                  const element = listRef.current;
+                  if (!element) return;
+                  const distance =
+                    element.scrollHeight - element.scrollTop - element.clientHeight;
+                  stick.current = distance < 140;
+                }}
+                id="message-list"
+                className="relative flex-1 overflow-y-auto"
+              >
+                <div className="mx-auto w-full max-w-[58rem] px-8 pb-6 pt-6">
+                  {loadingMessages && messages.length === 0 ? (
+                    <MessageSkeleton />
+                  ) : messages.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-28 text-center">
+                      <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card/50 text-muted-foreground">
+                        <MessageSquare className="size-4" />
+                      </div>
+                      <div className="mt-3 text-[0.9375rem] font-medium text-foreground">Диалог пуст</div>
+                      <p className="mt-1 max-w-[22rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
+                        Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
+                        вызов инструмента.
+                      </p>
                     </div>
-                    <div className="mt-3 text-[0.9375rem] font-medium text-foreground">Диалог пуст</div>
-                    <p className="mt-1 max-w-[22rem] text-[0.8125rem] leading-relaxed text-muted-foreground">
-                      Задайте вопрос — агент подключится к выбранным MCP-коннекторам и покажет каждый
-                      вызов инструмента.
-                    </p>
-                  </div>
-                ) : virtualize ? (
-                  <div
-                    data-virtual-spacer
-                    className="virtual-messages relative w-full"
-                    style={{ height: virtualizer.getTotalSize() }}
-                  >
-                    {virtualizer.getVirtualItems().map((item) => {
-                      const message = messages[item.index];
-                      if (!message) return null;
-                      return (
-                        <div
-                          key={item.key}
-                          data-index={item.index}
-                          ref={virtualizer.measureElement}
-                          className="absolute inset-x-0 top-0 pb-7"
-                          style={{ transform: `translateY(${item.start}px)` }}
-                        >
-                          <MessageItem
-                            message={message}
-                            modelName={modelName}
-                            userInitials={userInitials}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="space-y-7">
-                    {messages.map((message) => (
-                      <MessageItem
-                        key={message.id}
-                        message={message}
-                        modelName={modelName}
-                        userInitials={userInitials}
-                      />
-                    ))}
-                  </div>
-                )}
-                {!loadingMessages && (sides.length > 0 || pendingSide) ? (
-                  <div className="mt-7 space-y-4">
-                    {sides.map((side) => (
-                      <SideQuestionCard
-                        key={side.id}
-                        question={side.question}
-                        answer={side.answer}
-                        createdAt={side.createdAt}
-                        sessionId={activeSessionId ?? ""}
-                      />
-                    ))}
-                    {pendingSide ? (
-                      <SideQuestionCard
-                        question={pendingSide.question}
-                        pending
-                        sessionId={activeSessionId ?? ""}
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
-                <div ref={endRef} className="h-px" />
+                  ) : virtualize ? (
+                    <div
+                      data-virtual-spacer
+                      className="virtual-messages relative w-full"
+                      style={{ height: virtualizer.getTotalSize() }}
+                    >
+                      {virtualizer.getVirtualItems().map((item) => {
+                        const message = messages[item.index];
+                        if (!message) return null;
+                        return (
+                          <div
+                            key={item.key}
+                            data-index={item.index}
+                            ref={virtualizer.measureElement}
+                            className="absolute inset-x-0 top-0 pb-7"
+                            style={{ transform: `translateY(${item.start}px)` }}
+                          >
+                            <MessageItem
+                              message={message}
+                              modelName={modelName}
+                              userInitials={userInitials}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="space-y-7">
+                      {messages.map((message) => (
+                        <MessageItem
+                          key={message.id}
+                          message={message}
+                          modelName={modelName}
+                          userInitials={userInitials}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {!loadingMessages && (sides.length > 0 || pendingSide) ? (
+                    <div className="mt-7 space-y-4">
+                      {sides.map((side) => (
+                        <SideQuestionCard
+                          key={side.id}
+                          question={side.question}
+                          answer={side.answer}
+                          createdAt={side.createdAt}
+                          sessionId={activeSessionId ?? ""}
+                        />
+                      ))}
+                      {pendingSide ? (
+                        <SideQuestionCard
+                          question={pendingSide.question}
+                          pending
+                          sessionId={activeSessionId ?? ""}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div ref={endRef} className="h-px" />
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="flex flex-1 flex-col overflow-y-auto">
-              <EmptyState />
-            </div>
-          )}
+            ) : (
+              <div className="flex flex-1 flex-col overflow-y-auto">
+                <EmptyState />
+              </div>
+            )}
 
-          {pendingApproval ? (
-            <div className="mx-auto w-full max-w-[58rem] px-6 pt-2">
-              <div className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5">
-                <div className="flex items-start gap-2">
-                  <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[0.8125rem] font-medium text-foreground">
-                      {approvalToolName(pendingApproval.title)} ждёт подтверждения
+            {pendingApproval ? (
+              <div className="mx-auto w-full max-w-[58rem] px-6 pt-2">
+                <div className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[0.8125rem] font-medium text-foreground">
+                        {approvalToolName(pendingApproval.title)} ждёт подтверждения
+                      </div>
+                      <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
+                        Режим manual/smart требует явного разрешения перед вызовом инструмента.
+                      </p>
+                      {pendingApproval.message ? (
+                        <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
+                          {pendingApproval.message}
+                        </pre>
+                      ) : null}
                     </div>
-                    <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                      Режим manual/smart требует явного разрешения перед вызовом инструмента.
-                    </p>
-                    {pendingApproval.message ? (
-                      <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
-                        {pendingApproval.message}
-                      </pre>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => decideApproval(true)}
-                      className="flex h-8 items-center gap-1.5 rounded-md bg-success/90 px-2.5 text-xs font-medium text-white hover:bg-success"
-                    >
-                      <Check className="size-4" />
-                      Разрешить
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => decideApproval(false)}
-                      className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                    >
-                      <X className="size-4" />
-                      Отклонить
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => decideApproval(true)}
+                        className="flex h-8 items-center gap-1.5 rounded-md bg-success/90 px-2.5 text-xs font-medium text-white hover:bg-success"
+                      >
+                        <Check className="size-4" />
+                        Разрешить
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => decideApproval(false)}
+                        className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <X className="size-4" />
+                        Отклонить
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          ) : null}
+            ) : null}
 
-          <Composer />
-        </>
+            <ComposerTasksPill
+              tasks={tasks}
+              onOpen={(taskId) => {
+                if (activeSessionId) openTask(activeSessionId, taskId);
+              }}
+            />
+            <Composer />
+          </div>
+          <TaskOutputDrawer />
+        </div>
       )}
     </div>
   );

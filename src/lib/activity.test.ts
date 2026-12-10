@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import { activityItems, currentActionLabel, isTaskTool, summarizeActivity } from "./activity";
+import type { ChatMessage, ToolCall } from "./types";
+
+function call(overrides: Partial<ToolCall> = {}): ToolCall {
+  return {
+    id: "c1",
+    serverId: "pi",
+    serverName: "pi · built-in tool",
+    toolName: "bash",
+    args: { command: 'cd "C:/p" && cargo test --lib' },
+    status: "success",
+    durationMs: 1000,
+    createdAt: "2026-02-14T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function message(overrides: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    id: "m1",
+    sessionId: "s1",
+    role: "assistant",
+    content: "Final answer.",
+    toolCalls: [],
+    timeline: [],
+    steps: [],
+    attachments: [],
+    createdAt: "2026-02-14T10:00:00.000Z",
+    status: "done",
+    ...overrides,
+  };
+}
+
+describe("activityItems", () => {
+  it("interleaves a note before the call it introduced", () => {
+    const items = activityItems([{ text: "Let me look first.", afterTools: 0 }], [call()]);
+    expect(items.map((item) => item.kind)).toEqual(["note", "tool"]);
+  });
+
+  it("keeps a note after the calls it followed", () => {
+    const items = activityItems(
+      [
+        { text: "First.", afterTools: 1 },
+        { text: "Second.", afterTools: 2 },
+      ],
+      [call({ id: "c1" }), call({ id: "c2" })],
+    );
+    expect(items.map((item) => (item.kind === "note" ? item.text : item.call.id))).toEqual([
+      "c1",
+      "First.",
+      "c2",
+      "Second.",
+    ]);
+  });
+
+  it("drops an empty note and survives a message without a timeline", () => {
+    expect(activityItems([{ text: "   ", afterTools: 0 }], [call()])).toHaveLength(1);
+    expect(activityItems([], [call(), call({ id: "c2" })])).toHaveLength(2);
+  });
+
+  it("puts a note that outlived every call at the end", () => {
+    const items = activityItems([{ text: "Late.", afterTools: 9 }], [call()]);
+    expect(items.map((item) => item.kind)).toEqual(["tool", "note"]);
+  });
+});
+
+describe("summarizeActivity", () => {
+  it("counts actions, groups and errors for the collapsed line", () => {
+    const summary = summarizeActivity(
+      message({
+        toolCalls: [
+          call({ id: "c1", durationMs: 20_000 }),
+          call({ id: "c2", durationMs: 20_000 }),
+          call({ id: "c3", toolName: "read", args: { path: "a.ts" }, durationMs: 0 }),
+          call({ id: "c4", toolName: "bash", status: "error", durationMs: 2000 }),
+        ],
+      }),
+    );
+    expect(summary).not.toBeNull();
+    expect(summary!.actions).toBe(4);
+    expect(summary!.groups).toEqual([
+      { label: "bash", count: 3 },
+      { label: "чтения", count: 1 },
+    ]);
+    expect(summary!.errors).toBe(1);
+    expect(summary!.running).toBe(false);
+    expect(summary!.label).toBe("4 действия · 3 bash, 1 чтения · 1 ошибка · 42.0 с");
+  });
+
+  it("counts notes as steps and reports a live run", () => {
+    const summary = summarizeActivity(
+      message({
+        toolCalls: [call({ status: "running" })],
+        timeline: [{ text: "Checking.", afterTools: 0 }],
+      }),
+    );
+    expect(summary!.steps).toBe(2);
+    expect(summary!.running).toBe(true);
+  });
+
+  it("says nothing about a message that did nothing", () => {
+    expect(summarizeActivity(message())).toBeNull();
+  });
+});
+
+describe("the live one-liner", () => {
+  it("names the running call and its command", () => {
+    expect(currentActionLabel(message({ toolCalls: [call({ status: "running" })] }))).toBe(
+      "bash: cargo test --lib",
+    );
+  });
+
+  it("falls back to the last settled call and tolerates an empty turn", () => {
+    expect(currentActionLabel(message({ toolCalls: [call()] }))).toBe("bash: cargo test --lib");
+    expect(currentActionLabel(message())).toBeNull();
+  });
+});
+
+describe("isTaskTool", () => {
+  it("sends bash, codemode and MCP calls to the task drawer", () => {
+    expect(isTaskTool(call())).toBe(true);
+    expect(isTaskTool(call({ toolName: "codemode" }))).toBe(true);
+    expect(isTaskTool(call({ toolName: "query", serverId: "db" }))).toBe(true);
+    expect(isTaskTool(call({ toolName: "read" }))).toBe(false);
+  });
+});

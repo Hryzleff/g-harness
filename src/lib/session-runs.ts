@@ -83,6 +83,15 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
     case "tool_execution_update":
       // Tool progress is not rendered yet: it must not repaint or end a run.
       return run;
+    case "segment_closed":
+      // The streamed buffer of one assistant message ends here: an intermediate
+      // step leaves the live text (it now lives in the chronology), the final
+      // one replaces it with the authoritative, masked answer.
+      return event.kind === "final"
+        ? { ...recovered(run), text: event.text }
+        : { ...recovered(run), text: "" };
+    case "steps_updated":
+      return working(run);
     case "tool_approval_request": {
       const approval: Approval = {
         approvalId: event.approvalId,

@@ -1253,19 +1253,21 @@ fn multi_turn_pool_reuse_and_intermediate_text() {
             .expect("live process")
             .owner_id()
     };
-    let first_content = env
+    let first_message = env
         .db
         .messages(&session.id)
         .unwrap()
         .into_iter()
         .rfind(|message| message.role == "assistant")
-        .expect("assistant")
-        .content;
-    assert!(
-        first_content.contains("I will inspect the file first."),
-        "{first_content}"
+        .expect("assistant");
+    // The answer is the last assistant message only; the narrated step that
+    // introduced the tool call lives in the chronology.
+    assert_eq!(first_message.content, "Final answer.");
+    assert_eq!(
+        serde_json::to_value(&first_message.timeline).expect("timeline"),
+        json!([{ "text": "I will inspect the file first.", "afterTools": 0 }]),
+        "the intermediate step must survive as a timeline segment"
     );
-    assert!(first_content.contains("Final answer."), "{first_content}");
 
     {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1854,5 +1856,137 @@ fn live_mode_switch_mid_turn_takes_effect_without_interrupt() {
     assert_eq!(
         std::fs::read_to_string(workspace.join("second.txt")).unwrap(),
         "two"
+    );
+}
+
+/// The activity contract of one turn: the checklist runs without an approval,
+/// the intermediate comment stays out of the answer, and the command's output
+/// reaches the UI while it runs.
+#[test]
+fn checklist_steps_and_the_activity_chronology() {
+    let _guard = e2e_lock();
+    let steps = json!([
+        { "title": "Read the file", "status": "done" },
+        { "title": "Run the tests", "status": "in_progress" }
+    ]);
+    let server = MockServer::start(move |index, _| match index {
+        0 => MockReply::tool("update_steps", json!({ "steps": steps })),
+        1 => MockReply::text_and_tool(
+            "I will run the tests.",
+            "bash",
+            json!({ "command": "printf 'line one\\nline two\\n'" }),
+        ),
+        _ => MockReply::text("The tests passed."),
+    });
+    let env = TestEnv::new("activity", &server);
+    let session = env.session("smart", "medium", None);
+
+    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = events.clone();
+        let sid = session.id.clone();
+        env.app.listen("pi://events", move |event| {
+            let Ok(payload) = serde_json::from_str::<Value>(event.payload()) else {
+                return;
+            };
+            if payload.get("sessionId").and_then(Value::as_str) != Some(sid.as_str()) {
+                return;
+            }
+            let Some(items) = payload.get("events").and_then(Value::as_array) else {
+                return;
+            };
+            captured.lock().unwrap().extend(items.iter().cloned());
+        });
+    }
+
+    // Approve everything so the turn can finish; the assertions below are about
+    // which tool asked at all.
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    {
+        let seen = asked.clone();
+        env.install_approval_listener(
+            &session.id,
+            Arc::new(move |title: &str, _message: &str| {
+                seen.lock().unwrap().push(title.to_string());
+                true
+            }),
+        );
+    }
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "run the tests", Vec::new()))
+    };
+
+    let requests = env.mock_requests.lock().unwrap().clone();
+    assert!(
+        request_tool_names(&requests[0])
+            .iter()
+            .any(|name| name == "update_steps"),
+        "the checklist tool must be declared to the model: {:?}",
+        request_tool_names(&requests[0])
+    );
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        !asked.iter().any(|title| title.contains("update_steps")),
+        "update_steps is a UI tool and needs no approval: {asked:?}"
+    );
+    assert!(
+        asked.iter().any(|title| title.contains("bash")),
+        "smart mode still asks before a command: {asked:?}"
+    );
+
+    // The message content is the answer — the narrated step is not glued to it.
+    assert_eq!(content, "The tests passed.");
+    let message = env
+        .db
+        .messages(&session.id)
+        .expect("messages")
+        .into_iter()
+        .rfind(|message| message.role == "assistant")
+        .expect("assistant");
+    assert_eq!(message.content, "The tests passed.");
+    assert_eq!(
+        serde_json::to_value(&message.timeline).expect("timeline"),
+        json!([{ "text": "I will run the tests.", "afterTools": 0 }]),
+        "the intermediate step belongs to the chronology, not to the answer"
+    );
+    assert_eq!(message.steps.len(), 2, "{:?}", message.steps);
+    assert_eq!(message.steps[0].title, "Read the file");
+    assert_eq!(message.steps[1].status, "in_progress");
+
+    let events = events.lock().unwrap().clone();
+    let kinds: Vec<String> = events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("segment_closed"))
+        .filter_map(|event| {
+            event
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(kinds.iter().any(|kind| kind == "intermediate"), "{kinds:?}");
+    assert!(kinds.iter().any(|kind| kind == "final"), "{kinds:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.get("type").and_then(Value::as_str) == Some("steps_updated")),
+        "the UI must be told about the checklist"
+    );
+    let live: Vec<String> = events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("tool_execution_update"))
+        .filter_map(|event| {
+            event
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(
+        live.iter().any(|chunk| chunk.contains("line one")),
+        "the running command must stream its output: {live:?}"
     );
 }

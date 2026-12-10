@@ -1,4 +1,5 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, UpdateStepsInput } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
@@ -8,6 +9,11 @@ const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
 const BASH_TOOLS = new Set(["bash"]);
 const CODEMODE_TOOL = "codemode";
+// The checklist tool. It only reports progress to the host, so it is allowed in
+// every mode before any sandbox or approval rule runs.
+const UPDATE_STEPS_TOOL = "update_steps";
+const STEP_STATUSES = ["pending", "in_progress", "done", "failed", "skipped"] as const;
+const MAX_STEPS = 12;
 const MEMORY_TOOLS = new Set([
   "search_sessions",
   "mcp__harness_memory__search_sessions",
@@ -150,6 +156,52 @@ export function looksLikeShellEscape(command: string): string | null {
 }
 
 export default function (pi: ExtensionAPI) {
+  // Declared here, next to the permission hook that auto-allows it: the model
+  // reports its plan, the host renders it, and nothing touches the file system.
+  pi.registerTool<UpdateStepsInput>({
+    name: UPDATE_STEPS_TOOL,
+    label: "Update steps",
+    description:
+      "Replace the live checklist of the current turn. UI only: it changes nothing on disk and needs no approval.",
+    promptSnippet: "Keep a live checklist of the current multi-step task",
+    promptGuidelines: [
+      "Use update_steps instead of narrating progress in the chat; the checklist is what the user sees while you work.",
+      "Write short imperative titles, at most 12 steps, and keep exactly one step in_progress.",
+    ],
+    parameters: Type.Object({
+      steps: Type.Array(
+        Type.Object({
+          title: Type.String({ description: "Short imperative title" }),
+          status: Type.Union(
+            STEP_STATUSES.map((status) => Type.Literal(status)),
+            { description: "Current state of this step" },
+          ),
+        }),
+        {
+          minItems: 1,
+          maxItems: MAX_STEPS,
+          description: "The whole checklist, in order; it replaces the previous one",
+        },
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const steps = params.steps;
+      const done = steps.filter((step) => step.status === "done").length;
+      const current = steps.find((step) => step.status === "in_progress");
+      return {
+        content: [
+          {
+            type: "text",
+            text: current
+              ? `Checklist updated: ${done}/${steps.length} done, now: ${current.title}`
+              : `Checklist updated: ${done}/${steps.length} done`,
+          },
+        ],
+        details: { steps },
+      };
+    },
+  });
+
   function checkPaths(
     toolName: string,
     input: Record<string, unknown>,
@@ -184,6 +236,10 @@ export default function (pi: ExtensionAPI) {
     const input = (
       typeof rawInput === "object" && rawInput !== null ? rawInput : {}
     ) as Record<string, unknown>;
+
+    // The checklist is a UI tool: it is allowed in readonly, manual, smart and
+    // auto alike, and it must not depend on the sandbox file being readable.
+    if (toolName === UPDATE_STEPS_TOOL) return undefined;
 
     const sandbox = readSandbox();
     if (!sandbox) {

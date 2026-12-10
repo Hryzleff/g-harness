@@ -218,6 +218,8 @@ function message(id: string, sessionId: string, overrides: Partial<ChatMessage> 
     content: "",
     thinking: null,
     toolCalls: [],
+    timeline: [],
+    steps: [],
     attachments: [],
     createdAt: "2026-12-07T00:00:00.000Z",
     status: "streaming",

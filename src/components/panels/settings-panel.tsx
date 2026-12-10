@@ -555,6 +555,8 @@ function AppearanceSection({
     const next = stepUiScale(uiScale, delta);
     if (next !== uiScale) onChange(next);
   };
+  const showActivityThinking = useApp((state) => state.showActivityThinking);
+  const setShowActivityThinking = useApp((state) => state.setShowActivityThinking);
 
   return (
     <Card
@@ -563,6 +565,17 @@ function AppearanceSection({
       action={<Badge variant="outline" size="xs">{percent}%</Badge>}
     >
       <div className="divide-y divide-border/60">
+        <SettingRow
+          label="Показывать размышления в ходе работы"
+          description="Только отображение: блок размышлений внутри «Хода работы». Уровень --thinking модели не меняется."
+          control={
+            <Switch
+              checked={showActivityThinking}
+              onCheckedChange={(checked) => setShowActivityThinking(checked)}
+              aria-label="Показывать размышления в ходе работы"
+            />
+          }
+        />
         <SettingRow
           label="Пресеты"
           description="Быстрый выбор типового масштаба."

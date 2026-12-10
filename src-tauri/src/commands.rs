@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::builtin;
 use crate::customizations;
-use crate::db::Db;
+use crate::db::{Db, MessageWrite};
 use crate::error::AppError;
 use crate::learn;
 use crate::local_tools;
@@ -2106,7 +2106,15 @@ pub async fn send_prompt(
         // The command rejects so the UI shows the reason; the placeholder row
         // must not stay "streaming" in the database, and a save failure must not
         // be swallowed as if the message had been stored.
-        if let Err(save) = db.update_message(&assistant.id, &err.to_string(), None, "error") {
+        if let Err(save) = db.update_message(
+            &assistant.id,
+            MessageWrite {
+                content: &err.to_string(),
+                thinking: None,
+                status: "error",
+                timeline: &[],
+            },
+        ) {
             return Err(AppError::Other(format!(
                 "{err}. The assistant message could not be saved: {save}"
             )));
@@ -4607,8 +4615,16 @@ mod tests {
 
         // The regression guard: once a turn really settled, the same chat
         // without a session file is history loss and must be refused.
-        db.update_message(&assistant.id, "answer", None, "done")
-            .expect("settle the row");
+        db.update_message(
+            &assistant.id,
+            MessageWrite {
+                content: "answer",
+                thinking: None,
+                status: "done",
+                timeline: &[],
+            },
+        )
+        .expect("settle the row");
         let error = pi_pool::bootstrap_plan(
             &std::path::PathBuf::from("C:/rt"),
             &session.id,

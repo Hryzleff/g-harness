@@ -36,6 +36,7 @@ writeFileSync(join(projectDir, "seed.txt"), "seed", "utf8");
 
 const requests = [];
 let toolSent = false;
+let bashSent = false;
 
 function sse(res, delta, finish = null) {
   res.write(
@@ -182,8 +183,27 @@ const mock = createServer((req, res) => {
       });
       sse(res, {}, "tool_calls");
     } else if (user.trim() === "verify") {
-      sse(res, { content: "verified" });
-      sse(res, {}, "stop");
+      if (!bashSent) {
+        bashSent = true;
+        sse(res, { content: "Running the loopback check." });
+        sse(res, {
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_gui_bash",
+              type: "function",
+              function: {
+                name: "bash",
+                arguments: JSON.stringify({ command: "echo gui-log" }),
+              },
+            },
+          ],
+        });
+        sse(res, {}, "tool_calls");
+      } else {
+        sse(res, { content: "verified" });
+        sse(res, {}, "stop");
+      }
     } else {
       sse(res, { content: "GUI write complete." });
       sse(res, {}, "stop");
@@ -328,9 +348,14 @@ try {
 
   await page.locator("#composer-input").fill("Write e2e.txt with GUI content");
   await page.getByRole("button", { name: "Отправить" }).click();
-  await page.getByText("I will write the file first.").first().waitFor({ timeout: 60_000 });
-  await page.getByText("write", { exact: true }).first().waitFor({ timeout: 30_000 });
+  // The whole turn is one collapsed block: the intermediate comment is inside
+  // it, and the approval is outside, so it never needs an expansion to be seen.
+  const activity = page.locator('[data-testid="activity-toggle"]').first();
+  await activity.waitFor({ timeout: 60_000 });
   await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
+  if ((await page.getByText("I will write the file first.").count()) !== 0) {
+    throw new Error("The intermediate step leaked outside the collapsed activity block");
+  }
   await page.getByRole("button", { name: "Разрешить" }).click();
 
   const written = join(projectDir, "e2e.txt");
@@ -343,6 +368,10 @@ try {
     throw new Error("The approved write did not create the project file");
   }
   await page.getByText("GUI write complete.").first().waitFor({ timeout: 30_000 });
+
+  await activity.click();
+  await page.getByText("I will write the file first.").first().waitFor({ timeout: 30_000 });
+  await page.getByText("write", { exact: true }).first().waitFor({ timeout: 30_000 });
 
   await page.locator("#composer-input").fill("/learn");
   await page.getByRole("button", { name: "Отправить" }).click();
@@ -399,7 +428,19 @@ try {
   if (!requests.some((request) => lastUser(request).trim() === "verify")) {
     throw new Error("The verify prompt never reached the loopback model");
   }
+  await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Разрешить" }).click();
   await page.getByText("verified").first().waitFor({ timeout: 60_000 });
+
+  // The command shows up in the composer pill and opens its full log in the
+  // right-hand output panel.
+  const taskPill = page.getByRole("button", { name: /^Задачи чата: / });
+  await taskPill.waitFor({ timeout: 30_000 });
+  await taskPill.click();
+  await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
+  await page.getByText("Вывод задач").first().waitFor({ timeout: 30_000 });
+  await page.getByText("gui-log").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Закрыть панель вывода" }).click();
 
   const last = requests.at(-1);
   const system = systemText(last);

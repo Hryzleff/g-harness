@@ -193,15 +193,49 @@ pub struct ToolCall {
     pub created_at: String,
 }
 
+/// One intermediate text segment of a turn: an assistant message that ended
+/// before the answer (`stopReason: "toolUse"`) and therefore belongs inside the
+/// activity chronology, never in `ChatMessage::content`.
+///
+/// `after_tools` is the number of tool calls that had started when the segment
+/// closed, so the UI interleaves notes and calls without trusting timestamps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineSegment {
+    pub text: String,
+    #[serde(default)]
+    pub after_tools: usize,
+}
+
+/// One item of the live checklist the model keeps through `update_steps`.
+pub const STEP_STATUSES: [&str; 5] = ["pending", "in_progress", "done", "failed", "skipped"];
+
+/// The checklist is a UI hint, not a script: twelve entries are the ceiling.
+pub const MAX_STEPS: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub title: String,
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
     pub session_id: String,
     pub role: String,
+    /// The final answer only. Intermediate steps live in `timeline`.
     pub content: String,
     pub thinking: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    /// Chronology of the turn: intermediate text segments in order.
+    #[serde(default)]
+    pub timeline: Vec<TimelineSegment>,
+    /// Last checklist the model wrote for this turn.
+    #[serde(default)]
+    pub steps: Vec<PlanStep>,
     pub attachments: Vec<Attachment>,
     pub created_at: String,
     pub status: String,
@@ -405,6 +439,18 @@ pub enum PiEvent {
         result: ToolResult,
         status: String,
         duration_ms: i64,
+    },
+    /// An assistant message of this turn ended. `kind` is `intermediate` for a
+    /// step that ran before a tool call and `final` for the answer: the reader
+    /// replaces the streamed text with this authoritative, masked one.
+    SegmentClosed {
+        kind: String,
+        text: String,
+        after_tools: usize,
+    },
+    /// The model rewrote its checklist through `update_steps`.
+    StepsUpdated {
+        steps: Vec<PlanStep>,
     },
     /// Progress of a running tool. Intermediate by definition: the reader may
     /// drop it when the UI falls behind, because `tool_call_result` follows.

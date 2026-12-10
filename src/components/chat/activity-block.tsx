@@ -1,0 +1,215 @@
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  FileText,
+  Loader2,
+  Terminal,
+} from "lucide-react";
+import { useState } from "react";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/reui/collapsible";
+import {
+  currentActionLabel,
+  formatDuration,
+  isTaskTool,
+  itemsOf,
+  summarizeActivity,
+} from "@/lib/activity";
+import { useApp } from "@/lib/store";
+import { toolSummary } from "@/lib/tool-summary";
+import type { ChatMessage, ToolCall } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { ToolCallDetails } from "./tool-call-details";
+
+function StatusIcon({ status }: { status: string }) {
+  if (status === "running") {
+    return <Loader2 className="size-3.5 shrink-0 animate-spin text-info" aria-label="Выполняется" />;
+  }
+  if (status === "error") {
+    return <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-label="Ошибка" />;
+  }
+  return <Check className="size-3.5 shrink-0 text-success" aria-label="Успешно" />;
+}
+
+/** One call of the turn: a single row that opens its own details on click. */
+function ActivityRow({ call, sessionId }: { call: ToolCall; sessionId: string }) {
+  const [open, setOpen] = useState(false);
+  const openTask = useApp((state) => state.openTask);
+  const summary = toolSummary(call);
+  const duration = formatDuration(call.durationMs ?? 0);
+
+  return (
+    <li className="px-1.5">
+      <div className="flex items-center gap-1.5 rounded pr-1 transition-colors hover:bg-accent/30">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1.5 text-left"
+          aria-expanded={open}
+        >
+          <StatusIcon status={call.status} />
+          <span className="shrink-0 font-mono text-xs text-muted-foreground/80">
+            {call.toolName}
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/60"
+            title={summary}
+          >
+            {summary || "—"}
+          </span>
+          {duration ? (
+            <span className="hidden shrink-0 font-mono text-xs text-muted-foreground/40 sm:inline">
+              {duration}
+            </span>
+          ) : null}
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/40 transition-transform",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+        {isTaskTool(call) ? (
+          <button
+            type="button"
+            onClick={() => openTask(sessionId, call.id)}
+            className="flex h-7 shrink-0 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+            title="Открыть полный лог в панели «Вывод задач»"
+          >
+            <Terminal className="size-3.5" />
+            <span className="hidden sm:inline">Лог</span>
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <div className="ml-1.5 border-l-2 border-border/60">
+          <ToolCallDetails call={call} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/**
+ * The whole turn above its answer: one collapsed line that says what happened,
+ * and — when opened — the chronology of steps, tool calls and (optionally) the
+ * model's thinking. Replaces the wall of separate cards: a long turn used to be
+ * eight screens of them.
+ */
+export function ActivityBlock({
+  message,
+  streaming,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const showThinking = useApp((state) => state.showActivityThinking);
+  const items = itemsOf(message);
+  const summary = summarizeActivity(message);
+  const thinking = (message.thinking ?? "").trim();
+  if (items.length === 0 && !thinking) return null;
+
+  const errors = summary?.errors ?? 0;
+  const live = streaming;
+  const stepCount = items.length;
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="mb-2.5">
+      <div className="overflow-hidden rounded-lg border border-border/70 bg-card/25">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            data-testid="activity-toggle"
+            className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-accent/30"
+          >
+            <span className="flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background/40">
+              {live ? (
+                <Loader2 className="size-3.5 animate-spin text-info" />
+              ) : errors > 0 ? (
+                <AlertTriangle className="size-3.5 text-destructive" />
+              ) : (
+                <Check className="size-3.5 text-success" />
+              )}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-muted-foreground">
+              {live ? (
+                <>
+                  <span className="text-foreground/80">
+                    {currentActionLabel(message) ?? "Готовит ответ"}
+                  </span>
+                  {stepCount > 0 ? (
+                    <span className="text-muted-foreground/60"> · шаг {stepCount}</span>
+                  ) : null}
+                </>
+              ) : (
+                <span title={summary?.label}>{summary?.label ?? "Размышление"}</span>
+              )}
+            </span>
+            <ChevronDown
+              className={cn(
+                "size-4 shrink-0 text-muted-foreground/50 transition-transform",
+                open && "rotate-180",
+              )}
+            />
+          </button>
+        </CollapsibleTrigger>
+
+        <CollapsibleContent>
+          <div className="border-t border-border/60">
+            {items.length > 0 ? (
+              <ol className="divide-y divide-border/40 py-0.5">
+                {items.map((item, index) =>
+                  item.kind === "note" ? (
+                    <li
+                      key={`note-${index}-${item.text.slice(0, 16)}`}
+                      className="whitespace-pre-wrap break-words px-3 py-2 text-[0.8125rem] leading-relaxed text-muted-foreground/85"
+                    >
+                      {item.text}
+                    </li>
+                  ) : (
+                    <ActivityRow
+                      key={item.call.id}
+                      call={item.call}
+                      sessionId={message.sessionId}
+                    />
+                  ),
+                )}
+              </ol>
+            ) : null}
+
+            {thinking && showThinking ? (
+              <Collapsible defaultOpen={false} className="border-t border-border/40">
+                <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
+                  <Brain className="size-3.5 text-muted-foreground/60" />
+                  <span>Размышление</span>
+                  {streaming ? (
+                    <span className="size-1 animate-pulse-dot rounded-full bg-info" />
+                  ) : null}
+                  <ChevronDown className="ml-auto size-3.5 text-muted-foreground/50" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words px-3 pb-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80">
+                    {thinking}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : null}
+
+            {items.length === 0 && !(thinking && showThinking) ? (
+              <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground/60">
+                <FileText className="size-3.5" />
+                Ход работы скрыт настройкой.
+              </div>
+            ) : null}
+          </div>
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}

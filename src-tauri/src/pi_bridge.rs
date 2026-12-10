@@ -12,7 +12,7 @@ use tokio::process::{ChildStdout, Command};
 
 use crate::builtin::{self, BuiltinPolicy};
 use crate::customizations;
-use crate::db::{now_iso, Db};
+use crate::db::{now_iso, Db, MessageWrite};
 use crate::error::AppError;
 use crate::event_batcher::{BatchAction, EventBatcher, BATCH_INTERVAL_MS};
 use crate::masking;
@@ -261,7 +261,15 @@ impl PiBridge {
             return;
         };
         let message = format!("Turn interrupted: {reason}.");
-        if let Err(err) = db.update_message(&turn.assistant_message_id, &message, None, "error") {
+        if let Err(err) = db.update_message(
+            &turn.assistant_message_id,
+            MessageWrite {
+                content: &message,
+                thinking: None,
+                status: "error",
+                timeline: &[],
+            },
+        ) {
             // The row could not be closed: report that instead of a `Done` for a
             // message the UI could never read back.
             emit_now(
@@ -377,6 +385,9 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
     // pi keeps MCP tools when the allowlist is present only if an explicit
     // pattern is listed; this also keeps the built-in memory tool reachable.
     tools.push("mcp__*");
+    // The checklist is a UI tool: `--tools` selects what the model may call, so
+    // it must be named in every mode or the model could not report progress.
+    tools.push(UPDATE_STEPS_TOOL);
     Ok(tools.join(","))
 }
 
@@ -2401,7 +2412,11 @@ struct ReaderContext {
 /// while the process stays alive.
 #[derive(Default)]
 struct TurnBuffers {
-    text: String,
+    /// Text of the assistant message that is streaming right now. It is the live
+    /// segment: `message_end` either promotes it to the answer or moves it into
+    /// `timeline`. Nothing else may append here, which is what keeps two
+    /// segments from being glued together.
+    segment_text: String,
     thinking: String,
     /// Masking waits for a complete line, so a delta that ends inside a secret
     /// is held here until the line ends or the turn is flushed.
@@ -2413,15 +2428,21 @@ struct TurnBuffers {
     failed: bool,
     last_error: Option<String>,
     usage_recorded: bool,
-    /// Number of assistant messages in this turn that carried text and were
-    /// reconciled from `message_end`. Later segments are appended, not replacing
-    /// the text written before a tool call.
-    authoritative_text_messages: usize,
-    /// Byte offset in `text` where the current streamed assistant message
-    /// started. The authoritative `message_end` replaces this segment and keeps
-    /// the earlier segments intact.
-    segment_text_start: usize,
+    /// Assistant messages of this turn that carried thinking; a later segment is
+    /// appended, not replacing what an earlier one wrote.
+    authoritative_thinking_messages: usize,
+    /// Byte offset in `thinking` where the current assistant message started.
     segment_thinking_start: usize,
+    /// Intermediate text segments, in order, with the tool count they followed.
+    timeline: Vec<TimelineSegment>,
+    /// The answer: the text of the last assistant message (`stopReason: stop`).
+    final_text: Option<String>,
+    /// Tool calls this turn has started, including the `update_steps` UI tool
+    /// that never becomes a transcript row.
+    tool_call_count: usize,
+    /// Tool call ids of `update_steps`: their `tool_execution_end` must not emit
+    /// a result for a call the transcript does not have.
+    ui_tool_calls: std::collections::HashSet<String>,
     /// stderr lines emitted before this turn started are not its diagnostics.
     stderr_mark: usize,
 }
@@ -2443,7 +2464,7 @@ impl TurnBuffers {
     fn flush_streamed(&mut self, events: &EventSink, session_id: &str, has_turn: bool) {
         let text = self.text_stream.finish();
         if !text.is_empty() {
-            self.text.push_str(&text);
+            self.segment_text.push_str(&text);
             if has_turn {
                 events.push(session_id, PiEvent::TextDelta { delta: text });
             }
@@ -2455,6 +2476,62 @@ impl TurnBuffers {
                 events.push(session_id, PiEvent::ThinkingDelta { delta: thinking });
             }
         }
+    }
+
+    /// Close the current assistant message: `intermediate` goes into the
+    /// chronology, `final` becomes the answer. Returns the event the UI needs
+    /// to move the streamed text to its own place.
+    ///
+    /// `authoritative` is the masked text of the finished pi message; `None`
+    /// keeps what was streamed, for a segment whose end never arrived.
+    fn close_segment(&mut self, kind: &str, authoritative: Option<String>) -> Option<PiEvent> {
+        let text = match authoritative {
+            Some(text) => {
+                self.segment_text.clear();
+                text
+            }
+            None => std::mem::take(&mut self.segment_text),
+        };
+        // A segment without text is not a step: an empty `message_end` would only
+        // add a blank note to the chronology.
+        if text.trim().is_empty() {
+            return None;
+        }
+        let after_tools = self.tool_call_count;
+        if kind == "final" {
+            self.final_text = Some(text.clone());
+        } else {
+            self.timeline.push(TimelineSegment {
+                text: text.clone(),
+                after_tools,
+            });
+        }
+        Some(PiEvent::SegmentClosed {
+            kind: kind.to_string(),
+            text,
+            after_tools,
+        })
+    }
+
+    /// What the assistant row gets as `content`: the final answer, or — when the
+    /// turn stopped without one — the last meaningful intermediate fragment,
+    /// which is then taken out of the chronology instead of being shown twice.
+    fn answer(&mut self) -> String {
+        if let Some(final_text) = self.final_text.take() {
+            if !final_text.trim().is_empty() {
+                return final_text;
+            }
+        }
+        let streamed = std::mem::take(&mut self.segment_text);
+        if !streamed.trim().is_empty() {
+            return streamed;
+        }
+        while let Some(segment) = self.timeline.pop() {
+            if !segment.text.trim().is_empty() {
+                return segment.text;
+            }
+        }
+        String::new()
     }
 }
 
@@ -2591,7 +2668,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // once, in order, under the turn's policy.
                     let delta = buffers.text_stream.push_delta(&format!("{trimmed}\n"));
                     if !delta.is_empty() {
-                        buffers.text.push_str(&delta);
+                        buffers.segment_text.push_str(&delta);
                         if turn.is_some() {
                             context
                                 .events
@@ -2629,7 +2706,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                                 .unwrap_or_default();
                             let delta = buffers.text_stream.push_delta(delta);
                             if !delta.is_empty() {
-                                buffers.text.push_str(&delta);
+                                buffers.segment_text.push_str(&delta);
                                 if turn.is_some() {
                                     context
                                         .events
@@ -2677,7 +2754,17 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                 }
                 "message_start" => {
                     if value.pointer("/message/role").and_then(Value::as_str) == Some("assistant") {
-                        buffers.segment_text_start = buffers.text.len();
+                        // A new assistant message closes the previous one even when
+                        // its `message_end` was lost: the streamed text is what the
+                        // user already saw, so it becomes a step of this turn
+                        // instead of bleeding into the next segment.
+                        if !buffers.segment_text.trim().is_empty() {
+                            if let Some(event) = buffers.close_segment("intermediate", None) {
+                                if turn.is_some() {
+                                    context.events.push(&session_id, event);
+                                }
+                            }
+                        }
                         buffers.segment_thinking_start = buffers.thinking.len();
                     }
                 }
@@ -2725,6 +2812,37 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         continue;
                     };
                     let call = tool_call_from_execution(&value, &turn.servers, &turn.masking);
+                    // `update_steps` is a UI tool, not an action: its argument is
+                    // the checklist itself, so it becomes the message's steps and
+                    // never a transcript row.
+                    if is_ui_tool(&call) {
+                        buffers.ui_tool_calls.insert(call.id.clone());
+                        match plan_steps_from_args(&call.args) {
+                            Ok(steps) => {
+                                if let Err(err) = context
+                                    .db
+                                    .set_message_steps(&turn.assistant_message_id, &steps)
+                                {
+                                    eprintln!("[g-harness] steps were not saved: {err}");
+                                }
+                                context
+                                    .events
+                                    .push(&session_id, PiEvent::StepsUpdated { steps });
+                            }
+                            Err(reason) => {
+                                // pi validates the schema before executing, so a
+                                // malformed checklist here is a harness bug, not a
+                                // model mistake: say so instead of dropping it.
+                                context.events.push(
+                                    &session_id,
+                                    PiEvent::Error {
+                                        message: format!("update_steps was rejected: {reason}"),
+                                    },
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     if let Err(err) =
                         context
                             .db
@@ -2734,6 +2852,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         eprintln!("[g-harness] tool_call was not saved: {err}");
                         continue;
                     }
+                    buffers.tool_call_count += 1;
                     context
                         .events
                         .push(&session_id, PiEvent::ToolCallStart { tool_call: call });
@@ -2753,16 +2872,17 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         continue;
                     }
                     let partial = value.get("partialResult").cloned().unwrap_or(Value::Null);
-                    let output = runtime_guard::truncate_output_with(
-                        &tool_result_text(&partial),
+                    let output = masked_tool_output(
+                        &partial,
                         turn.head_lines,
                         turn.tail_lines,
+                        &turn.masking,
                     );
                     context.events.push(
                         &session_id,
                         PiEvent::ToolExecutionUpdate {
                             tool_call_id,
-                            output: masking::mask_with(&output, &turn.masking).text,
+                            output,
                         },
                     );
                 }
@@ -2775,6 +2895,11 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    // The UI tool has no transcript row, so it has no result to
+                    // report either.
+                    if buffers.ui_tool_calls.remove(&call_id) {
+                        continue;
+                    }
                     let (result, status, duration) = tool_result_from_execution(
                         &value,
                         turn.head_lines,
@@ -2815,18 +2940,28 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // partial line.
                     buffers.flush_streamed(&context.events, &session_id, turn.is_some());
                     let policy = turn.as_ref().map(|turn| turn.masking).unwrap_or_default();
-                    let append = buffers.authoritative_text_messages > 0;
-                    let had_text = apply_authoritative_message(
-                        message,
-                        &mut buffers.text,
+                    let (segment_text, segment_thinking) = authoritative_segments(message, &policy);
+                    let append_thinking = buffers.authoritative_thinking_messages > 0;
+                    let had_thinking = merge_thinking(
                         &mut buffers.thinking,
-                        &policy,
-                        append,
-                        buffers.segment_text_start,
+                        &segment_thinking,
+                        append_thinking,
                         buffers.segment_thinking_start,
                     );
-                    if had_text {
-                        buffers.authoritative_text_messages += 1;
+                    if had_thinking {
+                        buffers.authoritative_thinking_messages += 1;
+                    }
+                    // `toolUse` ends a step the model will follow with a call;
+                    // `stop` ends the answer. Anything else (length, aborted,
+                    // error) is not an answer either, so it stays a step and the
+                    // turn reports its status separately.
+                    let is_answer =
+                        message.get("stopReason").and_then(Value::as_str) == Some("stop");
+                    let kind = if is_answer { "final" } else { "intermediate" };
+                    if let Some(event) = buffers.close_segment(kind, Some(segment_text)) {
+                        if turn.is_some() {
+                            context.events.push(&session_id, event);
+                        }
                     }
                     let Some(turn) = &turn else {
                         // A replaced process may still flush its last message; it
@@ -3070,10 +3205,14 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
     }
 
     let stopped = aborted || turn.cancel.load(Ordering::SeqCst);
+    // The final answer of this turn, or the last meaningful step when the turn
+    // stopped without one. Taken before the empty check so both paths agree on
+    // what the answer is.
+    let mut answer = buffers.answer();
     // The process is alive: an empty answer is "pi finished the turn without
     // text", never "pi exited". A user-stopped turn is already explained by the
     // stop itself, so unrelated stderr must not turn it into an error.
-    if !buffers.failed && !stopped && buffers.text.trim().is_empty() {
+    if !buffers.failed && !stopped && answer.trim().is_empty() {
         let detail = runtime_guard::truncate_output(
             &stderr_since(&context.stderr_tail, buffers.stderr_mark),
             30,
@@ -3103,17 +3242,18 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
             .unwrap_or_else(|| "Model provider error".to_string());
         // stderr is raw: the turn policy masks it before it joins the answer and
         // reaches SQLite.
-        buffers.text = append_error_detail(
-            std::mem::take(&mut buffers.text),
-            &masked_error_text(&detail, &turn.masking),
-        );
+        answer = append_error_detail(answer, &masked_error_text(&detail, &turn.masking));
     }
     let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
-    if let Err(err) =
-        context
-            .db
-            .update_message(&turn.assistant_message_id, &buffers.text, thinking, status)
-    {
+    if let Err(err) = context.db.update_message(
+        &turn.assistant_message_id,
+        MessageWrite {
+            content: &answer,
+            thinking,
+            status,
+            timeline: &buffers.timeline,
+        },
+    ) {
         // An unsaved message is not a finished one: report the failure instead
         // of a `Done` the UI could never read back from the database.
         context.bridge.clear_if(&session_id, &turn.cancel);
@@ -3149,7 +3289,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
 
 /// The process died in the middle of a turn: fail that turn explicitly instead
 /// of leaving the assistant message streaming forever.
-fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuffers) {
+fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, mut buffers: TurnBuffers) {
     let session_id = runtime.chat_id();
     // Claim the turn atomically: a settle task may be running beside this exit,
     // and only one of them may close the turn.
@@ -3174,13 +3314,17 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, buffers: TurnBuf
             message: message.clone(),
         },
     );
-    let text = append_error_detail(buffers.text, &message);
+    let text = append_error_detail(buffers.answer(), &message);
     let thinking = (!buffers.thinking.is_empty()).then_some(buffers.thinking.as_str());
-    if let Err(err) =
-        context
-            .db
-            .update_message(&turn.assistant_message_id, &text, thinking, "error")
-    {
+    if let Err(err) = context.db.update_message(
+        &turn.assistant_message_id,
+        MessageWrite {
+            content: &text,
+            thinking,
+            status: "error",
+            timeline: &buffers.timeline,
+        },
+    ) {
         // Do not report a message as finished when its final row was not saved.
         context.bridge.clear_if(&session_id, &turn.cancel);
         settle_pool(&context.pool, &runtime, &turn.assistant_message_id);
@@ -3652,15 +3796,13 @@ fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
         "message_end" => {
             if let Some(message) = value.get("message") {
                 if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                    apply_authoritative_message(
-                        message,
-                        &mut state.text,
-                        &mut state.thinking,
-                        &raw,
-                        false,
-                        0,
-                        0,
-                    );
+                    // The authoritative replay replaces what the deltas wrote; it
+                    // masks nothing, because `collect_pi_text` masks once at the
+                    // end, where a value split across deltas cannot slip through.
+                    let (text, _) = authoritative_segments(message, &raw);
+                    if !text.is_empty() {
+                        state.text = text;
+                    }
                     if message.get("stopReason").and_then(Value::as_str) == Some("error") {
                         let message = message
                             .get("errorMessage")
@@ -3835,6 +3977,79 @@ fn find_mcp_tool(raw: &str, servers: &[McpServer]) -> Option<(String, String, St
     let rest = raw.strip_prefix("mcp__")?;
     let (server, tool) = rest.split_once("__")?;
     Some((server.to_string(), server.to_string(), tool.to_string()))
+}
+
+/// One live chunk of a running tool, bounded and masked. The terminal panel
+/// streams this text, so a secret the command echoes must not reach the UI.
+fn masked_tool_output(
+    partial: &Value,
+    head_lines: usize,
+    tail_lines: usize,
+    policy: &masking::MaskingPolicy,
+) -> String {
+    masking::mask_with(
+        &runtime_guard::truncate_output_with(&tool_result_text(partial), head_lines, tail_lines),
+        policy,
+    )
+    .text
+}
+
+/// The name of the checklist tool the harness extension registers. It lives in
+/// `permission_extension.ts` and is the only tool that never reaches the file
+/// sandbox.
+pub const UPDATE_STEPS_TOOL: &str = "update_steps";
+
+/// Whether a call is the harness UI tool rather than an action the transcript
+/// must show. The built-in server id matters: an MCP server with a tool of the
+/// same name is still an MCP call.
+fn is_ui_tool(call: &ToolCall) -> bool {
+    call.server_id == "pi" && call.tool_name == UPDATE_STEPS_TOOL
+}
+
+/// Reads the checklist out of the tool arguments. `pi` validates the schema
+/// before it executes the tool, so a rejection here describes a harness bug and
+/// must be reported, not swallowed.
+fn plan_steps_from_args(args: &Value) -> Result<Vec<PlanStep>, String> {
+    let raw = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "`steps` must be an array".to_string())?;
+    if raw.is_empty() {
+        return Err("`steps` must not be empty".to_string());
+    }
+    if raw.len() > MAX_STEPS {
+        return Err(format!(
+            "`steps` has {} items, the limit is {MAX_STEPS}",
+            raw.len()
+        ));
+    }
+    raw.iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if title.is_empty() {
+                return Err(format!("step {index} has no title"));
+            }
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !STEP_STATUSES.contains(&status) {
+                return Err(format!(
+                    "step {index} has status {status:?}, expected one of {}",
+                    STEP_STATUSES.join(", ")
+                ));
+            }
+            Ok(PlanStep {
+                title: title.to_string(),
+                status: status.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn tool_call_from_execution(
@@ -4057,27 +4272,19 @@ fn table_from_parts(columns: &[Value], rows: &[Value]) -> Option<ToolResult> {
     })
 }
 
-fn apply_authoritative_message(
-    message: &Value,
-    text: &mut String,
-    thinking: &mut String,
-    policy: &masking::MaskingPolicy,
-    append: bool,
-    text_start: usize,
-    thinking_start: usize,
-) -> bool {
-    let mut next_text = String::new();
-    let mut next_thinking = String::new();
-
+/// The masked text and thinking of one finished pi assistant message.
+fn authoritative_segments(message: &Value, policy: &masking::MaskingPolicy) -> (String, String) {
+    let mut text = String::new();
+    let mut thinking = String::new();
     if let Some(content) = message.get("content") {
         if let Some(content) = content.as_str() {
-            next_text.push_str(content);
+            text.push_str(content);
         } else if let Some(blocks) = content.as_array() {
             for block in blocks {
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         if let Some(value) = block.get("text").and_then(Value::as_str) {
-                            next_text.push_str(value);
+                            text.push_str(value);
                         }
                     }
                     Some("thinking") => {
@@ -4086,7 +4293,7 @@ fn apply_authoritative_message(
                             .or_else(|| block.get("text"))
                             .and_then(Value::as_str)
                         {
-                            next_thinking.push_str(value);
+                            thinking.push_str(value);
                         }
                     }
                     _ => {}
@@ -4094,37 +4301,30 @@ fn apply_authoritative_message(
             }
         }
     }
+    (
+        masking::mask_with(&text, policy).text,
+        masking::mask_with(&thinking, policy).text,
+    )
+}
 
-    let had_text = !next_text.is_empty();
-    if had_text || text.is_empty() {
-        let masked = masking::mask_with(&next_text, policy).text;
-        let prefix = &text[..text_start.min(text.len())];
-        if append && !prefix.is_empty() && !masked.is_empty() {
-            let mut joined = prefix.trim_end().to_string();
-            if !joined.ends_with('\n') {
-                joined.push_str("\n\n");
-            }
-            joined.push_str(&masked);
-            *text = joined;
-        } else {
-            *text = masked;
-        }
+/// Joins one assistant message's thinking to what earlier messages of the turn
+/// already wrote. Segments are separated by a blank line, never concatenated.
+fn merge_thinking(thinking: &mut String, segment: &str, append: bool, start: usize) -> bool {
+    if segment.is_empty() {
+        return false;
     }
-    if !next_thinking.is_empty() {
-        let masked = masking::mask_with(&next_thinking, policy).text;
-        let prefix = &thinking[..thinking_start.min(thinking.len())];
-        if append && !prefix.is_empty() {
-            let mut joined = prefix.trim_end().to_string();
-            if !joined.ends_with('\n') {
-                joined.push_str("\n\n");
-            }
-            joined.push_str(&masked);
-            *thinking = joined;
-        } else {
-            *thinking = masked;
+    let prefix = &thinking[..start.min(thinking.len())];
+    if append && !prefix.is_empty() {
+        let mut joined = prefix.trim_end().to_string();
+        if !joined.ends_with('\n') {
+            joined.push_str("\n\n");
         }
+        joined.push_str(segment);
+        *thinking = joined;
+    } else {
+        *thinking = segment.to_string();
     }
-    had_text
+    true
 }
 
 fn value_to_string(value: &Value) -> String {
@@ -4313,66 +4513,150 @@ mod tests {
             personal_id: true,
             ..masking::MaskingPolicy::default()
         };
-        let mut text = String::new();
-        let mut thinking = String::new();
-        apply_authoritative_message(&message, &mut text, &mut thinking, &project, false, 0, 0);
+        let (text, thinking) = authoritative_segments(&message, &project);
         assert!(text.contains("a.sokolova@corp.local"), "{text}");
         assert!(!text.contains("77012345678901"), "{text}");
         assert!(thinking.contains("a.sokolova@corp.local"), "{thinking}");
 
         // The built-in default is the other direction: email is masked, the
         // personal id is left alone.
-        let mut text = String::new();
-        let mut thinking = String::new();
-        apply_authoritative_message(
-            &message,
-            &mut text,
-            &mut thinking,
-            &masking::MaskingPolicy::default(),
-            false,
-            0,
-            0,
-        );
+        let (text, _) = authoritative_segments(&message, &masking::MaskingPolicy::default());
         assert!(!text.contains("a.sokolova@corp.local"), "{text}");
         assert!(text.contains("77012345678901"), "{text}");
     }
 
-    #[test]
-    fn intermediate_assistant_text_survives_the_next_message_end() {
-        let first = serde_json::json!({
+    /// A finished assistant message, the way pi reports it in `message_end`.
+    fn assistant_message(text: &str, stop_reason: &str) -> Value {
+        json!({
             "role": "assistant",
-            "content": [{ "type": "text", "text": "I will inspect the file first." }]
-        });
-        let final_message = serde_json::json!({
-            "role": "assistant",
-            "content": [{ "type": "text", "text": "The file is valid." }]
-        });
+            "stopReason": stop_reason,
+            "content": [{ "type": "text", "text": text }]
+        })
+    }
+
+    fn close(buffers: &mut TurnBuffers, message: &Value, kind: &str) {
         let policy = masking::MaskingPolicy::default();
-        let mut text = String::new();
-        let mut thinking = String::new();
-        assert!(apply_authoritative_message(
-            &first,
-            &mut text,
-            &mut thinking,
-            &policy,
-            false,
-            0,
-            0,
-        ));
-        let segment_start = text.len();
-        // Simulate the streamed final segment before message_end.
-        text.push_str("The file is valid.");
-        assert!(apply_authoritative_message(
-            &final_message,
-            &mut text,
-            &mut thinking,
-            &policy,
-            true,
-            segment_start,
-            0,
-        ));
-        assert!(text.contains("I will inspect the file first."), "{text}");
-        assert_eq!(text.matches("The file is valid.").count(), 1, "{text}");
+        let (text, _) = authoritative_segments(message, &policy);
+        buffers.close_segment(kind, Some(text));
+    }
+
+    #[test]
+    fn the_answer_is_the_final_segment_and_the_steps_are_a_timeline() {
+        // Two steps before the answer: a model that narrates each one must not
+        // end up with everything glued into `content`.
+        let mut buffers = TurnBuffers {
+            tool_call_count: 1,
+            ..TurnBuffers::default()
+        };
+        close(
+            &mut buffers,
+            &assistant_message("I will inspect the file first.", "toolUse"),
+            "intermediate",
+        );
+        buffers.tool_call_count = 2;
+        close(
+            &mut buffers,
+            &assistant_message("Now the tests.", "toolUse"),
+            "intermediate",
+        );
+        close(
+            &mut buffers,
+            &assistant_message("The file is valid.", "stop"),
+            "final",
+        );
+
+        assert_eq!(buffers.answer(), "The file is valid.");
+        assert_eq!(
+            buffers
+                .timeline
+                .iter()
+                .map(|segment| (segment.text.as_str(), segment.after_tools))
+                .collect::<Vec<_>>(),
+            vec![("I will inspect the file first.", 1), ("Now the tests.", 2),]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_stops_without_an_answer_keeps_its_last_step() {
+        let mut buffers = TurnBuffers {
+            tool_call_count: 1,
+            ..TurnBuffers::default()
+        };
+        close(
+            &mut buffers,
+            &assistant_message("I will inspect the file first.", "toolUse"),
+            "intermediate",
+        );
+        // Aborted mid-answer: the partial segment is not an answer either.
+        close(
+            &mut buffers,
+            &assistant_message("The file is", "aborted"),
+            "intermediate",
+        );
+
+        assert_eq!(buffers.answer(), "The file is");
+        // The fragment is not shown twice: it is taken out of the chronology.
+        assert_eq!(buffers.timeline.len(), 1);
+        assert_eq!(buffers.timeline[0].text, "I will inspect the file first.");
+    }
+
+    #[test]
+    fn the_answer_never_glues_two_segments_without_a_separator() {
+        // The regression: "...planning.There's..." came from concatenating the
+        // streamed segments. The answer is one segment, so there is no join.
+        let mut buffers = TurnBuffers::default();
+        close(
+            &mut buffers,
+            &assistant_message("I'm planning.", "toolUse"),
+            "intermediate",
+        );
+        close(
+            &mut buffers,
+            &assistant_message("There's one more step.", "stop"),
+            "final",
+        );
+        let answer = buffers.answer();
+        assert_eq!(answer, "There's one more step.");
+        assert!(!answer.contains("planning.There"), "{answer}");
+    }
+
+    #[test]
+    fn the_checklist_arguments_are_validated() {
+        let steps = plan_steps_from_args(&json!({
+            "steps": [
+                { "title": "Read the contract", "status": "done" },
+                { "title": "Fix the bridge", "status": "in_progress" },
+            ]
+        }))
+        .expect("valid checklist");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].status, "in_progress");
+
+        let missing = plan_steps_from_args(&json!({ "steps": [{ "title": "x" }] }))
+            .expect_err("a step without a status is not a checklist");
+        assert!(missing.contains("status"), "{missing}");
+
+        let unknown = plan_steps_from_args(&json!({
+            "steps": [{ "title": "x", "status": "running" }]
+        }))
+        .expect_err("unknown status");
+        assert!(unknown.contains("expected one of"), "{unknown}");
+
+        let too_many: Vec<Value> = (0..MAX_STEPS + 1)
+            .map(|index| json!({ "title": format!("step {index}"), "status": "pending" }))
+            .collect();
+        let overflow =
+            plan_steps_from_args(&json!({ "steps": too_many })).expect_err("the limit is real");
+        assert!(overflow.contains("limit"), "{overflow}");
+    }
+
+    #[test]
+    fn a_live_output_chunk_is_masked_before_it_reaches_the_ui() {
+        // A command that echoes a token must not leak it into the terminal panel.
+        let partial = json!({ "content": [{ "type": "text", "text": "curl -H 'Authorization: Bearer sk-abcdef0123456789abcdef'" }] });
+        let chunk = masked_tool_output(&partial, 40, 40, &masking::MaskingPolicy::default());
+        assert!(!chunk.contains("sk-abcdef0123456789abcdef"), "{chunk}");
+        assert!(chunk.contains("curl"), "{chunk}");
     }
 
     #[test]
@@ -5742,12 +6026,22 @@ mod tests {
         let all = BuiltinPolicy::all_enabled();
         assert_eq!(
             tools_for_mode("readonly", &all).unwrap(),
-            format!("{READ_ONLY_TOOLS},codemode,mcp__*")
+            format!("{READ_ONLY_TOOLS},codemode,mcp__*,{UPDATE_STEPS_TOOL}")
         );
+        // The checklist is a UI tool: every mode declares it, readonly included.
+        for mode in ["readonly", "manual", "smart", "auto"] {
+            assert!(
+                tools_for_mode(mode, &all)
+                    .unwrap()
+                    .split(',')
+                    .any(|tool| tool == UPDATE_STEPS_TOOL),
+                "{mode}"
+            );
+        }
         for mode in ["manual", "smart", "auto"] {
             assert_eq!(
                 tools_for_mode(mode, &all).unwrap(),
-                format!("{FULL_TOOLS},codemode,mcp__*"),
+                format!("{FULL_TOOLS},codemode,mcp__*,{UPDATE_STEPS_TOOL}"),
                 "{mode}"
             );
         }
@@ -5757,13 +6051,13 @@ mod tests {
         read_only_builtins.set_enabled(builtin::LIST_FILES, false);
         assert_eq!(
             tools_for_mode("readonly", &read_only_builtins).unwrap(),
-            "read,codemode,mcp__*"
+            format!("read,codemode,mcp__*,{UPDATE_STEPS_TOOL}")
         );
         let mut no_codemode = BuiltinPolicy::all_enabled();
         no_codemode.set_enabled(builtin::CODEMODE, false);
         assert_eq!(
             tools_for_mode("smart", &no_codemode).unwrap(),
-            format!("{FULL_TOOLS},mcp__*")
+            format!("{FULL_TOOLS},mcp__*,{UPDATE_STEPS_TOOL}")
         );
         for tool in ["edit", "write", "bash"] {
             assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));

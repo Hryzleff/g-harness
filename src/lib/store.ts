@@ -42,12 +42,21 @@ import {
   type SessionStatus,
 } from "./session-runs";
 import { isUiScale } from "./types";
+import { isTaskTool } from "./activity";
+import {
+  appendTaskOutput,
+  resultTextOf,
+  settleTask,
+  taskOf,
+  type SessionTask,
+} from "./tasks";
 import { composerDefaultsForProject } from "./project-defaults";
 
 type Panel = "mcp" | "templates" | "settings" | null;
 type Theme = "dark" | "light";
 
 const THEME_KEY = "g-harness-theme";
+const SHOW_THINKING_KEY = "g-harness-show-activity-thinking";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -56,6 +65,13 @@ function messageOf(error: unknown): string {
 function initialTheme(): Theme {
   if (typeof window === "undefined") return "dark";
   return window.localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+}
+
+/** Whether the activity block renders the model's thinking. Display only: the
+ * `--thinking` level the model runs with is untouched. */
+function initialShowThinking(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.localStorage.getItem(SHOW_THINKING_KEY) !== "false";
 }
 
 function applyTheme(theme: Theme) {
@@ -132,6 +148,20 @@ function upsertToolCall(toolCalls: ToolCall[], call: ToolCall): ToolCall[] {
     : [...toolCalls, call];
 }
 
+/** Keeps the live output and the start time of a command that is already known. */
+function upsertTask(tasks: SessionTask[], task: SessionTask): SessionTask[] {
+  const index = tasks.findIndex((item) => item.id === task.id);
+  if (index === -1) return [...tasks, task];
+  const next = [...tasks];
+  next[index] = {
+    ...next[index],
+    ...task,
+    output: next[index].output || task.output,
+    startedAt: next[index].startedAt,
+  };
+  return next;
+}
+
 type AppStore = {
   ready: boolean;
   bootError: string | null;
@@ -185,6 +215,14 @@ type AppStore = {
   sessionMcp: string[];
 
   runStates: Runs;
+  /** Commands of each chat: `bash`, `codemode` and external MCP calls. */
+  tasksBySession: Record<string, SessionTask[]>;
+  /** The task the output drawer shows, and whether it is open at all. */
+  openTaskId: string | null;
+  taskDrawerOpen: boolean;
+  taskDrawerWide: boolean;
+  /** Display-only switch for the model's thinking inside the activity block. */
+  showActivityThinking: boolean;
   draft: string;
   attachments: Attachment[];
   search: string;
@@ -268,6 +306,11 @@ type AppStore = {
 
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
+  /** Opens one command in the output drawer, from the pill or a `bash` row. */
+  openTask: (sessionId: string, taskId: string) => void;
+  closeTaskDrawer: () => void;
+  toggleTaskDrawerWide: () => void;
+  setShowActivityThinking: (visible: boolean) => void;
   approveTool: (sessionId: string, approvalId: string, approved: boolean) => Promise<void>;
   /** The approval that blocks this chat, if any. Scoped per session. */
   currentApproval: (id: string) => Approval | null;
@@ -464,6 +507,11 @@ export const useApp = create<AppStore>()((set, get) => ({
   sessionMcp: [],
 
   runStates: {},
+  tasksBySession: {},
+  openTaskId: null,
+  taskDrawerOpen: false,
+  taskDrawerWide: false,
+  showActivityThinking: initialShowThinking(),
   draft: "",
   attachments: [],
   search: "",
@@ -593,6 +641,38 @@ export const useApp = create<AppStore>()((set, get) => ({
   setFilterMcp: (filterMcp) => set({ filterMcp }),
   openPanel: (panel) => set({ panel }),
   closePanel: () => set({ panel: null }),
+
+  openTask: (sessionId, taskId) => {
+    const tasks = get().tasksBySession[sessionId] ?? [];
+    if (!tasks.some((task) => task.id === taskId)) {
+      // A command from an earlier turn is still in the transcript: the drawer
+      // rebuilds it from the call instead of refusing to open.
+      const call = transcriptOf(get(), sessionId)
+        .flatMap((message) => message.toolCalls)
+        .find((item) => item.id === taskId);
+      // An unknown id has nothing to show; an empty drawer would be a lie.
+      if (!call) return;
+      const task = taskOf(call);
+      const rebuilt = settleTask(
+        task,
+        task.status,
+        call.durationMs ?? undefined,
+        resultTextOf(call),
+      );
+      set({
+        tasksBySession: { ...get().tasksBySession, [sessionId]: [...tasks, rebuilt] },
+      });
+    }
+    set({ openTaskId: taskId, taskDrawerOpen: true });
+  },
+  closeTaskDrawer: () => set({ taskDrawerOpen: false }),
+  toggleTaskDrawerWide: () => set({ taskDrawerWide: !get().taskDrawerWide }),
+  setShowActivityThinking: (visible) => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(SHOW_THINKING_KEY, visible ? "true" : "false");
+    }
+    set({ showActivityThinking: visible });
+  },
   toggleTheme: () => {
     const theme = get().theme === "dark" ? "light" : "dark";
     applyTheme(theme);
@@ -1471,6 +1551,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       content: text,
       thinking: null,
       toolCalls: [],
+      timeline: [],
+      steps: [],
       attachments,
       createdAt: now,
       status: "done",
@@ -1482,6 +1564,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       content: "",
       thinking: "",
       toolCalls: [],
+      timeline: [],
+      steps: [],
       attachments: [],
       createdAt: now,
       status: "streaming",
@@ -2089,6 +2173,14 @@ export function handlePiEvent(
     const partial = patchTranscript(get(), sessionId, target, patch);
     if (partial) set(partial);
   };
+  // Commands of this chat. An unchanged list writes nothing, so a stream of
+  // unrelated events never re-renders the task pill.
+  const patchTasks = (update: (tasks: SessionTask[]) => SessionTask[]) => {
+    const before = get().tasksBySession[sessionId] ?? [];
+    const after = update(before);
+    if (after === before) return;
+    set({ tasksBySession: { ...get().tasksBySession, [sessionId]: after } });
+  };
 
   switch (event.type) {
     case "text_delta":
@@ -2108,6 +2200,20 @@ export function handlePiEvent(
         ...message,
         toolCalls: upsertToolCall(message.toolCalls, event.toolCall),
       }));
+      if (isTaskTool(event.toolCall)) {
+        patchTasks((tasks) => upsertTask(tasks, taskOf(event.toolCall)));
+      }
+      break;
+    case "tool_execution_update":
+      patchTasks((tasks) => {
+        const index = tasks.findIndex((task) => task.id === event.toolCallId);
+        // Without its `tool_call_start` there is no title to show: a chunk on
+        // its own is not a task.
+        if (index === -1) return tasks;
+        const next = [...tasks];
+        next[index] = appendTaskOutput(next[index], event.output);
+        return next[index] === tasks[index] ? tasks : next;
+      });
       break;
     case "tool_call_result":
       patchStream((message) => ({
@@ -2123,6 +2229,37 @@ export function handlePiEvent(
             : call,
         ),
       }));
+      patchTasks((tasks) => {
+        const index = tasks.findIndex((task) => task.id === event.toolCallId);
+        if (index === -1) return tasks;
+        const next = [...tasks];
+        next[index] = settleTask(
+          next[index],
+          event.status === "error" ? "error" : "done",
+          event.durationMs,
+          event.result.text ?? null,
+        );
+        return next;
+      });
+      break;
+    case "segment_closed":
+      // `intermediate` moves the streamed text into the chronology, `final`
+      // makes it the answer. `content` never holds both.
+      patchStream((message) =>
+        event.kind === "final"
+          ? { ...message, content: event.text }
+          : {
+              ...message,
+              content: "",
+              timeline: [
+                ...(message.timeline ?? []),
+                { text: event.text, afterTools: event.afterTools },
+              ],
+            },
+      );
+      break;
+    case "steps_updated":
+      patchStream((message) => ({ ...message, steps: event.steps }));
       break;
     case "tool_approval_request":
       // `applyPiEvent` already stored the approval in this session's run; the

@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  Brain,
   Check,
   ChevronDown,
   Copy,
@@ -19,7 +18,6 @@ import {
   CollapsibleTrigger,
 } from "@/components/reui/collapsible";
 import { isImageAttachment } from "@/lib/api";
-import { groupToolCalls, toToolItem } from "@/lib/group-tool-calls";
 import { parseLearningProposal } from "@/lib/learning-proposal";
 import {
   buildSelectedProposalJson,
@@ -29,12 +27,11 @@ import {
   type LearningSelection,
 } from "@/lib/learning-proposal-selection";
 import { useApp } from "@/lib/store";
-import { summarizeToolFooter } from "@/lib/tool-footer";
 import type { ChatMessage } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
+import { ActivityBlock } from "./activity-block";
 import { Markdown } from "./markdown";
-import { ReadGroupCard } from "./read-group-card";
-import { ToolCallCard } from "./tool-call-card";
+import { StepsCard } from "./steps-card";
 
 export function MessageItem({
   message,
@@ -148,7 +145,6 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const parsedProposal = proposalResult?.status === "valid" ? proposalResult : null;
   const invalidProposal = proposalResult?.status === "invalid" ? proposalResult : null;
   const displayContent = (proposalResult?.displayContent ?? content).trim();
-  const toolFooter = !streaming && content ? summarizeToolFooter(message.toolCalls) : null;
   const errorText = message.error || content;
   // A turn that failed mid-stream still has an answer to show: render the text
   // and the failure note instead of replacing the whole message with the error.
@@ -228,33 +224,12 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </button>
         </div>
 
-        {thinking ? (
-          <Collapsible defaultOpen={false} className="mb-2">
-            <div className="overflow-hidden rounded-md border border-dashed border-border/70 bg-muted/10">
-              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-[0.8125rem] text-muted-foreground transition-colors hover:text-foreground">
-                <Brain className="size-4 text-muted-foreground/60" />
-                <span>Размышление</span>
-                {streaming ? (
-                  <span className="size-1 animate-pulse-dot rounded-full bg-info" />
-                ) : null}
-                <ChevronDown className="ml-auto size-4 text-muted-foreground/50" />
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <div className="max-h-[240px] overflow-y-auto border-t border-dashed border-border/60 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-muted-foreground/85">
-                  {thinking}
-                </div>
-              </CollapsibleContent>
-            </div>
-          </Collapsible>
-        ) : null}
+        {message.steps.length > 0 ? <StepsCard steps={message.steps} /> : null}
 
-        {groupToolCalls(message.toolCalls.map(toToolItem)).map((group) =>
-          group.kind === "read-group" ? (
-            <ReadGroupCard key={`read-group-${group.items[0].toolCall.id}`} items={group.items} />
-          ) : (
-            <ToolCallCard key={group.item.toolCall.id} call={group.item.toolCall} />
-          ),
-        )}
+        <ActivityBlock
+          message={thinking ? { ...message, thinking } : message}
+          streaming={streaming}
+        />
 
         {showBody ? <Markdown content={displayContent} sessionId={message.sessionId} /> : null}
 
@@ -454,16 +429,6 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                 {proposalError}
               </div>
             ) : null}
-          </div>
-        ) : null}
-
-        {toolFooter ? (
-          <div className="mt-2.5 flex items-center gap-3 text-xs text-muted-foreground/45">
-            <span className="flex items-center gap-1">
-              <span className="size-1 rounded-full bg-success/60" />
-              {toolFooter.label}
-            </span>
-            <span className="font-mono">{toolFooter.countText}</span>
           </div>
         ) : null}
       </div>

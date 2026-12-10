@@ -91,6 +91,15 @@ pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Everything a finished turn persists on its assistant row. `content` is the
+/// final answer; the intermediate segments live in `timeline`.
+pub struct MessageWrite<'a> {
+    pub content: &'a str,
+    pub thinking: Option<&'a str>,
+    pub status: &'a str,
+    pub timeline: &'a [TimelineSegment],
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
     /// G Harness' own configuration directory: the parent of `g-harness.db`.
@@ -179,6 +188,8 @@ impl Db {
                 content     TEXT NOT NULL DEFAULT '',
                 thinking    TEXT,
                 attachments TEXT NOT NULL DEFAULT '[]',
+                timeline_json TEXT NOT NULL DEFAULT '[]',
+                steps_json  TEXT NOT NULL DEFAULT '[]',
                 status      TEXT NOT NULL DEFAULT 'done',
                 created_at  TEXT NOT NULL
             );
@@ -501,6 +512,18 @@ impl Db {
         if !column_exists(&conn, "mcp_configs", "exposure") {
             conn.execute(
                 "ALTER TABLE mcp_configs ADD COLUMN exposure TEXT NOT NULL DEFAULT 'direct'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "messages", "timeline_json") {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN timeline_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !column_exists(&conn, "messages", "steps_json") {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]'",
                 [],
             )?;
         }
@@ -974,7 +997,8 @@ impl Db {
     pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, AppError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, role, content, thinking, attachments, status, created_at
+            "SELECT id, session_id, role, content, thinking, attachments, timeline_json, steps_json,
+                    status, created_at
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
         let mut messages = stmt
@@ -1115,23 +1139,35 @@ impl Db {
             content: content.to_string(),
             thinking: thinking.map(str::to_string),
             tool_calls: Vec::new(),
+            timeline: Vec::new(),
+            steps: Vec::new(),
             attachments: attachments.to_vec(),
             created_at: now,
             status: status.to_string(),
         })
     }
 
-    pub fn update_message(
-        &self,
-        id: &str,
-        content: &str,
-        thinking: Option<&str>,
-        status: &str,
-    ) -> Result<(), AppError> {
+    /// The whole row a finished turn writes: answer, thinking, status and the
+    /// chronology of intermediate segments. One writer, so the answer can never
+    /// be persisted without the timeline it was cut out of.
+    pub fn update_message(&self, id: &str, write: MessageWrite<'_>) -> Result<(), AppError> {
+        let timeline = serde_json::to_string(write.timeline)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE messages SET content = ?2, thinking = ?3, status = ?4 WHERE id = ?1",
-            params![id, content, thinking, status],
+            "UPDATE messages SET content = ?2, thinking = ?3, status = ?4, timeline_json = ?5
+             WHERE id = ?1",
+            params![id, write.content, write.thinking, write.status, timeline],
+        )?;
+        Ok(())
+    }
+
+    /// Stores the checklist the model wrote with `update_steps` for one turn.
+    pub fn set_message_steps(&self, id: &str, steps: &[PlanStep]) -> Result<(), AppError> {
+        let steps = serde_json::to_string(steps)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE messages SET steps_json = ?2 WHERE id = ?1",
+            params![id, steps],
         )?;
         Ok(())
     }
@@ -2347,6 +2383,8 @@ fn parse_applied_report(
 
 fn row_to_message(row: &Row<'_>) -> rusqlite::Result<ChatMessage> {
     let attachments: String = row.get("attachments")?;
+    let timeline: String = row.get("timeline_json")?;
+    let steps: String = row.get("steps_json")?;
     Ok(ChatMessage {
         id: row.get("id")?,
         session_id: row.get("session_id")?,
@@ -2354,6 +2392,10 @@ fn row_to_message(row: &Row<'_>) -> rusqlite::Result<ChatMessage> {
         content: row.get("content")?,
         thinking: row.get("thinking")?,
         tool_calls: Vec::new(),
+        // A row written by an older build has no chronology: it degrades to the
+        // tool calls it does have, which is exactly what it used to show.
+        timeline: serde_json::from_str(&timeline).unwrap_or_default(),
+        steps: serde_json::from_str(&steps).unwrap_or_default(),
         attachments: serde_json::from_str(&attachments).unwrap_or_default(),
         created_at: row.get("created_at")?,
         status: row.get("status")?,
@@ -2746,6 +2788,69 @@ mod tests {
         );
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_finished_turn_keeps_its_timeline_and_its_checklist() {
+        // The chronology has to survive a reload and a chat switch: it is read
+        // back from the same row the answer lives on, not kept in memory.
+        let db = Db::open_in_memory().expect("db");
+        let session = db
+            .insert_session(&NewSession {
+                title: "Timeline",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("session");
+        let assistant = db
+            .insert_message(&session.id, "assistant", "", None, &[], "streaming")
+            .expect("assistant");
+        let steps = vec![
+            PlanStep {
+                title: "Read the contract".into(),
+                status: "done".into(),
+            },
+            PlanStep {
+                title: "Fix the bridge".into(),
+                status: "in_progress".into(),
+            },
+        ];
+        let timeline = vec![
+            TimelineSegment {
+                text: "I will inspect the file first.".into(),
+                after_tools: 1,
+            },
+            TimelineSegment {
+                text: "Now the tests.".into(),
+                after_tools: 2,
+            },
+        ];
+
+        db.set_message_steps(&assistant.id, &steps).expect("steps");
+        db.update_message(
+            &assistant.id,
+            MessageWrite {
+                content: "The file is valid.",
+                thinking: Some("checked the header"),
+                status: "done",
+                timeline: &timeline,
+            },
+        )
+        .expect("settle");
+
+        let read = db
+            .messages(&session.id)
+            .expect("messages")
+            .into_iter()
+            .rfind(|message| message.role == "assistant")
+            .expect("assistant row");
+        assert_eq!(read.content, "The file is valid.");
+        assert_eq!(read.timeline, timeline);
+        assert_eq!(read.steps, steps);
     }
 
     #[test]
@@ -3465,12 +3570,28 @@ mod tests {
         assert!(!db.has_settled_turn(&session.id).expect("streaming"));
 
         // A failed or stopped turn produced no replayable context.
-        db.update_message(&assistant.id, "boom", None, "error")
-            .expect("error row");
+        db.update_message(
+            &assistant.id,
+            MessageWrite {
+                content: "boom",
+                thinking: None,
+                status: "error",
+                timeline: &[],
+            },
+        )
+        .expect("error row");
         assert!(!db.has_settled_turn(&session.id).expect("error"));
 
-        db.update_message(&assistant.id, "answer", None, "done")
-            .expect("done row");
+        db.update_message(
+            &assistant.id,
+            MessageWrite {
+                content: "answer",
+                thinking: None,
+                status: "done",
+                timeline: &[],
+            },
+        )
+        .expect("done row");
         assert!(db.has_settled_turn(&session.id).expect("done"));
 
         // Another chat is judged on its own history.

@@ -181,14 +181,34 @@ export type ToolCall = {
   createdAt: string;
 };
 
+/** One intermediate text segment of a turn, with the tool count it followed. */
+export type TimelineSegment = {
+  text: string;
+  afterTools: number;
+};
+
+export const STEP_STATUSES = ["pending", "in_progress", "done", "failed", "skipped"] as const;
+export type StepStatus = (typeof STEP_STATUSES)[number];
+
+/** One item of the live checklist the model writes through `update_steps`. */
+export type PlanStep = {
+  title: string;
+  status: StepStatus | string;
+};
+
 export type ChatMessage = {
   id: string;
   sessionId: string;
   role: "user" | "assistant";
+  /** The final answer only; intermediate steps live in `timeline`. */
   content: string;
   error?: string | null;
   thinking?: string | null;
   toolCalls: ToolCall[];
+  /** Chronology of the turn: intermediate text segments in order. */
+  timeline: TimelineSegment[];
+  /** Last checklist the model wrote for this turn. */
+  steps: PlanStep[];
   attachments: Attachment[];
   createdAt: string;
   status: "streaming" | "done" | "error" | "stopped" | string;
@@ -440,6 +460,18 @@ export type PiEvent =
       status: string;
       durationMs: number;
     }
+  /**
+   * One assistant message of the turn ended. `intermediate` moves the streamed
+   * text into the activity timeline, `final` makes it the answer.
+   */
+  | {
+      type: "segment_closed";
+      kind: "intermediate" | "final";
+      text: string;
+      afterTools: number;
+    }
+  /** The model rewrote its checklist through `update_steps`. */
+  | { type: "steps_updated"; steps: PlanStep[] }
   | { type: "tool_approval_request"; approvalId: string; title: string; message: string }
   | { type: "tool_execution_update"; toolCallId: string; output: string }
   | { type: "error"; message: string }
