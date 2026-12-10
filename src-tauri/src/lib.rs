@@ -59,6 +59,8 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db = Db::open(&data_dir.join("g-harness.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            skills::seed_builtin_skills(&db, &data_dir)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
             let runtime_dir = data_dir.join("runtime");
             std::fs::create_dir_all(&runtime_dir)?;
             if let Ok(resource_dir) = app.path().resource_dir() {

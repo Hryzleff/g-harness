@@ -68,4 +68,23 @@ describe("markdown pipeline smoke", () => {
     expect(streaming).toContain("Mermaid");
     expect(render("```mermaid\ngraph TD; A-->B\n```")).toContain("mermaid-svg");
   });
+
+  it("renders fenced openui blocks progressively while streaming and interactively when closed", () => {
+    const program = [
+      'root = Card([kpis, btn], "Q4 Summary", "Live metrics")',
+      'kpis = Stack([rev], "horizontal", "md")',
+      'rev = Metric("Revenue", "$1.42M", "+14%", "success")',
+      'btn = Button("Drill down", @ToAssistant("Show EMEA"), "default")',
+    ].join("\n");
+
+    const closed = render("```openui\n" + program + "\n```");
+    expect(closed).toContain("Q4 Summary");
+    expect(closed).toContain("$1.42M");
+    expect(closed).toContain("Drill down");
+
+    // Open fence streams progressively instead of hiding behind a source-only wall.
+    const streaming = render('```openui\nroot = Card([rev], "Live Card")\nrev = Metric("Rev", "42');
+    expect(streaming).toContain("Live Card");
+    expect(streaming).toContain("42");
+  });
 });

@@ -726,6 +726,30 @@ fn meta_value(meta: &[(String, String)], key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+const BUILTIN_INTERACTIVE_UI_SLUG: &str = "interactive-ui";
+const BUILTIN_INTERACTIVE_UI_SKILL: &str =
+    include_str!("../resources/skills/interactive-ui/SKILL.md");
+
+/// Seeds bundled global skills once per database so users get progressive
+/// on-demand capabilities (such as Interactive UI) out of the box without ever
+/// overwriting or resurrecting a skill they later customize or delete.
+pub fn seed_builtin_skills(db: &crate::db::Db, config_dir: &Path) -> Result<(), AppError> {
+    let marker = format!("builtin_skill_seeded:{BUILTIN_INTERACTIVE_UI_SLUG}");
+    if db.get_setting(&marker)?.is_some() {
+        return Ok(());
+    }
+    let skill_path = global_skills_dir(config_dir)
+        .join(BUILTIN_INTERACTIVE_UI_SLUG)
+        .join("SKILL.md");
+    if !skill_path.exists() {
+        atomic_write(&skill_path, BUILTIN_INTERACTIVE_UI_SKILL)?;
+    }
+    let id = format!("global:{BUILTIN_INTERACTIVE_UI_SLUG}");
+    db.set_global_skill_enabled(&id, true)?;
+    db.set_setting(&marker, "1")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,6 +760,44 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn seed_builtin_skills_installs_once_and_respects_user_delete_or_disable() {
+        let config = temp_dir("gh-seed-builtin-skill");
+        let db = Db::open(&config.join("g-harness.db")).expect("db");
+
+        seed_builtin_skills(&db, &config).expect("first seed");
+        let skill_path = config
+            .join("skills")
+            .join(BUILTIN_INTERACTIVE_UI_SLUG)
+            .join("SKILL.md");
+        assert!(skill_path.is_file());
+        let discovered = discover(&config, None);
+        let seeded = discovered
+            .iter()
+            .find(|skill| skill.id == "global:interactive-ui")
+            .expect("interactive-ui skill discovered");
+        assert_eq!(seeded.name, "Interactive UI");
+        assert!(db
+            .global_enabled_skill_ids()
+            .expect("enabled")
+            .contains(&"global:interactive-ui".to_string()));
+
+        // User disables and deletes the skill: subsequent startups must not bring it back.
+        db.set_global_skill_enabled("global:interactive-ui", false)
+            .expect("disable");
+        delete(&config, &[], "global:interactive-ui").expect("delete");
+        assert!(!skill_path.exists());
+
+        seed_builtin_skills(&db, &config).expect("second seed");
+        assert!(!skill_path.exists());
+        assert!(!db
+            .global_enabled_skill_ids()
+            .expect("enabled")
+            .contains(&"global:interactive-ui".to_string()));
+
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     fn insert_project(db: &Db, folder: &Path) -> Project {

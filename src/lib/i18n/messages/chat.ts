@@ -170,6 +170,11 @@ export const chatMessages = defineMessages({
     "markdown.mermaidError": "Failed to render Mermaid diagram",
     "markdown.htmlPreviewTitle": "HTML preview",
     "markdown.openPath": "Open {path}",
+    "markdown.openuiLabel": "Interactive UI",
+    "markdown.openuiError": "Failed to render interactive UI",
+    "markdown.openuiBlockedUrl": "Blocked unsafe link URL",
+    "markdown.openuiSessionBusy": "Wait for the current response to finish first",
+    "markdown.openuiInactiveSession": "Switch to this chat to run its action",
 
     // Message item
     "message.userInitialsFallback": "Me",
@@ -442,6 +447,11 @@ export const chatMessages = defineMessages({
     "markdown.mermaidError": "Не удалось отрендерить Mermaid",
     "markdown.htmlPreviewTitle": "HTML-превью",
     "markdown.openPath": "Открыть {path}",
+    "markdown.openuiLabel": "Интерактивный UI",
+    "markdown.openuiError": "Не удалось отрендерить интерактивный UI",
+    "markdown.openuiBlockedUrl": "Небезопасная ссылка заблокирована",
+    "markdown.openuiSessionBusy": "Дождитесь завершения текущего ответа",
+    "markdown.openuiInactiveSession": "Откройте этот чат, чтобы выполнить действие",
 
     // Message item
     "message.userInitialsFallback": "Я",

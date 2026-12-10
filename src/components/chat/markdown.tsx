@@ -29,6 +29,7 @@ import {
 } from "@/lib/markdown-safety";
 import { fileLinkTarget, remarkFilePaths } from "@/lib/remark-file-paths";
 import { cn, copyText } from "@/lib/utils";
+import { OpenUiBlock } from "./openui-block";
 
 const LANGUAGE_LABELS: Record<string, string> = {
   sql: "SQL",
@@ -43,6 +44,8 @@ const LANGUAGE_LABELS: Record<string, string> = {
   sh: "Shell",
   mermaid: "Mermaid",
   html: "HTML",
+  openui: "Interactive UI",
+  "openui-lang": "Interactive UI",
 };
 
 function flattenText(node: ReactNode): string {
@@ -150,6 +153,7 @@ function CodeSource({ code }: { code: string }) {
  * pure waste. The preview appears once the fence closes.
  */
 const StreamingMarkdownContext = createContext(false);
+const MarkdownSessionContext = createContext("");
 
 /** Source view of a preview block whose fence is still streaming in. */
 function StreamingFence({ label, code }: { label: string; code: string }) {
@@ -283,6 +287,8 @@ function HtmlBlock({ code }: { code: string }) {
 
 function PreBlock({ children }: { children?: ReactNode }) {
   const { t } = useT();
+  const streaming = useContext(StreamingMarkdownContext);
+  const sessionId = useContext(MarkdownSessionContext);
   const child = Array.isArray(children)
     ? children.find((item) => isValidElement(item))
     : isValidElement(children)
@@ -295,6 +301,9 @@ function PreBlock({ children }: { children?: ReactNode }) {
 
   if (language === "mermaid") return <MermaidBlock code={code} />;
   if (language === "html") return <HtmlBlock code={code} />;
+  if (language === "openui" || language === "openui-lang") {
+    return <OpenUiBlock code={code} streaming={streaming} sessionId={sessionId} />;
+  }
 
   const languageLabel =
     language === "text" ? t("markdown.lang.text") : (LANGUAGE_LABELS[language] ?? language);
@@ -403,15 +412,17 @@ export function Markdown({
   const components = useMemo(() => componentsFor(sessionId, t), [sessionId, t]);
   return (
     <div className={cn("markdown", className)}>
-      <StreamingMarkdownContext.Provider value={!fenceClosed}>
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkFilePaths]}
-          rehypePlugins={rehypePlugins}
-          components={components}
-        >
-          {content}
-        </ReactMarkdown>
-      </StreamingMarkdownContext.Provider>
+      <MarkdownSessionContext.Provider value={sessionId}>
+        <StreamingMarkdownContext.Provider value={!fenceClosed}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm, remarkFilePaths]}
+            rehypePlugins={rehypePlugins}
+            components={components}
+          >
+            {content}
+          </ReactMarkdown>
+        </StreamingMarkdownContext.Provider>
+      </MarkdownSessionContext.Provider>
     </div>
   );
 }
