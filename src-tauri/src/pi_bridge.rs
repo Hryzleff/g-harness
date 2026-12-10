@@ -653,16 +653,7 @@ fn pi_version(binary: &Path, agent_dir: &Path) -> Option<String> {
 /// Runs `pi --version` with the same environment its RPC children get, so the
 /// probe fails for the same reasons a turn would. `Ok` carries the version;
 /// `Err` carries the stderr tail (or the spawn error) that explains the failure.
-fn pi_probe(binary: &Path, agent_dir: &Path) -> Result<String, String> {
-    if let Err(error) = checked_pi_arg(binary.as_os_str()) {
-        return Err(error.to_string());
-    }
-    if let Err(error) = std::fs::create_dir_all(agent_dir) {
-        return Err(format!(
-            "Could not create agent dir {}: {error}",
-            agent_dir.display()
-        ));
-    }
+fn build_probe_command(binary: &Path, agent_dir: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(binary);
     #[cfg(windows)]
     {
@@ -676,11 +667,23 @@ fn pi_probe(binary: &Path, agent_dir: &Path) -> Result<String, String> {
     }
     apply_spawn_env_std(&mut command);
     apply_hermetic_env(&mut command, agent_dir);
+    command.arg("--version");
+    command
+}
 
-    let output = command
-        .arg("--version")
-        .output()
-        .map_err(|error| error.to_string())?;
+fn pi_probe(binary: &Path, agent_dir: &Path) -> Result<String, String> {
+    if let Err(error) = checked_pi_arg(binary.as_os_str()) {
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::create_dir_all(agent_dir) {
+        return Err(format!(
+            "Could not create agent dir {}: {error}",
+            agent_dir.display()
+        ));
+    }
+    let mut command = build_probe_command(binary, agent_dir);
+
+    let output = command.output().map_err(|error| error.to_string())?;
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !output.status.success() {
         return Err(if stderr.is_empty() {
@@ -815,7 +818,7 @@ pub fn detect_status_for(db: &Db, connection_id: &str, agent_dir: &Path) -> PiSt
             binary_path: Some(path.display().to_string()),
             version: Some(version),
             mode: "rpc".into(),
-            detail: "pi is ready: RPC mode, MCP tools, and JSONL streaming".into(),
+            detail: "Agent engine is ready".into(),
         },
         Err(error) => PiStatus {
             installed: true,
@@ -1821,14 +1824,7 @@ fn prepare_agent(
         .unwrap_or(fallback_dir);
 
     let native = crate::provider_presets::is_native_protocol(&model.protocol);
-    let agent_auth = agent_dir.join("auth.json");
-    if model.protocol == crate::provider_presets::OAUTH_PROTOCOL {
-        crate::auth_store::copy_managed_to(&agent_dir, config_dir)?;
-    } else {
-        // A previous OAuth connection on the same chat must not keep steering a
-        // native key or a custom endpoint through a stale stored credential.
-        let _ = std::fs::remove_file(&agent_auth);
-    }
+    prepare_agent_auth(&agent_dir, config_dir, &model.protocol)?;
     let (provider, api, base_url, api_key_env) = spawn_identity(model);
     let pi_model_id = model_id.to_string();
 
@@ -2043,28 +2039,24 @@ fn apply_extension_args(
     Ok(())
 }
 
-/// Spawn one `pi --mode rpc` process, register it under `session_id` and start
-/// its writer and reader tasks. Session-file verification is the caller's job: a
-/// warm spare is probed but is not bound to a chat yet.
-async fn spawn_pi(
-    app: &AppHandle,
-    session_id: &str,
-    plan: PreparedTurn,
-) -> Result<Arc<PiRuntime>, AppError> {
-    let state = app.state::<AppState>();
-    let pool = state.pool.clone();
-    let bridge = state.bridge.clone();
-    pi_pool::ensure_reaper(&pool, &bridge);
+fn prepare_agent_auth(agent_dir: &Path, config_dir: &Path, protocol: &str) -> Result<(), AppError> {
+    let agent_auth = agent_dir.join("auth.json");
+    if protocol == crate::provider_presets::OAUTH_PROTOCOL {
+        crate::auth_store::copy_managed_to(agent_dir, config_dir)?;
+    } else {
+        // A previous OAuth connection on the same chat must not keep steering a
+        // native key or a custom endpoint through a stale stored credential.
+        let _ = std::fs::remove_file(&agent_auth);
+    }
+    Ok(())
+}
 
-    let binary = binary_path().ok_or_else(|| {
-        AppError::Other(missing_pi_detail(
-            pi_bin().as_deref(),
-            None,
-            &probe_agent_dir(state.db.config_dir()),
-        ))
-    })?;
+fn build_pooled_rpc_command(
+    binary: &Path,
+    plan: &PreparedTurn,
+) -> Result<tokio::process::Command, AppError> {
     checked_pi_arg(binary.as_os_str())?;
-    let mut command = pi_command(&binary);
+    let mut command = pi_command(binary);
     // Same environment as `/btw` and the version probe: login-shell PATH (so
     // `node`/`npx`/`uvx` resolve for pi and the stdio MCP servers it starts)
     // plus the proxy overlay with the loopback bypass.
@@ -2141,6 +2133,30 @@ async fn spawn_pi(
     if let Some(env) = &plan.prepared.api_key_env {
         command.env(env, &plan.prepared.api_key);
     }
+    Ok(command)
+}
+
+/// Spawn one `pi --mode rpc` process, register it under `session_id` and start
+/// its writer and reader tasks. Session-file verification is the caller's job: a
+/// warm spare is probed but is not bound to a chat yet.
+async fn spawn_pi(
+    app: &AppHandle,
+    session_id: &str,
+    plan: PreparedTurn,
+) -> Result<Arc<PiRuntime>, AppError> {
+    let state = app.state::<AppState>();
+    let pool = state.pool.clone();
+    let bridge = state.bridge.clone();
+    pi_pool::ensure_reaper(&pool, &bridge);
+
+    let binary = binary_path().ok_or_else(|| {
+        AppError::Other(missing_pi_detail(
+            pi_bin().as_deref(),
+            None,
+            &probe_agent_dir(state.db.config_dir()),
+        ))
+    })?;
+    let mut command = build_pooled_rpc_command(&binary, &plan)?;
 
     let mut child = command.spawn()?;
     let stderr = child.stderr.take();
@@ -3719,6 +3735,61 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
     Ok(())
 }
 
+fn build_side_question_command(
+    binary: &Path,
+    prepared: &PreparedAgent,
+    model_base_url: &str,
+    thinking_level: &str,
+) -> Result<tokio::process::Command, AppError> {
+    checked_pi_arg(binary.as_os_str())?;
+    let mut command = pi_command(binary);
+    // `/btw` is a real turn from pi's point of view: same PATH, same proxy,
+    // same owned agent dir.
+    apply_spawn_env(&mut command);
+    command.env("PI_CODING_AGENT_DIR", &prepared.agent_dir);
+    command
+        .arg("--mode")
+        .arg("rpc")
+        .arg("--no-session")
+        .arg("--no-builtin-tools")
+        .arg("--thinking");
+    push_pi_arg(&mut command, thinking_level)?;
+    command
+        .arg("--no-extensions")
+        .arg("--no-mcp")
+        .arg("--no-skills")
+        .arg("--no-prompt-templates");
+    apply_read_only_tools(&mut command);
+    if let Some(prompts_dir) = &prepared.prompts_dir {
+        command.arg("--prompt-template");
+        push_pi_arg(&mut command, prompts_dir.as_os_str())?;
+    }
+    command.arg("--no-context-files").arg("--no-approve");
+    command.arg("--agent-dir");
+    push_pi_arg(&mut command, prepared.agent_dir.as_os_str())?;
+    command.arg("--provider");
+    push_pi_arg(&mut command, &prepared.provider)?;
+    command.arg("--model");
+    push_pi_arg(&mut command, &prepared.pi_model_id)?;
+    command.arg("--system-prompt");
+    push_pi_arg(&mut command, prepared.system_prompt.as_os_str())?;
+    command
+        .current_dir(&prepared.work_dir)
+        .env("PI_MODEL_ID", &prepared.pi_model_id)
+        .env("PI_MODEL_ENDPOINT", model_base_url)
+        .env("PI_MODEL_API", prepared.api)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    command.env("PI_LLM_API_KEY", &prepared.api_key);
+    if let Some(env) = &prepared.api_key_env {
+        command.env(env, &prepared.api_key);
+    }
+    Ok(command)
+}
+
 /// `/btw` uses a one-shot pi process and never touches the main history.
 pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppError> {
     let db = ctx.app.state::<AppState>().db.clone();
@@ -3779,52 +3850,8 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
             &probe_agent_dir(db.config_dir()),
         ))
     })?;
-    checked_pi_arg(binary.as_os_str())?;
-    let mut command = pi_command(&binary);
-    // `/btw` is a real turn from pi's point of view: same PATH, same proxy,
-    // same owned agent dir.
-    apply_spawn_env(&mut command);
-    command.env("PI_CODING_AGENT_DIR", &prepared.agent_dir);
-    command
-        .arg("--mode")
-        .arg("rpc")
-        .arg("--no-session")
-        .arg("--no-builtin-tools")
-        .arg("--thinking");
-    push_pi_arg(&mut command, &ctx.thinking_level)?;
-    command
-        .arg("--no-extensions")
-        .arg("--no-mcp")
-        .arg("--no-skills")
-        .arg("--no-prompt-templates");
-    apply_read_only_tools(&mut command);
-    if let Some(prompts_dir) = &prepared.prompts_dir {
-        command.arg("--prompt-template");
-        push_pi_arg(&mut command, prompts_dir.as_os_str())?;
-    }
-    command.arg("--no-context-files").arg("--no-approve");
-    command.arg("--agent-dir");
-    push_pi_arg(&mut command, prepared.agent_dir.as_os_str())?;
-    command.arg("--provider");
-    push_pi_arg(&mut command, &prepared.provider)?;
-    command.arg("--model");
-    push_pi_arg(&mut command, &prepared.pi_model_id)?;
-    command.arg("--system-prompt");
-    push_pi_arg(&mut command, prepared.system_prompt.as_os_str())?;
-    command
-        .current_dir(&prepared.work_dir)
-        .env("PI_MODEL_ID", &prepared.pi_model_id)
-        .env("PI_MODEL_ENDPOINT", &model.base_url)
-        .env("PI_MODEL_API", prepared.api)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    command.env("PI_LLM_API_KEY", &prepared.api_key);
-    if let Some(env) = &prepared.api_key_env {
-        command.env(env, &prepared.api_key);
-    }
+    let mut command =
+        build_side_question_command(&binary, &prepared, &model.base_url, &ctx.thinking_level)?;
 
     let mut child = command.spawn()?;
     let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -5929,19 +5956,31 @@ mod tests {
     }
 
     #[test]
-    fn oauth_spawn_copies_only_the_managed_auth_file() {
-        let source = include_str!("pi_bridge.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source");
-        assert_eq!(
-            production.matches("auth_store::copy_managed_to").count(),
-            1,
-            "the OAuth spawn must copy the managed file exactly once"
-        );
-        assert!(!production.contains(".pi/agent/auth.json"));
-        assert!(!production.contains("UserProfile"));
+    fn prepare_agent_auth_copies_managed_for_oauth_and_clears_for_non_oauth() {
+        let root = std::env::temp_dir().join(format!("gh-sync-auth-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("config");
+        let agent_dir = root.join("agent");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("openai-codex".into(), json!({ "token": "managed-secret" }));
+        crate::auth_store::write_managed_atomic(&config_dir, &data).unwrap();
+
+        prepare_agent_auth(
+            &agent_dir,
+            &config_dir,
+            crate::provider_presets::OAUTH_PROTOCOL,
+        )
+        .unwrap();
+        let copied = std::fs::read_to_string(agent_dir.join("auth.json")).unwrap();
+        assert!(copied.contains("managed-secret"));
+
+        // Switching to a non-OAuth protocol must remove the stale auth.json.
+        prepare_agent_auth(&agent_dir, &config_dir, "openai-completions").unwrap();
+        assert!(!agent_dir.join("auth.json").exists());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -6053,56 +6092,126 @@ mod tests {
         assert_eq!(value, Some(dir.as_os_str()));
     }
 
-    /// Guards the call sites the unit test above cannot see: the version probe
-    /// and both RPC spawn paths must pin `PI_CODING_AGENT_DIR`.
-    #[test]
-    fn every_pi_spawn_site_pins_the_agent_dir() {
-        let source = include_str!("pi_bridge.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source");
-        let rpc_spawn = ["pi_", "command(&binary)"].concat();
-        let rpc_pin = ["command.env(\"PI_CODING", "_AGENT_DIR\""].concat();
-        let probe_pin = ["apply_hermetic", "_env(&mut command"].concat();
-
-        assert_eq!(
-            production.matches(&rpc_spawn).count(),
-            2,
-            "both RPC spawn sites must build through pi_command"
-        );
-        assert_eq!(
-            production.matches(&rpc_pin).count(),
-            3,
-            "the helper and both RPC spawn sites must pin PI_CODING_AGENT_DIR"
-        );
-        assert_eq!(
-            production.matches(&probe_pin).count(),
-            1,
-            "the version probe must pin PI_CODING_AGENT_DIR"
-        );
+    fn env_value(command: &std::process::Command, key: &str) -> Option<std::ffi::OsString> {
+        command
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
     }
 
-    /// `/btw` has no permission extension, so a loaded MCP server would run
-    /// without a confirmation prompt. The one-shot path must not build or write
-    /// an MCP config, and its prompt must not list servers it cannot use.
     #[test]
-    fn side_questions_never_load_mcp_servers() {
-        let source = include_str!("pi_bridge.rs");
-        let start = source
-            .find("pub async fn run_side_question(")
-            .expect("run_side_question");
-        let rest = &source[start..];
-        let end = rest
-            .find("\nasync fn collect_pi_text(")
-            .expect("the next top-level item");
-        let body = &rest[..end];
-        for forbidden in ["build_pi_mcp_config", "mcp.json", "ctx.servers"] {
-            assert!(
-                !body.contains(forbidden),
-                "side questions must not configure MCP: found {forbidden}"
-            );
-        }
+    fn probe_pooled_and_side_question_commands_pin_agent_dir_and_isolate_mcp() {
+        let root = std::env::temp_dir().join(format!("gh-spawn-cmd-{}", uuid::Uuid::new_v4()));
+        let agent_dir = root.join("agent");
+        let work_dir = root.join("work");
+        let session_dir = root.join("sessions");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let binary = std::path::PathBuf::from("pi");
+
+        // 1. Version probe pins PI_CODING_AGENT_DIR.
+        let probe = build_probe_command(&binary, &agent_dir);
+        assert_eq!(
+            env_value(&probe, "PI_CODING_AGENT_DIR").as_deref(),
+            Some(agent_dir.as_os_str())
+        );
+
+        let prepared = PreparedAgent {
+            agent_dir: agent_dir.clone(),
+            work_dir: work_dir.clone(),
+            provider: "custom_test".into(),
+            pi_model_id: "test-model".into(),
+            api: "openai-completions",
+            api_key: "sk-test".into(),
+            api_key_env: Some("OPENAI_API_KEY".into()),
+            prompts_dir: None,
+            system_prompt: agent_dir.join("system.md"),
+        };
+
+        // 2. Pooled RPC command pins PI_CODING_AGENT_DIR and --agent-dir.
+        let plan = PreparedTurn {
+            model: ModelConnection {
+                id: "conn-1".into(),
+                name: "Test".into(),
+                provider: "custom".into(),
+                protocol: "openai-completions".into(),
+                base_url: "http://127.0.0.1:18080/v1".into(),
+                api_key: "sk-test".into(),
+                api_key_set: true,
+                models: vec!["test-model".into()],
+                default_model_id: Some("test-model".into()),
+                context_window: None,
+                model_metadata: Default::default(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            prepared: PreparedAgent {
+                agent_dir: prepared.agent_dir.clone(),
+                work_dir: prepared.work_dir.clone(),
+                provider: prepared.provider.clone(),
+                pi_model_id: prepared.pi_model_id.clone(),
+                api: prepared.api,
+                api_key: prepared.api_key.clone(),
+                api_key_env: prepared.api_key_env.clone(),
+                prompts_dir: prepared.prompts_dir.clone(),
+                system_prompt: prepared.system_prompt.clone(),
+            },
+            revision: ConfigRevision(1),
+            bootstrap: Bootstrap::Create {
+                session_id: "sess-1".into(),
+                session_dir: session_dir.clone(),
+            },
+            head_lines: 20,
+            tail_lines: 20,
+            effective_context_window: None,
+            thinking_level: "medium".into(),
+            has_mcp: false,
+            tools: READ_ONLY_TOOLS.into(),
+            codemode: false,
+            sandbox_env: vec![],
+            sandbox_paths: sandbox::SandboxPaths {
+                execution_mode: "smart".into(),
+                write_roots: vec![],
+                read_roots: vec![],
+                allowed_files: vec![],
+                deny_roots: vec![],
+                session_id: "sess-1".into(),
+                project_id: None,
+            },
+            masking: masking::MaskingPolicy::default(),
+        };
+        let pooled = build_pooled_rpc_command(&binary, &plan).unwrap();
+        assert_eq!(
+            env_value(pooled.as_std(), "PI_CODING_AGENT_DIR").as_deref(),
+            Some(agent_dir.as_os_str())
+        );
+        let pooled_args: Vec<String> = pooled
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(pooled_args.contains(&"--no-mcp".to_string()));
+        assert!(pooled_args.contains(&"--agent-dir".to_string()));
+
+        // 3. Side-question (`/btw`) command pins PI_CODING_AGENT_DIR and disables MCP/extensions.
+        let btw =
+            build_side_question_command(&binary, &prepared, "http://127.0.0.1:18080/v1", "low")
+                .unwrap();
+        assert_eq!(
+            env_value(btw.as_std(), "PI_CODING_AGENT_DIR").as_deref(),
+            Some(agent_dir.as_os_str())
+        );
+        let btw_args: Vec<String> = btw
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(btw_args.contains(&"--no-mcp".to_string()));
+        assert!(btw_args.contains(&"--no-extensions".to_string()));
+        assert!(btw_args.contains(&"--no-session".to_string()));
+        assert!(!btw_args.iter().any(|a| a == "builtin:mcp"));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

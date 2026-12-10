@@ -1805,7 +1805,7 @@ function RuntimeSection({
             description={pi?.detail}
             control={
               <Badge variant={pi?.mode === "rpc" ? "success" : "warning"} size="xs">
-                {pi?.mode === "rpc" ? "rpc" : "blocked"}
+                {pi?.mode === "rpc" ? t("settings.badge.ready") : t("settings.badge.blocked")}
               </Badge>
             }
           />

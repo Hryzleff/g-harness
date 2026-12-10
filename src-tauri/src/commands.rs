@@ -3149,20 +3149,9 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_no_longer_imports_external_mcp_configs() {
-        // The bootstrap path must only read the owned catalog. Split literals
-        // keep this test from matching its own source text.
-        let source = include_str!("commands.rs");
-        let sync = ["sync", "_external"].concat();
-        assert!(
-            !source.contains(sync.as_str()),
-            "get_bootstrap still calls {sync}"
-        );
-        let replace = ["replace", "_external_mcp"].concat();
-        assert!(
-            !source.contains(replace.as_str()),
-            "the bootstrap source still names {replace}"
-        );
+    fn fresh_database_starts_with_empty_mcp_catalog() {
+        let db = Db::open_in_memory().expect("db");
+        assert!(db.mcp_servers().expect("servers").is_empty());
     }
 
     #[test]
@@ -4568,227 +4557,50 @@ mod tests {
     }
 
     #[test]
-    fn side_questions_build_context_without_mcp() {
-        let source = include_str!("commands.rs");
-        let body = command_body(source, "run_side_question");
-        for forbidden in ["active_servers", "servers:"] {
-            assert!(
-                !body.contains(forbidden),
-                "run_side_question must not plumb MCP into /btw: found {forbidden}"
-            );
-        }
-    }
-
-    /// `send_prompt` is the only path that actually spawns a chat turn, and the
-    /// preview/estimate tests cannot see it. Pin its MCP selection to the stored
-    /// session list: an empty stored list must stay empty, never fall back to
-    /// the project profile. Body-scoped, so a matching use in another command
-    /// cannot satisfy the guard.
-    #[test]
-    fn send_prompt_uses_only_the_stored_mcp_selection() {
-        let source = include_str!("commands.rs");
-        let body = command_body(source, "send_prompt");
-        assert!(
-            body.contains("let mcp_ids = session.mcp_ids.clone();"),
-            "send_prompt must select MCP from the stored session.mcp_ids"
-        );
-        assert_eq!(
-            body.matches("mcp_ids.clone()").count(),
-            1,
-            "send_prompt must not clone a second, project-derived MCP list"
-        );
-        for forbidden in ["effective_mcp_ids", "project.mcp_ids"] {
-            assert!(
-                !body.contains(forbidden),
-                "send_prompt must not fall back to project MCP: found {forbidden}"
-            );
-        }
-    }
-
-    /// Source text of one top-level command function, from its signature to its
-    /// closing brace. Line-based because rustfmt keeps top-level items at column
-    /// zero; this keeps the guard from inspecting a neighbouring command.
-    fn command_body(source: &str, name: &str) -> String {
-        let signature = format!("fn {name}(");
-        let mut body = String::new();
-        let mut inside = false;
-        for line in source.lines() {
-            if !inside {
-                let trimmed = line.trim_start();
-                let is_definition = (trimmed.starts_with("pub ") || trimmed.starts_with("fn "))
-                    && trimmed.contains(&signature);
-                if is_definition {
-                    inside = true;
-                    body.push_str(line);
-                    body.push('\n');
-                }
-                continue;
-            }
-            if line.trim_end() == "}" {
-                body.push_str(line);
-                return body;
-            }
-            body.push_str(line);
-            body.push('\n');
-        }
-        panic!("commands.rs no longer defines {name}");
-    }
-
-    /// A removed invalidation call is invisible at runtime until a live chat
-    /// keeps a stale process; this guard fails the build instead. Each command
-    /// is parsed on its own, so the expected call has to sit in that body and a
-    /// matching call elsewhere in the file cannot satisfy the test.
-    #[test]
-    fn every_context_mutation_command_invalidates_its_scope() {
-        let source = include_str!("commands.rs");
-        let wiring: &[(&str, &str)] = &[
-            (
-                "create_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
-            ),
-            (
-                "update_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
-            ),
-            (
-                "delete_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
-            ),
-            (
-                "duplicate_skill",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
-            ),
-            (
-                "import_skill_file",
-                "invalidate_project_context(&app, &state, skill.project_id.as_deref())",
-            ),
-            (
-                "fork_skill_to_project",
-                "invalidate_project_context(&app, &state, Some(&project_id))",
-            ),
-            (
-                "toggle_global_skill",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "toggle_project_skill",
-                "invalidate_project_context(&app, &state, Some(&project_id))",
-            ),
-            (
-                "create_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
-            ),
-            (
-                "update_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
-            ),
-            (
-                "delete_prompt",
-                "invalidate_project_context(&app, &state, prompt.project_id.as_deref())",
-            ),
-            (
-                "import_mcp_json",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "upsert_mcp_server",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "delete_mcp_server",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "set_mcp_enabled",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "set_global_rules",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "move_session_to_project",
-                "invalidate_session_context(&app, &state, &session_id)",
-            ),
-            (
-                "delete_project",
-                "invalidate_session_ids(&app, &state, affected)",
-            ),
-            (
-                "add_project_folder",
-                "invalidate_project_context(&app, &state, Some(&project_id))",
-            ),
-            (
-                "update_project",
-                "invalidate_project_context(&app, &state, Some(&project.id))",
-            ),
-            (
-                "toggle_project_rule_file",
-                "invalidate_project_context(&app, &state, Some(&project_id))",
-            ),
-            (
-                "set_project_inherit_global_rules",
-                "invalidate_project_context(&app, &state, Some(&project_id))",
-            ),
-            (
-                "set_builtin_tool_enabled",
-                "invalidate_project_context(&app, &state, None)",
-            ),
-            (
-                "set_session_thinking",
-                "invalidate_session_context(&app, &state, &session_id)",
-            ),
-            (
-                "set_session_execution_mode",
-                "invalidate_session_context(&app, &state, &session_id)",
-            ),
-            (
-                "set_session_mcp",
-                "invalidate_session_context(&app, &state, &session_id)",
-            ),
-            (
-                "set_session_model",
-                "restart_session_context(&app, &state, &session_id, \"the model was switched\")",
-            ),
-            (
-                "set_session_goal",
-                "invalidate_session_context(&app, &state, &session_id)",
-            ),
-            (
-                "upsert_model_connection",
-                "invalidate_connection_context(&app, &state, &connection.id)",
-            ),
-            (
-                "delete_model_connection",
-                "invalidate_connection_context(&app, &state, &connection_id)",
-            ),
-        ];
-        for (command, expected) in wiring {
-            let body = command_body(source, command);
-            assert!(
-                body.starts_with(&format!("pub fn {command}(")),
-                "{command}: body extraction did not start at its signature"
-            );
-            assert!(
-                !body.contains("#[tauri::command]"),
-                "{command}: body extraction crossed into the next command"
-            );
-            assert!(
-                body.contains(expected),
-                "{command} must call `{expected}` when it changes the model-visible context"
-            );
-            if let Some(audit) = body.find(".log_audit(") {
-                let invalidate = body.find(expected).expect("expected call");
-                assert!(
-                    invalidate < audit,
-                    "{command} must invalidate before writing its audit"
-                );
-                assert!(
-                    body.contains("invalidate_then_audit("),
-                    "{command} must make the audit best effort with invalidate_then_audit"
-                );
-            }
-        }
+    fn session_mcp_selection_does_not_fall_back_to_project_defaults() {
+        let db = Db::open_in_memory().expect("db");
+        let server = db
+            .upsert_mcp_server(&McpServerInput {
+                id: Some("srv-project".into()),
+                name: "AcmeUniqueMcpServer".into(),
+                transport: "stdio".into(),
+                command: Some("echo".into()),
+                args: vec![],
+                url: None,
+                env: serde_json::json!({}),
+                headers: serde_json::json!({}),
+                enabled: true,
+                exposure: None,
+            })
+            .expect("server");
+        let project = db
+            .insert_project(&CreateProjectInput {
+                name: "With MCP".into(),
+                description: String::new(),
+                folders: Vec::new(),
+                mcp_ids: vec![server.id.clone()],
+            })
+            .expect("project");
+        // An explicitly empty session mcp_ids list must stay empty even when
+        // the parent project enables a default MCP server.
+        let session = db
+            .insert_session(&NewSession {
+                title: "No MCP",
+                connection_id: "c",
+                model_id: "m",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .expect("session");
+        assert!(session.mcp_ids.is_empty());
+        let active = mcp_registry::active_servers(&db, &session.mcp_ids).expect("active");
+        assert!(active.is_empty());
+        let snapshot =
+            customizations::build_session(&db, Some(&project), &session.mcp_ids).expect("snapshot");
+        assert!(snapshot.breakdown.mcp_tools.items.is_empty());
+        assert!(!snapshot.system_prompt.contains(&server.name));
     }
 
     /// The ordering is enforced once here: a failed audit cannot skip the

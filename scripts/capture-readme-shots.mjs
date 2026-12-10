@@ -29,11 +29,17 @@ const OUT = process.env.GH_SHOTS_OUT
   : join(ROOT, "docs", "assets");
 const EXTRA = Boolean(process.env.GH_SHOTS_OUT);
 
+const LIVE_MODEL = process.env.GH_LIVE_MODEL?.trim() || process.env.GH_OLLAMA_MODEL?.trim() || "";
+const LIVE_URL = process.env.GH_LIVE_URL?.trim() || "http://127.0.0.1:11434/v1";
+const LIVE_KEY = process.env.GH_LIVE_KEY_ENV ? process.env[process.env.GH_LIVE_KEY_ENV]?.trim() || "" : "";
 const SHOT = { width: 1440, height: 900 };
 const ICON = { size: 256, inset: 62, canvas: 1024 };
-const MODEL = "mock-model";
+const MODEL = LIVE_MODEL || "mock-model";
+const CONNECTION_NAME = process.env.GH_LIVE_NAME?.trim() || (LIVE_MODEL ? "Ollama" : "Loopback");
 const PROJECT = "Ink & Paper";
-const USER_PROMPT = "Write the release checklist into capture-demo.md";
+const USER_PROMPT = LIVE_MODEL
+  ? "Use the write tool to create release-checklist.md with a 3-item checklist. Remember for this project: always rebuild the release binary before taking UI screenshots because it embeds the frontend. Reply in one short sentence."
+  : "Write the release checklist into capture-demo.md";
 const ASSISTANT_DONE = "Checklist saved to capture-demo.md.";
 
 // Expected paper colours, derived from the same oklch values declared in src/index.css.
@@ -387,20 +393,28 @@ try {
   await page.setViewportSize(SHOT);
 
   // ---- model connection ----
+  const targetUrl = LIVE_MODEL ? LIVE_URL : modelUrl;
   await page.getByText("Connect a model").first().waitFor({ timeout: 30_000 });
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByRole("button", { name: "Custom", exact: true }).click();
-  await page.getByPlaceholder("Ollama Cloud").fill("Loopback");
-  await page.locator("select").nth(0).selectOption("custom");
+  await page.getByPlaceholder("Ollama Cloud").fill(CONNECTION_NAME);
+  const providerId =
+    process.env.GH_LIVE_PROVIDER?.trim() ||
+    (LIVE_MODEL && LIVE_URL.includes("127.0.0.1:11434") ? "ollama" : "custom");
+  await page.locator("select").nth(0).selectOption(providerId);
   await page.locator("select").nth(1).selectOption("openai-completions");
-  await page.getByPlaceholder("https://ollama.com/v1").fill(modelUrl);
+  await page.getByPlaceholder("https://ollama.com/v1").fill(targetUrl);
   await page.getByPlaceholder(/Optional/).fill("128000");
-  await page.getByPlaceholder("sk-...").fill("test-key");
+  if (!LIVE_MODEL) {
+    await page.getByPlaceholder("sk-...").fill("test-key");
+  } else if (LIVE_KEY) {
+    await page.getByPlaceholder("sk-...").fill(LIVE_KEY);
+  }
   const modelInput = page.getByPlaceholder("Add model ID manually");
   await modelInput.fill(MODEL);
   await modelInput.press("Enter");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await page.getByText("Loopback").first().waitFor({ timeout: 20_000 });
+  await page.getByText(CONNECTION_NAME).first().waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: "Close" }).first().click();
 
   // ---- project ----
@@ -415,13 +429,39 @@ try {
   // ---- conversation: a real tool call, then a /learn proposal ----
   await page.locator("#composer-input").fill(USER_PROMPT);
   await page.getByRole("button", { name: "Send" }).click();
-  await page.getByText("requires approval").first().waitFor({ timeout: 60_000 });
+  try {
+    await page.getByText("requires approval").first().waitFor({ timeout: 45_000 });
+  } catch (err) {
+    const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => "");
+    console.error("--- page text at timeout ---\n" + bodyText);
+    throw err;
+  }
   await page.getByRole("button", { name: "Allow" }).click();
-  await page.getByText(ASSISTANT_DONE).first().waitFor({ timeout: 60_000 });
+  if (LIVE_MODEL) {
+    // Wait for the live model turn to settle (Send button re-enabled and no Stop button).
+    await page.waitForFunction(
+      () => !document.querySelector('button[aria-label="Stop"]'),
+      null,
+      { timeout: 120_000 },
+    );
+    await sleep(1000);
+  } else {
+    await page.getByText(ASSISTANT_DONE).first().waitFor({ timeout: 60_000 });
+  }
 
   await page.locator("#composer-input").fill("/learn");
   await page.getByRole("button", { name: "Send" }).click();
-  await page.getByText("Learning proposal").first().waitFor({ timeout: 60_000 });
+  if (LIVE_MODEL) {
+    await page.getByRole("button", { name: /Apply selected/ }).first().waitFor({ timeout: 120_000 });
+    await page.waitForFunction(
+      () => !document.querySelector('button[aria-label="Stop"]'),
+      null,
+      { timeout: 120_000 },
+    );
+    await sleep(800);
+  } else {
+    await page.getByText("Learning proposal").first().waitFor({ timeout: 60_000 });
+  }
 
   // The turn is one collapsed activity block, so the tool call is already one
   // line: no card to collapse before the shot. Assert that it stays closed so a
@@ -432,31 +472,34 @@ try {
     await activityToggle.click();
   }
 
-  // Frame the thread from its first message.
-  await page.evaluate(() => {
+  // Frame the thread: from the top in deterministic mock mode, or scrolled to
+  // the bottom in live mode so the real /learn proposal card is fully visible.
+  await page.evaluate((scrollToBottom) => {
     const list = document.getElementById("message-list");
     if (!list) throw new Error("message list not found");
-    list.scrollTop = 0;
-  });
+    list.scrollTop = scrollToBottom ? list.scrollHeight : 0;
+  }, Boolean(LIVE_MODEL));
   await page.evaluate(() => document.fonts.ready);
   await sleep(500);
 
-  // Nothing may be cut off: the whole thread has to fit above the composer.
-  const listState = await page.evaluate(() => {
-    const list = document.getElementById("message-list");
-    if (!list) throw new Error("message list not found");
-    return { scrollHeight: list.scrollHeight, clientHeight: list.clientHeight };
-  });
-  if (listState.scrollHeight > listState.clientHeight + 1) {
-    throw new Error(
-      `the thread is cut off: content ${listState.scrollHeight}px in a ${listState.clientHeight}px list`,
-    );
-  }
-  const applyButton = page.getByRole("button", { name: /Apply selected/ });
-  if ((await applyButton.count()) === 0) throw new Error("/learn card has no apply button");
-  const applyBox = await applyButton.first().boundingBox();
-  if (!applyBox || applyBox.y + applyBox.height > SHOT.height) {
-    throw new Error(`/learn card is clipped: ${JSON.stringify(applyBox)} in a ${SHOT.height}px viewport`);
+  // Nothing may be cut off in deterministic mock mode; in live mode scroll to show the /learn card cleanly.
+  if (!LIVE_MODEL) {
+    const listState = await page.evaluate(() => {
+      const list = document.getElementById("message-list");
+      if (!list) throw new Error("message list not found");
+      return { scrollHeight: list.scrollHeight, clientHeight: list.clientHeight };
+    });
+    if (listState.scrollHeight > listState.clientHeight + 1) {
+      throw new Error(
+        `the thread is cut off: content ${listState.scrollHeight}px in a ${listState.clientHeight}px list`,
+      );
+    }
+    const applyButton = page.getByRole("button", { name: /Apply selected/ });
+    if ((await applyButton.count()) === 0) throw new Error("/learn card has no apply button");
+    const applyBox = await applyButton.first().boundingBox();
+    if (!applyBox || applyBox.y + applyBox.height > SHOT.height) {
+      throw new Error(`/learn card is clipped: ${JSON.stringify(applyBox)} in a ${SHOT.height}px viewport`);
+    }
   }
   const clipped = await page.evaluate(() => ({
     horizontal: document.documentElement.scrollWidth > window.innerWidth,

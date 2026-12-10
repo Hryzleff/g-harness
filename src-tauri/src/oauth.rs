@@ -312,19 +312,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
             pixel_height: 0,
         })
         .map_err(|error| AppError::Other(format!("PTY allocation failed: {error}")))?;
-    let mut command = pty_command(&binary);
-    let (vars, path) = crate::pi_bridge::spawn_env_pairs();
-    for (key, value) in vars {
-        command.env(key, value);
-    }
-    command.env("PATH", path);
-    command.env("PI_CODING_AGENT_DIR", dir.path());
-    command.env_remove("PI_OFFLINE");
-    command.arg("auth");
-    command.arg("login");
-    command.arg(provider);
-    command.arg("--no-browser");
-    command.cwd(config_dir);
+    let command = build_auth_login_command(&binary, config_dir, dir.path(), provider);
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -495,17 +483,7 @@ pub async fn check_provider_auth(
             &crate::pi_bridge::probe_agent_dir(config_dir),
         ))
     })?;
-    let mut command = crate::pi_bridge::pi_command(&binary);
-    crate::pi_bridge::apply_spawn_env(&mut command);
-    command
-        .env("PI_CODING_AGENT_DIR", dir.path())
-        .env_remove("PI_OFFLINE")
-        .arg("auth")
-        .arg("check")
-        .arg("--provider")
-        .arg(provider)
-        .arg("--json")
-        .stdin(std::process::Stdio::null());
+    let mut command = build_auth_check_command(&binary, dir.path(), provider);
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
         .await
         .map_err(|_| AppError::Other("pi auth check timed out".into()))?
@@ -560,6 +538,47 @@ pub fn submit_value(app: &AppHandle, provider: &str, value: &str) -> Result<(), 
         OAuthEvent::status(provider, "Response sent, waiting for confirmation…"),
     );
     Ok(())
+}
+
+fn build_auth_login_command(
+    binary: &Path,
+    config_dir: &Path,
+    agent_dir: &Path,
+    provider: &str,
+) -> CommandBuilder {
+    let mut command = pty_command(binary);
+    let (vars, path) = crate::pi_bridge::spawn_env_pairs();
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+    command.env("PATH", path);
+    command.env("PI_CODING_AGENT_DIR", agent_dir);
+    command.env_remove("PI_OFFLINE");
+    command.arg("auth");
+    command.arg("login");
+    command.arg(provider);
+    command.arg("--no-browser");
+    command.cwd(config_dir);
+    command
+}
+
+fn build_auth_check_command(
+    binary: &Path,
+    agent_dir: &Path,
+    provider: &str,
+) -> tokio::process::Command {
+    let mut command = crate::pi_bridge::pi_command(binary);
+    crate::pi_bridge::apply_spawn_env(&mut command);
+    command
+        .env("PI_CODING_AGENT_DIR", agent_dir)
+        .env_remove("PI_OFFLINE")
+        .arg("auth")
+        .arg("check")
+        .arg("--provider")
+        .arg(provider)
+        .arg("--json")
+        .stdin(std::process::Stdio::null());
+    command
 }
 
 #[cfg(test)]
@@ -676,14 +695,31 @@ mod tests {
     }
 
     #[test]
-    fn oauth_spawn_pins_the_private_agent_dir() {
-        let source = include_str!("oauth.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source");
-        assert!(production.contains("PI_CODING_AGENT_DIR"));
-        assert!(!production.contains(".pi/agent/auth.json"));
-        assert!(!production.contains("UserProfile"));
+    fn oauth_commands_pin_the_private_agent_dir() {
+        let binary = PathBuf::from("pi");
+        let config_dir = std::env::temp_dir().join("gh-oauth-cfg");
+        let agent_dir = std::env::temp_dir().join("gh-oauth-agent");
+
+        let login = build_auth_login_command(&binary, &config_dir, &agent_dir, "openai-codex");
+        assert_eq!(
+            login.get_env("PI_CODING_AGENT_DIR"),
+            Some(agent_dir.as_os_str())
+        );
+        assert_eq!(
+            login.get_cwd().map(|p| p.as_os_str()),
+            Some(config_dir.as_os_str())
+        );
+
+        let check = build_auth_check_command(&binary, &agent_dir, "openai-codex");
+        let check_std = check.as_std();
+        let agent_env = check_std
+            .get_envs()
+            .find(|(k, _)| *k == "PI_CODING_AGENT_DIR")
+            .and_then(|(_, v)| v);
+        assert_eq!(agent_env, Some(agent_dir.as_os_str()));
+        let args: Vec<&std::ffi::OsStr> = check_std.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("auth")));
+        assert!(args.contains(&std::ffi::OsStr::new("check")));
+        assert!(args.contains(&std::ffi::OsStr::new("openai-codex")));
     }
 }

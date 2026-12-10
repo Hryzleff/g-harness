@@ -216,16 +216,15 @@ mod tests {
     }
 
     #[test]
-    fn managed_path_never_uses_a_home_directory() {
-        let config = PathBuf::from(r"C:\owned\config");
+    fn managed_path_and_copy_stay_inside_config_dir() {
+        let config = temp_dir("gh-auth-isolated-cfg");
+        let agent = temp_dir("gh-auth-isolated-agent");
         assert_eq!(managed_auth_path(&config), config.join("auth.json"));
-        let source = include_str!("auth_store.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source");
-        assert!(!production.contains(".pi/agent/auth.json"));
-        assert!(!production.contains("UserProfile"));
-        assert!(!production.contains("home_dir"));
+        // Without a managed file in config_dir, copy_managed_to must not fall
+        // back to any global/home auth.json.
+        assert!(!copy_managed_to(&agent, &config).unwrap());
+        assert!(!agent.join("auth.json").exists());
+        let _ = std::fs::remove_dir_all(config);
+        let _ = std::fs::remove_dir_all(agent);
     }
 }
