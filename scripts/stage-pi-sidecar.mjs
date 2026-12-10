@@ -120,11 +120,15 @@ function run(command, args, label) {
   }
 }
 
+function isRegularFile(path) {
+  return existsSync(path) && statSync(path).isFile();
+}
+
 function findExtractedRoot(extractDir, binaryName) {
-  if (existsSync(join(extractDir, binaryName))) return extractDir;
+  if (isRegularFile(join(extractDir, binaryName))) return extractDir;
   const nested = join(extractDir, "pi");
-  if (existsSync(join(nested, binaryName))) return nested;
-  throw new Error(`Could not find ${binaryName} inside extracted archive`);
+  if (isRegularFile(join(nested, binaryName))) return nested;
+  throw new Error(`Could not find binary file ${binaryName} inside extracted archive`);
 }
 
 function isHostCompatible(target) {
