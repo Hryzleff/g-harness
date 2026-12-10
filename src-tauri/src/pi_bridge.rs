@@ -992,7 +992,6 @@ struct PreparedTurn {
     effective_context_window: Option<u64>,
     /// Spawn flags kept next to the prepared files they belong to.
     thinking_level: String,
-    execution_mode: String,
     /// Whether the owned mcp.json declares at least one server. Empty configs
     /// start with `--no-mcp`, so the built-in MCP extension never runs.
     has_mcp: bool,
@@ -1078,6 +1077,7 @@ fn prepare_turn_for(
         db.config_dir(),
         &state.runtime_dir,
         &plan.session_id,
+        &plan.execution_mode,
         &plan.project_folders,
         &skill_files,
         &plan.attachment_paths,
@@ -1187,7 +1187,6 @@ fn prepare_turn_for(
         tail_lines,
         effective_context_window,
         thinking_level: plan.thinking_level.clone(),
-        execution_mode: plan.execution_mode.clone(),
         has_mcp,
         tools,
         codemode: codemode_enabled,
@@ -2044,7 +2043,6 @@ async fn spawn_pi(
         .env("PI_MODEL_ENDPOINT", &plan.model.base_url)
         .env("PI_MODEL_API", plan.prepared.api)
         .env("PI_LLM_API_KEY", &plan.prepared.api_key)
-        .env("PI_HARNESS_EXECUTION_MODE", &plan.execution_mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -5715,6 +5713,7 @@ mod tests {
     #[test]
     fn the_system_prompt_matches_the_real_sandbox() {
         let paths = sandbox::SandboxPaths {
+            execution_mode: "smart".into(),
             write_roots: vec![PathBuf::from("C:/project")],
             read_roots: vec![
                 PathBuf::from("C:/project"),

@@ -79,14 +79,19 @@ pub async fn fetch_model_metadata(
     provider: &str,
     model_id: &str,
 ) -> Result<ModelMetadata, AppError> {
+    let mut show_headers: Vec<String> = Vec::new();
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        show_headers.push(format!("Authorization: Bearer {trimmed_key}"));
+    }
     if provider == "ollama" || provider == "ollama-cloud" {
         let url = ollama_show_url(base_url)?;
         let body = serde_json::json!({ "model": model_id }).to_string();
-        let value = curl_json(&url, &[], 5, Some(&body)).await?;
+        let value = curl_json(&url, &show_headers, 5, Some(&body)).await?;
         return Ok(parse_ollama_show(&value));
     }
     let catalog = fetch_model_catalog(base_url, api_key, protocol, provider).await?;
-    Ok(catalog
+    let metadata = catalog
         .into_iter()
         .find(|model| model.id == model_id)
         .map(|model| model.metadata)
@@ -97,7 +102,19 @@ pub async fn fetch_model_metadata(
             };
             metadata.fetched_at = Some(crate::db::now_iso());
             metadata
-        }))
+        });
+    if metadata.context_window.is_none() && protocol == "openai-completions" {
+        if let Ok(url) = ollama_show_url(base_url) {
+            let body = serde_json::json!({ "model": model_id }).to_string();
+            if let Ok(value) = curl_json(&url, &show_headers, 5, Some(&body)).await {
+                let shown = parse_ollama_show(&value);
+                if shown.context_window.is_some() {
+                    return Ok(shown);
+                }
+            }
+        }
+    }
+    Ok(metadata)
 }
 
 /// One best-effort discovery per model. The presence of a metadata entry is the
@@ -719,5 +736,45 @@ mod tests {
             .expect("models");
         server.join().expect("server");
         assert_eq!(ids, vec!["model-a".to_string(), "model-b".to_string()]);
+    }
+
+    #[test]
+    fn custom_openai_connection_falls_back_to_ollama_show_when_models_omit_window() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buffer = [0u8; 2048];
+                let read = stream.read(&mut buffer).expect("read");
+                let req = String::from_utf8_lossy(&buffer[..read]);
+                let body = if req.starts_with("POST /api/show") {
+                    r#"{"model_info":{"deepseek_v41.context_length":1048576},"capabilities":["completion","thinking","vision"]}"#
+                } else {
+                    r#"{"data":[{"id":"deepseek-v4.1-flash:1017"}]}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let meta = runtime
+            .block_on(fetch_model_metadata(
+                &format!("http://127.0.0.1:{port}/v1"),
+                "test-key",
+                "openai-completions",
+                "custom",
+                "deepseek-v4.1-flash:1017",
+            ))
+            .expect("metadata");
+        server.join().expect("server");
+        assert_eq!(meta.context_window, Some(1_048_576));
+        assert_eq!(meta.reasoning, Some(true));
+        assert_eq!(meta.vision, Some(true));
     }
 }

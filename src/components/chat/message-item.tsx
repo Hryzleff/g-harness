@@ -29,6 +29,7 @@ import {
   type LearningSelection,
 } from "@/lib/learning-proposal-selection";
 import { useApp } from "@/lib/store";
+import { summarizeToolFooter } from "@/lib/tool-footer";
 import type { ChatMessage } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime, plural } from "@/lib/utils";
 import { Markdown } from "./markdown";
@@ -147,6 +148,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const parsedProposal = proposalResult?.status === "valid" ? proposalResult : null;
   const invalidProposal = proposalResult?.status === "invalid" ? proposalResult : null;
   const displayContent = (proposalResult?.displayContent ?? content).trim();
+  const toolFooter = !streaming && content ? summarizeToolFooter(message.toolCalls) : null;
   const errorText = message.error || content;
   // A turn that failed mid-stream still has an answer to show: render the text
   // and the failure note instead of replacing the whole message with the error.
@@ -455,16 +457,13 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </div>
         ) : null}
 
-        {!streaming && content && message.toolCalls.length > 0 ? (
+        {toolFooter ? (
           <div className="mt-2.5 flex items-center gap-3 text-xs text-muted-foreground/45">
             <span className="flex items-center gap-1">
               <span className="size-1 rounded-full bg-success/60" />
-              Ответ проверен по MCP-источникам
+              {toolFooter.label}
             </span>
-            <span className="font-mono">
-              {message.toolCalls.length}{" "}
-              {plural(message.toolCalls.length, ["вызов", "вызова", "вызовов"])} MCP
-            </span>
+            <span className="font-mono">{toolFooter.countText}</span>
           </div>
         ) : null}
       </div>

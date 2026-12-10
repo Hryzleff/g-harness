@@ -2101,6 +2101,14 @@ impl Db {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        if let Some(key) = supplied_key {
+            if !key.chars().all(|ch| ch.is_ascii_graphic()) {
+                return Err(AppError::Other(
+                    "API key contains spaces or non-ASCII characters; paste only the raw key"
+                        .into(),
+                ));
+            }
+        }
         let api_key = supplied_key.map(str::to_string).unwrap_or(existing_key);
         let models_json = serde_json::to_string(&models)?;
         let mut metadata: BTreeMap<String, ModelMetadata> =
@@ -3866,5 +3874,29 @@ mod tests {
         assert!(project.builtin_overrides.is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn api_key_rejects_non_ascii_and_internal_whitespace() {
+        let db = Db::open_in_memory().expect("db");
+        for bad in ["sk-test→arrow", "sk-test with space", "sk-test\nline2"] {
+            let err = db
+                .upsert_model_connection(&ModelConnectionInput {
+                    id: None,
+                    name: "Ollama Cloud".into(),
+                    provider: "ollama-cloud".into(),
+                    protocol: "openai-completions".into(),
+                    base_url: "https://ollama.com/v1".into(),
+                    api_key: Some(bad.into()),
+                    models: vec!["deepseek-v4.1-flash:1017".into()],
+                    default_model_id: Some("deepseek-v4.1-flash:1017".into()),
+                    context_window: None,
+                })
+                .expect_err("invalid api key must fail");
+            assert!(
+                err.to_string().contains("non-ASCII") || err.to_string().contains("spaces"),
+                "{bad}: {err}"
+            );
+        }
     }
 }
