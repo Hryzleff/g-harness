@@ -254,7 +254,7 @@ async function expectBackground(page, expected, theme) {
 async function setTheme(page, theme) {
   const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
   if ((theme === "dark") === isDark) return;
-  await page.getByRole("button", { name: "Переключить тему" }).click();
+  await page.getByRole("button", { name: "Switch theme" }).click();
   await page.locator(theme === "dark" ? "html.dark" : "html:not(.dark)").waitFor({ timeout: 5_000 });
   await sleep(250);
 }
@@ -292,14 +292,14 @@ async function captureIcon(page) {
  * picker and the tools popover, the two surfaces the README shot keeps closed.
  */
 async function captureComposerSurface(page, theme) {
-  const picker = page.getByRole("button", { name: /^Модель: / });
+  const picker = page.getByRole("button", { name: /^Model: / });
   await picker.click();
-  await page.getByPlaceholder("Поиск моделей").waitFor({ timeout: 10_000 });
+  await page.getByPlaceholder("Search models").waitFor({ timeout: 10_000 });
   const modelsPath = join(OUT, `shot-models-${theme}.png`);
   await page.screenshot({ path: modelsPath, animations: "disabled" });
   await page.keyboard.press("Escape");
 
-  const tools = page.getByRole("button", { name: /^Инструменты: \d+ активных$/ });
+  const tools = page.getByRole("button", { name: /^Tools: \d+ active$/ });
   await tools.click();
   await page.getByTestId("composer-skills-count").waitFor({ timeout: 10_000 });
   const toolsPath = join(OUT, `shot-tools-${theme}.png`);
@@ -316,7 +316,7 @@ async function captureSidebarSurfaces(page, theme, projectName) {
   await page.screenshot({ path: hoverPath, animations: "disabled" });
 
   await projectRow.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Переименовать" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("menuitem", { name: "Rename" }).waitFor({ timeout: 10_000 });
   const menuPath = join(OUT, `shot-context-menu-${theme}.png`);
   await page.screenshot({ path: menuPath, animations: "disabled" });
   await page.keyboard.press("Escape");
@@ -325,8 +325,8 @@ async function captureSidebarSurfaces(page, theme, projectName) {
   // has a second project to move the chat to.
   const chatRow = page.locator('aside [role="button"]', { hasText: "capture-demo" }).first();
   await chatRow.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Закрепить" }).waitFor({ timeout: 10_000 });
-  const moveItem = page.getByRole("menuitem", { name: "Перенести в проект" });
+  await page.getByRole("menuitem", { name: "Pin" }).waitFor({ timeout: 10_000 });
+  const moveItem = page.getByRole("menuitem", { name: "Move to project" });
   if ((await moveItem.count()) > 0) await moveItem.hover();
   const chatMenuPath = join(OUT, `shot-chat-menu-${theme}.png`);
   await page.screenshot({ path: chatMenuPath, animations: "disabled" });
@@ -348,7 +348,7 @@ async function captureSidebarSurfaces(page, theme, projectName) {
       new MouseEvent("contextmenu", { bubbles: true, clientX: 700, clientY: 320 }),
     );
   });
-  await page.getByRole("menuitem", { name: "Копировать выделенное" }).waitFor({ timeout: 10_000 });
+  await page.getByRole("menuitem", { name: "Copy selection" }).waitFor({ timeout: 10_000 });
   const messageMenuPath = join(OUT, `shot-message-menu-${theme}.png`);
   await page.screenshot({ path: messageMenuPath, animations: "disabled" });
   await page.keyboard.press("Escape");
@@ -387,25 +387,25 @@ try {
   await page.setViewportSize(SHOT);
 
   // ---- model connection ----
-  await page.getByText("Подключите модель").first().waitFor({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Добавить подключение" }).click();
+  await page.getByText("Connect a model").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByRole("button", { name: "Custom", exact: true }).click();
   await page.getByPlaceholder("Ollama Cloud").fill("Loopback");
   await page.locator("select").nth(0).selectOption("custom");
   await page.locator("select").nth(1).selectOption("openai-completions");
   await page.getByPlaceholder("https://ollama.com/v1").fill(modelUrl);
-  await page.getByPlaceholder(/Необязательно/).fill("128000");
+  await page.getByPlaceholder(/Optional/).fill("128000");
   await page.getByPlaceholder("sk-...").fill("test-key");
-  const modelInput = page.getByPlaceholder("Добавить ID модели вручную");
+  const modelInput = page.getByPlaceholder("Add model ID manually");
   await modelInput.fill(MODEL);
   await modelInput.press("Enter");
-  await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
   await page.getByText("Loopback").first().waitFor({ timeout: 20_000 });
-  await page.getByRole("button", { name: "Закрыть" }).first().click();
+  await page.getByRole("button", { name: "Close" }).first().click();
 
   // ---- project ----
-  await page.getByRole("button", { name: "Создать проект" }).click();
-  const projectInput = page.getByPlaceholder("Название проекта");
+  await page.getByRole("button", { name: "Create project" }).click();
+  const projectInput = page.getByPlaceholder("Project name");
   await projectInput.fill(PROJECT);
   await projectInput.press("Enter");
   await page.getByText(PROJECT).first().waitFor({ timeout: 20_000 });
@@ -414,14 +414,14 @@ try {
 
   // ---- conversation: a real tool call, then a /learn proposal ----
   await page.locator("#composer-input").fill(USER_PROMPT);
-  await page.getByRole("button", { name: "Отправить" }).click();
-  await page.getByText("ждёт подтверждения").first().waitFor({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Разрешить" }).click();
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("requires approval").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Allow" }).click();
   await page.getByText(ASSISTANT_DONE).first().waitFor({ timeout: 60_000 });
 
   await page.locator("#composer-input").fill("/learn");
-  await page.getByRole("button", { name: "Отправить" }).click();
-  await page.getByText("Предложение обучения").first().waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Learning proposal").first().waitFor({ timeout: 60_000 });
 
   // The turn is one collapsed activity block, so the tool call is already one
   // line: no card to collapse before the shot. Assert that it stays closed so a
@@ -452,7 +452,7 @@ try {
       `the thread is cut off: content ${listState.scrollHeight}px in a ${listState.clientHeight}px list`,
     );
   }
-  const applyButton = page.getByRole("button", { name: /Применить выбранные/ });
+  const applyButton = page.getByRole("button", { name: /Apply selected/ });
   if ((await applyButton.count()) === 0) throw new Error("/learn card has no apply button");
   const applyBox = await applyButton.first().boundingBox();
   if (!applyBox || applyBox.y + applyBox.height > SHOT.height) {
