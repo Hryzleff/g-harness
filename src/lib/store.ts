@@ -722,7 +722,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       const quotes = already
         ? existing
         : [...existing, { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text }];
-      return { composerContext: { mode, quotes } };
+      const nextMode =
+        mode === "side_question" || state.composerContext?.mode === "side_question"
+          ? "side_question"
+          : "quote";
+      return { composerContext: { mode: nextMode, quotes } };
     });
   },
 

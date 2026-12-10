@@ -2038,6 +2038,33 @@ describe("ui locale", () => {
   });
 });
 
+describe("composerContext quote and side_question transitions", () => {
+  beforeEach(() => {
+    useApp.setState({ composerContext: null });
+  });
+
+  it("keeps side_question mode when appending another quote", () => {
+    useApp.getState().addComposerQuote("first snippet", "side_question");
+    useApp.getState().addComposerQuote("second snippet", "quote");
+    const ctx = useApp.getState().composerContext;
+    expect(ctx?.mode).toBe("side_question");
+    expect(ctx?.quotes.map((q) => q.text)).toEqual(["first snippet", "second snippet"]);
+  });
+
+  it("upgrades quote mode to side_question and clears cleanly when last quote is removed", () => {
+    useApp.getState().addComposerQuote("only quote", "quote");
+    expect(useApp.getState().composerContext?.mode).toBe("quote");
+
+    useApp.getState().addComposerQuote("second", "side_question");
+    expect(useApp.getState().composerContext?.mode).toBe("side_question");
+
+    for (const q of useApp.getState().composerContext?.quotes ?? []) {
+      useApp.getState().removeComposerQuote(q.id);
+    }
+    expect(useApp.getState().composerContext).toBeNull();
+  });
+});
+
 describe("files dropped onto the window", () => {
   const dropped = (name: string, size = 10): Attachment => ({
     name,
