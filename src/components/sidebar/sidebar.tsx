@@ -357,7 +357,7 @@ export function Sidebar() {
               className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
             >
               <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
-                {initials(userName) || "АС"}
+                {initials(userName) || "U"}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium text-foreground">{userName}</div>
@@ -370,9 +370,7 @@ export function Sidebar() {
             <DropdownMenuLabel>Учётная запись</DropdownMenuLabel>
             <div className="px-2 pb-1.5">
               <div className="text-sm font-medium text-foreground">{userName}</div>
-              <div className="mt-0.5 font-mono text-[0.8125rem] text-muted-foreground">
-                a.sokolova@corp.local
-              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{userRole}</div>
             </div>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => openPanel("settings")}>
