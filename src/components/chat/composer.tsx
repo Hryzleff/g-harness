@@ -479,7 +479,7 @@ export function Composer() {
                     title={`${activeConnection?.name ?? t("composer.model.noConnection")} · ${activeModel || "—"}`}
                     className="flex h-8 max-w-[15rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-accent"
                   >
-                    <ProviderIcon id={activeIcon} className="size-3.5 text-muted-foreground" />
+                    <ProviderIcon id={activeIcon} className="size-4 text-foreground/80" />
                     <span className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground/85">
                       {shortModelName(activeModel)}
                     </span>
@@ -518,7 +518,7 @@ export function Composer() {
                       <DropdownMenuLabel className="flex items-center gap-1.5">
                         <ProviderIcon
                           id={group.iconId}
-                          className="size-3.5 text-muted-foreground/70"
+                          className="size-4 text-foreground/85"
                         />
                         <span className="min-w-0 truncate normal-case tracking-normal text-[0.8125rem] font-medium text-foreground/80">
                           {group.connectionName}
@@ -890,7 +890,7 @@ function ModelRow({
         {option.isActive ? <Check className="size-3.5 text-primary" /> : null}
       </span>
       {showProvider ? (
-        <ProviderIcon id={option.iconId} className="size-3.5 text-muted-foreground/70" />
+        <ProviderIcon id={option.iconId} className="size-4 text-foreground/75" />
       ) : null}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[0.8125rem] text-foreground/90">

@@ -461,7 +461,7 @@ export function ModelConnectionsEditor() {
               >
                 <ProviderIcon
                   id={resolveProviderIcon(preset.id, preset.label)}
-                  className="size-4 self-start text-muted-foreground"
+                  className="mt-0.5 size-5 self-start text-foreground/85"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-foreground/90">
@@ -621,7 +621,7 @@ export function ModelConnectionsEditor() {
               >
                 <ProviderIcon
                   id={resolveProviderIcon(preset.id, preset.label)}
-                  className="size-4 self-start text-muted-foreground"
+                  className="mt-0.5 size-5 self-start text-foreground/85"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm text-foreground/90">
@@ -1027,7 +1027,7 @@ export function ModelConnectionsEditor() {
             <div className="flex items-center gap-1.5">
               <ProviderIcon
                 id={resolveProviderIcon(connection.provider, connection.name)}
-                className="size-4 text-muted-foreground"
+                className="size-4 text-foreground/85"
               />
               <span className="truncate text-sm font-medium text-foreground/90">
                 {connection.name}
