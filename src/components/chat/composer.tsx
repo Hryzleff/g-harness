@@ -60,9 +60,14 @@ import { cn, formatBytes } from "@/lib/utils";
 export function Composer() {
   const { t, locale } = useT();
   const draft = useApp((state) => state.draft);
-  const composerContext = useApp((state) => state.composerContext);
+  const composerQuotes = useApp((state) => state.composerQuotes);
   const removeComposerQuote = useApp((state) => state.removeComposerQuote);
-  const clearComposerContext = useApp((state) => state.clearComposerContext);
+  const clearComposerQuotes = useApp((state) => state.clearComposerQuotes);
+  const sideQuestionComposer = useApp((state) => state.sideQuestionComposer);
+  const setSideQuestionDraft = useApp((state) => state.setSideQuestionDraft);
+  const removeSideQuestionQuote = useApp((state) => state.removeSideQuestionQuote);
+  const closeSideQuestionComposer = useApp((state) => state.closeSideQuestionComposer);
+  const submitSideQuestionComposer = useApp((state) => state.submitSideQuestionComposer);
   const attachments = useApp((state) => state.attachments);
   const servers = useApp((state) => state.servers);
   const sessionMcp = useApp((state) => state.sessionMcp);
@@ -285,8 +290,7 @@ export function Composer() {
   ]);
 
   const submit = () => {
-    if (!draft.trim()) return;
-    if (busy && composerContext?.mode !== "side_question") return;
+    if (!draft.trim() || busy) return;
     void send();
   };
 
@@ -299,6 +303,81 @@ export function Composer() {
   return (
     <div className="shrink-0 px-6 pb-4 pt-2">
       <div className="mx-auto w-full max-w-[58rem]">
+        {sideQuestionComposer ? (
+          <div
+            data-testid="composer-side-question-bar"
+            className="mb-2 overflow-hidden rounded-xl border border-border bg-card shadow-[0_12px_32px_-20px_rgba(0,0,0,0.35)] dark:shadow-[0_14px_40px_-22px_rgba(0,0,0,0.9)]"
+          >
+            <div className="flex items-center gap-2 border-b border-border/60 bg-accent/35 px-3 py-1.5">
+              <MessageCircleQuestion className="size-3.5 shrink-0 text-foreground/75" />
+              <span className="text-[0.8125rem] font-medium text-foreground">
+                {t("selection.sideQuestion")}
+              </span>
+              <span className="text-[0.75rem] text-muted-foreground">
+                {t("selection.sideQuestionHint")}
+              </span>
+              <button
+                type="button"
+                onClick={closeSideQuestionComposer}
+                aria-label={t("selection.cancelSideQuestion")}
+                className="ml-auto flex size-6 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+            {sideQuestionComposer.quotes.length > 0 ? (
+              <div className="space-y-1 px-3 pt-2">
+                {sideQuestionComposer.quotes.map((quote) => (
+                  <div
+                    key={quote.id}
+                    className="flex items-center gap-1.5 border-l-2 border-foreground/30 pl-2.5 text-[0.8125rem] text-muted-foreground"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{previewQuoteLine(quote.text)}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeSideQuestionQuote(quote.id)}
+                      aria-label={t("selection.removeQuote")}
+                      className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <div className="flex items-center gap-2 px-3 py-2">
+              <input
+                id="side-question-input"
+                type="text"
+                value={sideQuestionComposer.draft}
+                onChange={(event) => setSideQuestionDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    closeSideQuestionComposer();
+                    return;
+                  }
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void submitSideQuestionComposer();
+                  }
+                }}
+                placeholder={t("selection.sideQuestionPlaceholder")}
+                className="min-w-0 flex-1 bg-transparent text-[0.875rem] text-foreground outline-none placeholder:text-muted-foreground/55"
+              />
+              <Button
+                type="button"
+                size="icon-sm"
+                onClick={() => void submitSideQuestionComposer()}
+                disabled={!sideQuestionComposer.draft.trim()}
+                aria-label={t("composer.send")}
+                className="size-7 shrink-0 rounded-lg"
+              >
+                <ArrowUp className="size-4" />
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <div className="relative rounded-xl border border-border bg-card shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] backdrop-blur transition-colors focus-within:border-ring/50 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
           {dragging ? (
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-background/85 backdrop-blur-[1px]">
@@ -382,74 +461,27 @@ export function Composer() {
               </div>
             </div>
           ) : null}
-          {composerContext ? (
-            composerContext.mode === "side_question" ? (
-              <div
-                data-testid="composer-side-question-bar"
-                className="rounded-t-xl border-b border-border/60 bg-accent/35 px-3 py-2"
-              >
-                <div className="flex items-center gap-2">
-                  <MessageCircleQuestion className="size-3.5 shrink-0 text-foreground/75" />
-                  <span className="text-[0.8125rem] font-medium text-foreground">
-                    {t("selection.sideQuestion")}
-                  </span>
-                  <span className="text-[0.75rem] text-muted-foreground">
-                    {t("selection.sideQuestionHint")}
+          {composerQuotes.length > 0 ? (
+            <div data-testid="composer-quotes-bar" className="space-y-1 px-3 pt-2.5">
+              {composerQuotes.map((quote) => (
+                <div
+                  key={quote.id}
+                  className="flex items-center gap-2 rounded-md border border-border/60 bg-background/45 py-1 pl-2.5 pr-1 text-[0.8125rem] text-muted-foreground"
+                >
+                  <span className="min-w-0 flex-1 truncate border-l-2 border-foreground/35 pl-2 text-foreground/85">
+                    {previewQuoteLine(quote.text)}
                   </span>
                   <button
                     type="button"
-                    onClick={clearComposerContext}
-                    aria-label={t("selection.cancelSideQuestion")}
-                    className="ml-auto flex size-6 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                    onClick={() => removeComposerQuote(quote.id)}
+                    aria-label={t("selection.removeQuote")}
+                    className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <X className="size-3.5" />
                   </button>
                 </div>
-                {composerContext.quotes.length > 0 ? (
-                  <div className="mt-1.5 space-y-1">
-                    {composerContext.quotes.map((quote) => (
-                      <div
-                        key={quote.id}
-                        className="flex items-center gap-1.5 border-l-2 border-foreground/30 pl-2.5 text-[0.8125rem] text-muted-foreground"
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {previewQuoteLine(quote.text)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removeComposerQuote(quote.id)}
-                          aria-label={t("selection.removeQuote")}
-                          className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          <X className="size-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div data-testid="composer-quotes-bar" className="space-y-1 px-3 pt-2.5">
-                {composerContext.quotes.map((quote) => (
-                  <div
-                    key={quote.id}
-                    className="flex items-center gap-2 rounded-md border border-border/60 bg-background/45 py-1 pl-2.5 pr-1 text-[0.8125rem] text-muted-foreground"
-                  >
-                    <span className="min-w-0 flex-1 truncate border-l-2 border-foreground/35 pl-2 text-foreground/85">
-                      {previewQuoteLine(quote.text)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeComposerQuote(quote.id)}
-                      aria-label={t("selection.removeQuote")}
-                      className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )
+              ))}
+            </div>
           ) : null}
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
@@ -527,9 +559,9 @@ export function Composer() {
                   return;
                 }
               }
-              if (event.key === "Escape" && composerContext) {
+              if (event.key === "Escape" && composerQuotes.length > 0) {
                 event.preventDefault();
-                clearComposerContext();
+                clearComposerQuotes();
                 return;
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -538,11 +570,9 @@ export function Composer() {
               }
             }}
             placeholder={
-              composerContext?.mode === "side_question"
-                ? t("selection.sideQuestionPlaceholder")
-                : activeSessionId
-                  ? t("composer.placeholder.session")
-                  : t("composer.placeholder.empty")
+              activeSessionId
+                ? t("composer.placeholder.session")
+                : t("composer.placeholder.empty")
             }
             className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/55"
           />

@@ -194,9 +194,9 @@ function upsertTask(tasks: SessionTask[], task: SessionTask): SessionTask[] {
 }
 
 export type ComposerQuote = { id: string; text: string };
-export type ComposerContext = {
-  mode: "quote" | "side_question";
+export type SideQuestionComposer = {
   quotes: ComposerQuote[];
+  draft: string;
 } | null;
 
 type AppStore = {
@@ -269,7 +269,8 @@ type AppStore = {
   /** Display-only switch for the model's thinking inside the activity block. */
   showActivityThinking: boolean;
   draft: string;
-  composerContext: ComposerContext;
+  composerQuotes: ComposerQuote[];
+  sideQuestionComposer: SideQuestionComposer;
   attachments: Attachment[];
   search: string;
   filterMcp: string | null;
@@ -284,9 +285,14 @@ type AppStore = {
   toggleProjectsExpanded: () => void;
   newChat: () => void;
   setDraft: (draft: string) => void;
-  addComposerQuote: (text: string, mode: "quote" | "side_question") => void;
+  addComposerQuote: (text: string) => void;
   removeComposerQuote: (id: string) => void;
-  clearComposerContext: () => void;
+  clearComposerQuotes: () => void;
+  openSideQuestionComposer: (quoteText?: string) => void;
+  setSideQuestionDraft: (draft: string) => void;
+  removeSideQuestionQuote: (id: string) => void;
+  closeSideQuestionComposer: () => void;
+  submitSideQuestionComposer: () => Promise<void>;
   setSearch: (value: string) => void;
   setFilterMcp: (id: string | null) => void;
   openPanel: (panel: Exclude<Panel, null>) => void;
@@ -583,7 +589,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   taskDrawerWide: false,
   showActivityThinking: initialShowThinking(),
   draft: "",
-  composerContext: null,
+  composerQuotes: [],
+  sideQuestionComposer: null,
   attachments: [],
   search: "",
   filterMcp: null,
@@ -668,7 +675,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       messages: cached ?? [],
       loadingMessages: cached === undefined || (busy && cached.length === 0),
       attachments: [],
-      composerContext: null,
+      composerQuotes: [],
+      sideQuestionComposer: null,
       sessionMcp: session?.mcpIds ?? [],
       pendingSideQuestion: null,
       activeConnectionId: session?.connectionId ?? get().defaultConnectionId,
@@ -698,7 +706,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       projectSettingsId: null,
       messages: [],
       draft: "",
-      composerContext: null,
+      composerQuotes: [],
+      sideQuestionComposer: null,
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
@@ -713,33 +722,79 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   setDraft: (draft) => set({ draft }),
 
-  addComposerQuote: (rawText, mode) => {
+  addComposerQuote: (rawText) => {
     const text = rawText.trim();
     if (!text) return;
     set((state) => {
-      const existing = state.composerContext?.quotes ?? [];
-      const already = existing.some((item) => item.text === text);
-      const quotes = already
-        ? existing
-        : [...existing, { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text }];
-      const nextMode =
-        mode === "side_question" || state.composerContext?.mode === "side_question"
-          ? "side_question"
-          : "quote";
-      return { composerContext: { mode: nextMode, quotes } };
+      if (state.composerQuotes.some((item) => item.text === text)) return {};
+      return {
+        composerQuotes: [
+          ...state.composerQuotes,
+          { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text },
+        ],
+      };
     });
   },
 
   removeComposerQuote: (id) =>
+    set((state) => ({
+      composerQuotes: state.composerQuotes.filter((item) => item.id !== id),
+    })),
+
+  clearComposerQuotes: () => set({ composerQuotes: [] }),
+
+  openSideQuestionComposer: (rawQuote) => {
+    const quote = rawQuote?.trim() ?? "";
     set((state) => {
-      const ctx = state.composerContext;
-      if (!ctx) return {};
-      const quotes = ctx.quotes.filter((item) => item.id !== id);
-      if (quotes.length === 0) return { composerContext: null };
-      return { composerContext: { ...ctx, quotes } };
+      const current = state.sideQuestionComposer ?? { quotes: [], draft: "" };
+      if (!quote || current.quotes.some((item) => item.text === quote)) {
+        return { sideQuestionComposer: current };
+      }
+      return {
+        sideQuestionComposer: {
+          ...current,
+          quotes: [
+            ...current.quotes,
+            { id: `sq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text: quote },
+          ],
+        },
+      };
+    });
+  },
+
+  setSideQuestionDraft: (draft) =>
+    set((state) =>
+      state.sideQuestionComposer
+        ? { sideQuestionComposer: { ...state.sideQuestionComposer, draft } }
+        : {},
+    ),
+
+  removeSideQuestionQuote: (id) =>
+    set((state) => {
+      const current = state.sideQuestionComposer;
+      if (!current) return {};
+      return {
+        sideQuestionComposer: {
+          ...current,
+          quotes: current.quotes.filter((item) => item.id !== id),
+        },
+      };
     }),
 
-  clearComposerContext: () => set({ composerContext: null }),
+  closeSideQuestionComposer: () => set({ sideQuestionComposer: null }),
+
+  submitSideQuestionComposer: async () => {
+    const current = get().sideQuestionComposer;
+    if (!current) return;
+    const rawDraft = current.draft.trim();
+    if (!rawDraft) return;
+    const question = composeWithQuotes(
+      current.quotes.map((item) => item.text),
+      rawDraft,
+    );
+    set({ sideQuestionComposer: null });
+    await get().askSideQuestion(question);
+  },
   setSearch: (search) => set({ search }),
   setFilterMcp: (filterMcp) => set({ filterMcp }),
   openPanel: (panel) => set({ panel }),
@@ -812,7 +867,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeSessionId: null,
       messages: [],
       draft: "",
-      composerContext: null,
+      composerQuotes: [],
+      sideQuestionComposer: null,
       attachments: [],
       loadingMessages: false,
       pendingSideQuestion: null,
@@ -1651,21 +1707,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   send: async (explicitText) => {
     const explicit = explicitText?.trim() ?? "";
-    const rawDraft = get().draft.trim();
-    const ctx = explicit ? null : get().composerContext;
-
-    if (!explicit && ctx?.mode === "side_question") {
-      if (!rawDraft) return;
-      const question = composeWithQuotes(
-        ctx.quotes.map((item) => item.text),
-        rawDraft,
-      );
-      set({ draft: "", composerContext: null });
-      await get().askSideQuestion(question);
-      return;
-    }
-
-    const baseText = explicit || rawDraft;
+    const baseText = explicit || get().draft.trim();
     if (!baseText) return;
 
     if (!explicit) {
@@ -1690,16 +1732,17 @@ export const useApp = create<AppStore>()((set, get) => ({
           });
           return;
         }
-        set({ draft: "", composerContext: null });
+        set({ draft: "" });
         await get().askSideQuestion(btwArg);
         return;
       }
     }
 
+    const quotes = explicit ? [] : get().composerQuotes;
     const text =
-      !explicit && ctx?.mode === "quote" && ctx.quotes.length > 0
+      quotes.length > 0
         ? composeWithQuotes(
-            ctx.quotes.map((item) => item.text),
+            quotes.map((item) => item.text),
             baseText,
           )
         : baseText;
@@ -1757,7 +1800,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         placeholder,
       ]),
       draft: explicit ? get().draft : "",
-      composerContext: explicit ? get().composerContext : null,
+      composerQuotes: explicit ? get().composerQuotes : [],
       attachments: explicit ? get().attachments : [],
       runStates,
     });

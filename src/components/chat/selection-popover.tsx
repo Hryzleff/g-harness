@@ -11,9 +11,9 @@ type ActiveSelection = {
 const IS_MAC = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
 
-function focusComposerAtEnd() {
+function focusInputAtEnd(id: string) {
   requestAnimationFrame(() => {
-    const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+    const input = document.getElementById(id) as HTMLTextAreaElement | HTMLInputElement | null;
     if (!input) return;
     input.focus();
     const len = input.value.length;
@@ -84,18 +84,18 @@ export function SelectionPopover({
 
   const handleQuote = useCallback(
     (text: string) => {
-      useApp.getState().addComposerQuote(text, "quote");
+      useApp.getState().addComposerQuote(text);
       clearSelection();
-      focusComposerAtEnd();
+      focusInputAtEnd("composer-input");
     },
     [clearSelection],
   );
 
   const handleSideQuestion = useCallback(
     (text: string) => {
-      useApp.getState().addComposerQuote(text, "side_question");
+      useApp.getState().openSideQuestionComposer(text);
       clearSelection();
-      focusComposerAtEnd();
+      focusInputAtEnd("side-question-input");
     },
     [clearSelection],
   );

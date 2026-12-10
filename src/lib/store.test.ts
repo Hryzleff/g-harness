@@ -2038,30 +2038,32 @@ describe("ui locale", () => {
   });
 });
 
-describe("composerContext quote and side_question transitions", () => {
+describe("composer quotes and side question composer are independent", () => {
   beforeEach(() => {
-    useApp.setState({ composerContext: null });
+    useApp.setState({ composerQuotes: [], sideQuestionComposer: null, draft: "" });
   });
 
-  it("keeps side_question mode when appending another quote", () => {
-    useApp.getState().addComposerQuote("first snippet", "side_question");
-    useApp.getState().addComposerQuote("second snippet", "quote");
-    const ctx = useApp.getState().composerContext;
-    expect(ctx?.mode).toBe("side_question");
-    expect(ctx?.quotes.map((q) => q.text)).toEqual(["first snippet", "second snippet"]);
-  });
+  it("keeps main quotes untouched when opening a side question and vice versa", () => {
+    useApp.getState().addComposerQuote("main snippet");
+    useApp.getState().openSideQuestionComposer("side snippet");
 
-  it("upgrades quote mode to side_question and clears cleanly when last quote is removed", () => {
-    useApp.getState().addComposerQuote("only quote", "quote");
-    expect(useApp.getState().composerContext?.mode).toBe("quote");
+    expect(useApp.getState().composerQuotes.map((q) => q.text)).toEqual(["main snippet"]);
+    expect(useApp.getState().sideQuestionComposer?.quotes.map((q) => q.text)).toEqual([
+      "side snippet",
+    ]);
 
-    useApp.getState().addComposerQuote("second", "side_question");
-    expect(useApp.getState().composerContext?.mode).toBe("side_question");
+    useApp.getState().addComposerQuote("second main");
+    expect(useApp.getState().composerQuotes.map((q) => q.text)).toEqual([
+      "main snippet",
+      "second main",
+    ]);
+    expect(useApp.getState().sideQuestionComposer?.quotes.map((q) => q.text)).toEqual([
+      "side snippet",
+    ]);
 
-    for (const q of useApp.getState().composerContext?.quotes ?? []) {
-      useApp.getState().removeComposerQuote(q.id);
-    }
-    expect(useApp.getState().composerContext).toBeNull();
+    useApp.getState().closeSideQuestionComposer();
+    expect(useApp.getState().sideQuestionComposer).toBeNull();
+    expect(useApp.getState().composerQuotes).toHaveLength(2);
   });
 });
 
