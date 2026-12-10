@@ -190,16 +190,8 @@ try {
 
   if (spec.archive === "zip") {
     if (process.platform === "win32") {
-      run(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-        ],
-        "extract zip",
-      );
+      // Built-in Windows bsdtar extracts .zip cleanly and avoids PS5/PS7 module collisions.
+      run("tar.exe", ["-xf", archivePath, "-C", extractDir], "extract zip");
     } else {
       run("unzip", ["-q", archivePath, "-d", extractDir], "extract zip");
     }
