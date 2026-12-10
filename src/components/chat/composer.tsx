@@ -889,7 +889,9 @@ function ModelRow({
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         {option.isActive ? <Check className="size-3.5 text-primary" /> : null}
       </span>
-      <ProviderIcon id={option.iconId} className="size-3.5 text-muted-foreground/70" />
+      {showProvider ? (
+        <ProviderIcon id={option.iconId} className="size-3.5 text-muted-foreground/70" />
+      ) : null}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[0.8125rem] text-foreground/90">
           {option.modelId}

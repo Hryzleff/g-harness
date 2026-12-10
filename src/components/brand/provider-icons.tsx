@@ -2,13 +2,11 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Monochrome provider and model-family marks.
+ * Monochrome provider marks.
  *
- * They are drawn on a 16×16 grid with `currentColor`, so one mark reads
- * correctly on Ink & Paper and on Graphite & Bone: no baked brand colours, no
- * per-theme variants. The shapes are deliberately our own geometric
- * abbreviations of each provider — recognisable at 14–16 px next to a label,
- * never a redrawn wordmark that would need licensing.
+ * Drawn on a 24×24 grid with `currentColor` so every mark adapts cleanly to
+ * Ink & Paper and Graphite & Bone. Icons belong strictly to the connection's
+ * provider (never guessed per model id).
  */
 export type ProviderIconId =
   | "openai"
@@ -32,10 +30,10 @@ type IconProps = { className?: string };
 function Glyph({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <svg
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.4}
+      strokeWidth={1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -48,112 +46,138 @@ function Glyph({ children, className }: { children: ReactNode; className?: strin
 }
 
 const GLYPHS: Record<ProviderIconId, (props: IconProps) => ReactNode> = {
+  // OpenAI — six-petal interlocking knot silhouette
   openai: ({ className }) => (
     <Glyph className={className}>
-      <path d="M8 1.9 13.1 4.8v5.8L8 13.5 2.9 10.6V4.8z" />
-      <circle cx="8" cy="7.7" r="2.1" />
+      <path d="M12 2.8a4.2 4.2 0 0 1 3.9 2.6 4.2 4.2 0 0 1 3.7 5.8 4.2 4.2 0 0 1-1.9 5.6 4.2 4.2 0 0 1-5.7 4.4 4.2 4.2 0 0 1-5.9-2.2 4.2 4.2 0 0 1-1.7-6.1A4.2 4.2 0 0 1 6.3 7 4.2 4.2 0 0 1 12 2.8Z" />
+      <path d="M9.4 9.5 12 8l2.6 1.5v3L12 14l-2.6-1.5v-3Z" />
+      <path d="M12 8V4.2M14.6 9.5l3.2-1.8M14.6 12.5l3.2 1.8M12 14v3.8M9.4 12.5l-3.2 1.8M9.4 9.5 6.2 7.7" />
     </Glyph>
   ),
+  // Anthropic / Claude — radiating starburst spark
   anthropic: ({ className }) => (
     <Glyph className={className}>
-      <path d="M3.6 12.6 7.4 3.4h1.2l3.8 9.2" />
-      <path d="M5.5 9.4h5" />
+      <path
+        d="M12 2.2v6.6M12 15.2v6.6M2.2 12h6.6M15.2 12h6.6M4.9 4.9l4.8 4.8M14.3 14.3l4.8 4.8M19.1 4.9l-4.8 4.8M9.7 14.3l-4.8 4.8M8.1 3.2l2.5 5.8M13.4 15l2.5 5.8M3.2 15.9l5.8-2.5M15 10.6l5.8-2.5"
+        strokeWidth={2}
+      />
+      <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none" />
     </Glyph>
   ),
+  // Google / Gemini — four-point star with companion sparkle
   google: ({ className }) => (
     <Glyph className={className}>
       <path
-        d="M8 1.8c.7 3.2 1.9 4.4 5.1 5.1-3.2.7-4.4 1.9-5.1 5.1-.7-3.2-1.9-4.4-5.1-5.1 3.2-.7 4.4-1.9 5.1-5.1z"
+        d="M11 2.4c1 4.8 2.8 6.6 7.6 7.6-4.8 1-6.6 2.8-7.6 7.6-1-4.8-2.8-6.6-7.6-7.6 4.8-1 6.6-2.8 7.6-7.6Z"
         fill="currentColor"
         stroke="none"
       />
-      <circle cx="12.6" cy="3.4" r="1.1" fill="currentColor" stroke="none" />
+      <path
+        d="M18.6 3.2c.4 1.6 1 2.2 2.6 2.6-1.6.4-2.2 1-2.6 2.6-.4-1.6-1-2.2-2.6-2.6 1.6-.4 2.2-1 2.6-2.6Z"
+        fill="currentColor"
+        stroke="none"
+      />
     </Glyph>
   ),
+  // Ollama — llama head silhouette with tall ears, eyes, and snout
   ollama: ({ className }) => (
     <Glyph className={className}>
-      <path d="M3.2 8a4.8 4.8 0 0 1 9.6 0 4.8 4.8 0 0 1-9.6 0z" />
-      <circle cx="6.4" cy="7.2" r=".85" fill="currentColor" stroke="none" />
-      <circle cx="9.6" cy="7.2" r=".85" fill="currentColor" stroke="none" />
-      <path d="M6.6 10.1h2.8" />
+      <path d="M7.6 8.4V4.5c0-1.1.7-1.9 1.6-1.9s1.6.8 1.6 1.9v2.3c.8-.2 1.6-.2 2.4 0V4.5c0-1.1.7-1.9 1.6-1.9s1.6.8 1.6 1.9v3.9c1.5 1.1 2.4 2.9 2.4 4.9 0 3.7-3 6.7-6.8 6.7s-6.8-3-6.8-6.7c0-2 .9-3.8 2.4-4.9Z" />
+      <circle cx="9.6" cy="12.2" r="1.05" fill="currentColor" stroke="none" />
+      <circle cx="14.4" cy="12.2" r="1.05" fill="currentColor" stroke="none" />
+      <path d="M10.4 15.2c.5.6 1.1.9 1.6.9s1.1-.3 1.6-.9" />
+      <circle cx="12" cy="14.1" r=".7" fill="currentColor" stroke="none" />
     </Glyph>
   ),
+  // DeepSeek — whale silhouette
   deepseek: ({ className }) => (
     <Glyph className={className}>
-      <path d="M1.9 9.8c2 0 3.6-.7 4.7-2.1 1.1-1.4 2.4-2.2 4.1-2.2 1.6 0 2.8.8 3.4 2.1" />
-      <path d="M11.2 5.3 13.4 5l-.4 2.2" />
-      <circle cx="4.6" cy="11.4" r="1.1" />
+      <path d="M3.2 14.5c1.8 3.2 5.4 4.8 9.4 4.5 4.4-.3 7.6-3.2 8.2-7.1.3-1.9-.6-3.8-2.2-4.6-1.4-.7-3-.2-4.1.9-.8.8-1.8 1.4-3.1 1.4-1.5 0-2.6-.8-3.6-2.1L6.2 5.4c-.9 1.2-1.4 2.6-1.2 4 .2 1.1.8 2.1 1.6 2.9-1.1.5-2.3.5-3.4.2Z" />
+      <circle cx="15.8" cy="12.2" r="1.05" fill="currentColor" stroke="none" />
     </Glyph>
   ),
+  // Mistral — stepped block M
   mistral: ({ className }) => (
     <Glyph className={className}>
       <path
-        d="M1.9 12.2V3.8h2.6v2.6h1.6V3.8h3.8v2.6h1.6V3.8h2.6v8.4h-2.6V9.6H9.9v2.6H6.1V9.6H4.5v2.6z"
+        d="M3 18.5v-13h3.6v3.6h2.7V5.5h5.4v3.6h2.7V5.5H21v13h-3.6v-4.2h-2.7v4.2H9.3v-4.2H6.6v4.2Z"
         fill="currentColor"
         stroke="none"
       />
     </Glyph>
   ),
+  // Groq — fast lightning mark
   groq: ({ className }) => (
     <Glyph className={className}>
-      <path d="M9.2 1.9 3.5 9.1h3.1l-.5 5 5.9-7.4H8.8z" fill="currentColor" stroke="none" />
+      <path
+        d="M13.8 2.6 5.2 13.6h5l-.8 7.8 9.2-11.2h-5Z"
+        fill="currentColor"
+        stroke="none"
+      />
     </Glyph>
   ),
+  // xAI — bold diagonal slash X
   xai: ({ className }) => (
     <Glyph className={className}>
-      <path d="M2.6 2.8h2.6l8.2 10.4H10.8z" fill="currentColor" stroke="none" />
-      <path d="M12.6 2.8h1.9L9.9 8.3" />
-      <path d="M3.4 13.2 6.6 9" opacity=".55" />
+      <path d="M4 4h3.9l12.1 16h-3.9Z" fill="currentColor" stroke="none" />
+      <path d="M18.9 4H21l-6.8 8.3" />
+      <path d="M5.1 20 9.8 13.8" opacity=".6" />
     </Glyph>
   ),
+  // OpenRouter — split routing arrows
   openrouter: ({ className }) => (
     <Glyph className={className}>
-      <path d="M1.9 4.6h2.7l3.9 6.8h3.7" />
-      <path d="M10.4 9.5 13 11.4l-2.6 1.9" />
-      <path d="M1.9 11.4h2.7l1.9-3.3" />
-      <path d="M10.4 2.7 13 4.6l-2.6 1.9" />
+      <path d="M3 7h4l5.8 10H19" />
+      <path d="M15.8 14.1 19.6 17l-3.8 2.9" />
+      <path d="M3 17h4l2.8-4.8" />
+      <path d="M15.8 4.1 19.6 7l-3.8 2.9" />
     </Glyph>
   ),
+  // GitHub Copilot — aviator visor mark
   "github-copilot": ({ className }) => (
     <Glyph className={className}>
-      <rect x="2.9" y="3.4" width="10.2" height="9.2" rx="3.2" />
-      <path d="M5.6 8.2h4.8" />
-      <path d="M5.6 10.4h1.8M8.6 10.4h1.8" opacity=".6" />
+      <path d="M4.5 11.2c0-3.7 3.1-6.2 7.5-6.2s7.5 2.5 7.5 6.2v4.3c0 1.9-1.5 3.5-3.5 3.5H8c-2 0-3.5-1.6-3.5-3.5v-4.3Z" />
+      <path d="M8.5 11.8h2.6v3.4H8.5zM12.9 11.8h2.6v3.4h-2.6z" />
     </Glyph>
   ),
+  // Kimi / Moonshot — crescent moon
   kimi: ({ className }) => (
     <Glyph className={className}>
       <path
-        d="M10.3 2.6a5.5 5.5 0 1 0 3 9.8 4.4 4.4 0 0 1-3-9.8z"
+        d="M15.5 3.8a8.2 8.2 0 1 0 4.5 14.7 6.6 6.6 0 0 1-4.5-14.7Z"
         fill="currentColor"
         stroke="none"
       />
     </Glyph>
   ),
+  // Qwen — geometric Q ring with tail
   qwen: ({ className }) => (
     <Glyph className={className}>
-      <circle cx="7.4" cy="7.4" r="4.9" />
-      <path d="M10.3 10.3 13.6 13.6" />
+      <circle cx="11.2" cy="11.2" r="7.2" />
+      <path d="m15.6 15.6 4.8 4.8" />
     </Glyph>
   ),
+  // MiniMax — stacked wave chevrons
   minimax: ({ className }) => (
     <Glyph className={className}>
-      <path d="M2.6 6.6 8 3.2l5.4 3.4" />
-      <path d="M2.6 12.8 8 9.4l5.4 3.4" />
-      <path d="M8 8.6v1.6" opacity=".5" />
+      <path d="M4 10 12 4.8 20 10" />
+      <path d="M4 19 12 13.8 20 19" />
+      <path d="M12 12.2v2.4" opacity=".55" />
     </Glyph>
   ),
+  // Z.AI / Zhipu — rounded tile with Z
   zai: ({ className }) => (
     <Glyph className={className}>
-      <rect x="2.5" y="2.5" width="11" height="11" rx="3.2" />
-      <path d="M5.6 5.6h4.8L5.6 10.4h4.8" />
+      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
+      <path d="M8.4 8.4h7.2l-7.2 7.2h7.2" />
     </Glyph>
   ),
+  // Custom / generic gateway — sliders
   custom: ({ className }) => (
     <Glyph className={className}>
-      <path d="M2.6 4.9h10.8M2.6 11.1h10.8" />
-      <circle cx="6.2" cy="4.9" r="1.7" fill="currentColor" stroke="none" />
-      <circle cx="9.8" cy="11.1" r="1.7" fill="currentColor" stroke="none" />
+      <path d="M4 7.5h16M4 16.5h16" />
+      <circle cx="9.2" cy="7.5" r="2.4" fill="currentColor" stroke="none" />
+      <circle cx="14.8" cy="16.5" r="2.4" fill="currentColor" stroke="none" />
     </Glyph>
   ),
 };
@@ -169,8 +193,8 @@ export function ProviderIcon({
 }
 
 /**
- * Providers pi can report, plus the labels the connection editor writes. The
- * first match wins, so the longer ids (`ollama-cloud`, `kimi-coding`,
+ * Providers the runtime can report, plus the labels the connection editor writes.
+ * First match wins, so longer ids (`ollama-cloud`, `kimi-coding`,
  * `qwen-token-plan-individual`) are tested before their prefixes.
  */
 const PROVIDER_IDS: Array<{ id: ProviderIconId; match: string[] }> = [
@@ -198,7 +222,7 @@ function normalize(value: string): string {
 /**
  * Resolves a mark for a connection. The provider id is authoritative; the
  * user-facing name only refines a generic provider, so a connection named
- * "Ollama Cloud" on the `custom` preset still wears the Ollama mark.
+ * "Ollama Cloud" on the `custom` preset still wears the Ollama llama mark.
  */
 export function resolveProviderIcon(provider: string, label?: string | null): ProviderIconId {
   const providerKey = normalize(provider);
@@ -206,9 +230,6 @@ export function resolveProviderIcon(provider: string, label?: string | null): Pr
   const fromProvider = PROVIDER_IDS.find((entry) =>
     entry.match.some((needle) => providerKey.includes(needle)),
   );
-  // A generic provider (`custom`, a corporate gateway) says nothing about the
-  // vendor, so the connection name is the only hint that "Ollama Cloud" is
-  // local Ollama; a specific provider id always wins over the name.
   if (fromProvider && fromProvider.id !== "custom") return fromProvider.id;
   if (labelKey) {
     const fromLabel = PROVIDER_IDS.find(
@@ -217,43 +238,6 @@ export function resolveProviderIcon(provider: string, label?: string | null): Pr
     if (fromLabel) return fromLabel.id;
   }
   return "custom";
-}
-
-/**
- * The family of a model id — the mark a row wears next to the provider's own.
- * `null` means "no family mark": the row then shows the provider mark alone.
- */
-const MODEL_FAMILIES: Array<{ id: ProviderIconId; match: RegExp }> = [
-  { id: "openai", match: /^(gpt|o[1-9]|chatgpt|codex)/ },
-  { id: "anthropic", match: /^claude/ },
-  { id: "google", match: /^(gemini|gemma|palm)/ },
-  { id: "deepseek", match: /^deepseek/ },
-  { id: "zai", match: /^(glm|zai|z-ai)/ },
-  { id: "kimi", match: /^(kimi|moonshot)/ },
-  { id: "qwen", match: /^qwen/ },
-  { id: "minimax", match: /^(minimax|abab)/ },
-  { id: "mistral", match: /^(mistral|mixtral|codestral|magistral|pixtral|devstral)/ },
-  { id: "groq", match: /^(groq|llama-3\.3-groq)/ },
-  { id: "xai", match: /^grok/ },
-  { id: "ollama", match: /^(llama|phi)/ },
-];
-
-export function resolveModelFamilyIcon(modelId: string): ProviderIconId | null {
-  const key = normalize(modelId.replace(/^[^/]*\//, ""));
-  if (!key) return null;
-  for (const family of MODEL_FAMILIES) {
-    if (family.match.test(key)) return family.id;
-  }
-  return null;
-}
-
-/** The mark a model row shows: its family when known, otherwise its provider. */
-export function resolveModelRowIcon(
-  provider: string,
-  connectionName: string,
-  modelId: string,
-): ProviderIconId {
-  return resolveModelFamilyIcon(modelId) ?? resolveProviderIcon(provider, connectionName);
 }
 
 export const PROVIDER_ICON_IDS: ProviderIconId[] = PROVIDER_IDS.map((entry) => entry.id);

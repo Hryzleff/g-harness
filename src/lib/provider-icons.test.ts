@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   PROVIDER_ICON_IDS,
-  resolveModelFamilyIcon,
-  resolveModelRowIcon,
   resolveProviderIcon,
 } from "@/components/brand/provider-icons";
 
 describe("resolveProviderIcon", () => {
-  it("maps every preset pi can report to a mark", () => {
+  it("maps every preset to its provider mark", () => {
     const cases: Array<[string, string]> = [
       ["openai", "openai"],
       ["openai-codex", "openai"],
@@ -37,8 +35,6 @@ describe("resolveProviderIcon", () => {
     expect(resolveProviderIcon("custom", "Ollama Cloud")).toBe("ollama");
     expect(resolveProviderIcon("custom", "Z.AI Coding Plan")).toBe("zai");
     expect(resolveProviderIcon("custom", "Kimi For Coding")).toBe("kimi");
-    // A generic gateway keeps the neutral mark: guessing a brand from an
-    // arbitrary name would mislabel corporate endpoints.
     expect(resolveProviderIcon("custom", "Loopback E2E")).toBe("custom");
     expect(resolveProviderIcon("")).toBe("custom");
   });
@@ -46,37 +42,6 @@ describe("resolveProviderIcon", () => {
   it("is case and whitespace insensitive", () => {
     expect(resolveProviderIcon("  OpenRouter ")).toBe("openrouter");
     expect(resolveProviderIcon("DEEPSEEK")).toBe("deepseek");
-  });
-});
-
-describe("resolveModelFamilyIcon", () => {
-  it("recognises the families shown in the picker", () => {
-    const cases: Array<[string, string | null]> = [
-      ["gpt-5.2-codex", "openai"],
-      ["o4-mini", "openai"],
-      ["claude-sonnet-4.5", "anthropic"],
-      ["gemini-2.5-pro", "google"],
-      ["gemma-3-27b", "google"],
-      ["deepseek-v3.2", "deepseek"],
-      ["glm-4.6", "zai"],
-      ["kimi-k2", "kimi"],
-      ["qwen2.5-coder:7b", "qwen"],
-      ["minimax-m2", "minimax"],
-      ["mistral-large-latest", "mistral"],
-      ["grok-4", "xai"],
-      ["llama3.3:70b", "ollama"],
-      ["some-private-model", null],
-    ];
-    for (const [model, icon] of cases) {
-      expect(resolveModelFamilyIcon(model)).toBe(icon);
-    }
-  });
-
-  it("reads a vendor-prefixed id and falls back to the provider mark", () => {
-    expect(resolveModelFamilyIcon("openai/gpt-5.1")).toBe("openai");
-    expect(resolveModelRowIcon("custom", "Corp gateway", "gpt-5.1")).toBe("openai");
-    expect(resolveModelRowIcon("custom", "Corp gateway", "internal-model")).toBe("custom");
-    expect(resolveModelRowIcon("ollama", "Local", "internal-model")).toBe("ollama");
   });
 });
 

@@ -64,7 +64,7 @@ describe("isActiveModel", () => {
 });
 
 describe("modelOption", () => {
-  it("carries the provider, family mark, real window and capabilities", () => {
+  it("carries the provider mark (never guessed per model id), real window and capabilities", () => {
     const target = connection({
       name: "Corp gateway",
       provider: "custom",
@@ -81,7 +81,7 @@ describe("modelOption", () => {
       connectionName: "Corp gateway",
       provider: "custom",
       providerIconId: "custom",
-      iconId: "deepseek",
+      iconId: "custom",
       windowLabel: "1M",
       windowSource: "override",
       reasoning: true,
@@ -89,6 +89,14 @@ describe("modelOption", () => {
       isDefault: true,
       isActive: true,
     });
+
+    const ollamaOption = modelOption(
+      connection({ name: "Ollama Cloud", provider: "ollama-cloud" }),
+      "deepseek-v3.2",
+      null,
+    );
+    expect(ollamaOption.providerIconId).toBe("ollama");
+    expect(ollamaOption.iconId).toBe("ollama");
   });
 
   it("never claims a window the provider did not report", () => {

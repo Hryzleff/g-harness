@@ -1,5 +1,4 @@
 import {
-  resolveModelRowIcon,
   resolveProviderIcon,
   type ProviderIconId,
 } from "@/components/brand/provider-icons";
@@ -14,7 +13,7 @@ export type ModelOption = {
   connectionName: string;
   provider: string;
   providerIconId: ProviderIconId;
-  /** Family mark when the id names one, otherwise the provider mark. */
+  /** Provider mark of the connection this model belongs to. */
   iconId: ProviderIconId;
   modelId: string;
   /** Real window only: `—` when neither an override nor the catalog knows it. */
@@ -58,12 +57,13 @@ export function modelOption(
 ): ModelOption {
   const metadata = connection.modelMetadata?.[modelId];
   const window = modelWindow(connection, modelId);
+  const providerIcon = resolveProviderIcon(connection.provider, connection.name);
   return {
     connectionId: connection.id,
     connectionName: connection.name,
     provider: connection.provider,
-    providerIconId: resolveProviderIcon(connection.provider, connection.name),
-    iconId: resolveModelRowIcon(connection.provider, connection.name, modelId),
+    providerIconId: providerIcon,
+    iconId: providerIcon,
     modelId,
     windowLabel: formatModelWindow(window.tokens),
     windowSource: window.source,
