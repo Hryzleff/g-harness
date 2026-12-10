@@ -11,6 +11,7 @@ import { Composer } from "./composer";
 import { ComposerTasksPill } from "./composer-tasks-pill";
 import { EmptyState } from "./empty-state";
 import { MessageItem } from "./message-item";
+import { SelectionPopover } from "./selection-popover";
 import { SideQuestionCard } from "./side-question-card";
 import { TaskOutputDrawer } from "./task-output-drawer";
 
@@ -225,6 +226,7 @@ export function ChatWorkspace() {
                   ) : null}
                   <div ref={endRef} className="h-px" />
                 </div>
+                <SelectionPopover containerRef={listRef} />
               </div>
             ) : (
               <div className="flex flex-1 flex-col overflow-y-auto">

@@ -207,6 +207,9 @@ export const chatMessages = defineMessages({
     "sideQuestion.title": "Side question",
     "sideQuestion.notInHistory": "not in history",
     "sideQuestion.pending": "answering in background",
+    "selection.toolbarAria": "Selected text actions",
+    "selection.quote": "Quote",
+    "selection.sideQuestion": "Side Question",
 
     // Steps card
     "steps.title": "Checklist",
@@ -451,6 +454,9 @@ export const chatMessages = defineMessages({
     "sideQuestion.title": "Побочный вопрос",
     "sideQuestion.notInHistory": "не в истории",
     "sideQuestion.pending": "отвечает в фоне",
+    "selection.toolbarAria": "Действия с выделенным текстом",
+    "selection.quote": "Цитата",
+    "selection.sideQuestion": "Побочный вопрос",
 
     // Steps card
     "steps.title": "Чеклист",
