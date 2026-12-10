@@ -24,7 +24,7 @@ jobs:
             label: macOS Apple Silicon
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
-          - platform: macos-13
+          - platform: macos-14
             label: macOS Intel
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
