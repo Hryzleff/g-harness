@@ -54,6 +54,7 @@ import {
 import { previewQuoteLine } from "@/lib/selection-quote";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
+import { ComposerContextBar } from "./composer-context-bar";
 import { DlpVaultPill } from "./dlp-vault-pill";
 import { THINKING_LEVELS, type SlashCommand } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
@@ -379,7 +380,9 @@ export function Composer() {
             </div>
           </div>
         ) : null}
-        <div className="relative rounded-xl border border-border bg-card shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] backdrop-blur transition-colors focus-within:border-ring/50 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
+        <div className="rounded-2xl border border-border/75 bg-card/55 p-1 shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] dark:bg-muted/20 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
+          <ComposerContextBar busy={busy} />
+          <div className="relative rounded-xl border border-border bg-card backdrop-blur transition-colors focus-within:border-ring/50">
           {dragging ? (
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-background/85 backdrop-blur-[1px]">
               <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground shadow-sm">
@@ -942,6 +945,7 @@ export function Composer() {
                 </Button>
               )}
             </div>
+          </div>
           </div>
         </div>
 

@@ -656,6 +656,36 @@ try {
   }
   await page.getByRole("button", { name: "Close output panel" }).click();
 
+  // --- Docked composer project/folder switcher ------------------------------
+  const projectSwitcher = page.locator('[data-testid="composer-project-switcher"]');
+  await projectSwitcher.waitFor({ timeout: 10_000 });
+  if (!(await projectSwitcher.innerText()).includes("GUI E2E")) {
+    throw new Error(`Expected project switcher to show GUI E2E, got: ${await projectSwitcher.innerText()}`);
+  }
+  const folderSwitcher = page.locator('[data-testid="composer-folder-switcher"]');
+  await folderSwitcher.waitFor({ timeout: 10_000 });
+  if (!(await folderSwitcher.innerText()).includes("project")) {
+    throw new Error(`Expected folder switcher to show project, got: ${await folderSwitcher.innerText()}`);
+  }
+  await projectSwitcher.click();
+  await page.getByRole("menuitem", { name: "Outside projects" }).click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="composer-project-switcher"]')
+        ?.textContent?.includes("Outside projects"),
+    { timeout: 10_000 },
+  );
+  await projectSwitcher.click();
+  await page.getByRole("menuitem", { name: /GUI E2E/ }).click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="composer-project-switcher"]')
+        ?.textContent?.includes("GUI E2E"),
+    { timeout: 10_000 },
+  );
+
   // --- Live OpenUI block, form validation, and @ToAssistant round-trip -------
   await page.locator("#composer-input").fill("show openui");
   await page.getByRole("button", { name: "Send" }).click();
@@ -727,6 +757,11 @@ try {
           rootCardBorder,
           requiredValidationBlocked: true,
           actionMessage: openUiActionText,
+        },
+        composerContextBar: {
+          project: "GUI E2E",
+          folder: "project",
+          switchedToOutsideAndBack: true,
         },
         windowFrame: {
           controls: "minimize/maximize/close",

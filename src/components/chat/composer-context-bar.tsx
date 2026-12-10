@@ -1,0 +1,258 @@
+import {
+  Check,
+  ChevronDown,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Globe,
+  Settings,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import * as api from "@/lib/api";
+import { useT } from "@/lib/i18n";
+import { useApp } from "@/lib/store";
+import { cn } from "@/lib/utils";
+
+/** Extracts the last non-empty path segment from Windows or POSIX paths. */
+export function folderBasename(path: string): string {
+  const cleaned = path.replace(/[\\/]+$/, "");
+  if (!cleaned) return path;
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || cleaned;
+}
+
+export function ComposerContextBar({ busy }: { busy: boolean }) {
+  const { t } = useT();
+  const projects = useApp((state) => state.projects);
+  const activeProjectId = useApp((state) => state.activeProjectId);
+  const activeSessionId = useApp((state) => state.activeSessionId);
+  const selectProject = useApp((state) => state.selectProject);
+  const moveSession = useApp((state) => state.moveSession);
+  const addProjectFolder = useApp((state) => state.addProjectFolder);
+  const openProjectSettings = useApp((state) => state.openProjectSettings);
+
+  const activeProject = projects.find((item) => item.id === activeProjectId) ?? null;
+  const folders = activeProject?.folders ?? [];
+  const primaryFolder = folders[0] ? folderBasename(folders[0]) : null;
+  const extraFolders = folders.length > 1 ? folders.length - 1 : 0;
+
+  const switchProject = async (targetProjectId: string | null) => {
+    if (targetProjectId === activeProjectId) return;
+    if (activeSessionId) {
+      if (busy) return;
+      await moveSession(activeSessionId, targetProjectId);
+      return;
+    }
+    // Preserve typed draft and attachments when switching target project on an unsent chat.
+    const prevDraft = useApp.getState().draft;
+    const prevAttachments = useApp.getState().attachments;
+    const prevQuotes = useApp.getState().composerQuotes;
+    await selectProject(targetProjectId);
+    if (prevDraft || prevAttachments.length > 0 || prevQuotes.length > 0) {
+      useApp.setState({
+        draft: prevDraft,
+        attachments: prevAttachments,
+        composerQuotes: prevQuotes,
+      });
+    }
+  };
+
+  const attachFolderToActiveProject = async () => {
+    if (!activeProject) return;
+    try {
+      const folder = await api.pickFolder();
+      if (folder) {
+        await addProjectFolder(activeProject.id, folder);
+      }
+    } catch (error) {
+      toast.error(t("composer.context.addFolderError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const openFolderAsProject = async () => {
+    try {
+      const folder = await api.pickFolder();
+      if (!folder) return;
+      const existing = projects.find((project) =>
+        project.folders.some((item) => item.toLowerCase() === folder.toLowerCase()),
+      );
+      if (existing) {
+        await switchProject(existing.id);
+        return;
+      }
+      const created = await api.createProject({
+        name: folderBasename(folder),
+        description: "",
+        folders: [folder],
+        mcpIds: [],
+      });
+      useApp.setState((state) => ({ projects: [...state.projects, created] }));
+      await switchProject(created.id);
+    } catch (error) {
+      toast.error(t("composer.context.addFolderError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  return (
+    <div
+      data-testid="composer-context-bar"
+      className="flex flex-wrap items-center gap-1 px-2 py-1 text-[0.8125rem] text-muted-foreground"
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            disabled={Boolean(activeSessionId) && busy}
+            data-testid="composer-project-switcher"
+            aria-label={t("composer.context.projectAria", {
+              project: activeProject?.name ?? t("common.outsideProjects"),
+            })}
+            className="flex h-7 max-w-[16rem] items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground disabled:opacity-50"
+          >
+            {activeProject ? (
+              <Folder className="size-3.5 shrink-0 text-muted-foreground/80" />
+            ) : (
+              <Globe className="size-3.5 shrink-0 text-muted-foreground/80" />
+            )}
+            <span className="truncate font-medium text-foreground/85">
+              {activeProject?.name ?? t("common.outsideProjects")}
+            </span>
+            <ChevronDown className="size-3 shrink-0 opacity-60" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top" className="w-[17rem]">
+          <DropdownMenuLabel>{t("composer.context.projectMenuTitle")}</DropdownMenuLabel>
+          <DropdownMenuItem
+            onSelect={() => void switchProject(null)}
+            className={cn("gap-2", !activeProject && "bg-accent/60")}
+          >
+            <span className="flex size-3.5 shrink-0 items-center justify-center">
+              {!activeProject ? <Check className="size-3.5 text-primary" /> : null}
+            </span>
+            <Globe className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("common.outsideProjects")}</span>
+          </DropdownMenuItem>
+          {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+          {projects.map((project) => {
+            const selected = project.id === activeProjectId;
+            const folderHint = project.folders[0] ? folderBasename(project.folders[0]) : null;
+            return (
+              <DropdownMenuItem
+                key={project.id}
+                onSelect={() => void switchProject(project.id)}
+                className={cn("gap-2", selected && "bg-accent/60")}
+              >
+                <span className="flex size-3.5 shrink-0 items-center justify-center">
+                  {selected ? <Check className="size-3.5 text-primary" /> : null}
+                </span>
+                <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[0.8125rem] text-foreground">
+                    {project.name}
+                  </span>
+                  {folderHint ? (
+                    <span className="block truncate font-mono text-xs text-muted-foreground/65">
+                      {folderHint}
+                      {project.folders.length > 1 ? ` +${project.folders.length - 1}` : ""}
+                    </span>
+                  ) : null}
+                </span>
+              </DropdownMenuItem>
+            );
+          })}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => void openFolderAsProject()} className="gap-2">
+            <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" />
+            <span>{t("composer.context.openFolderAsProject")}</span>
+          </DropdownMenuItem>
+          {activeProject ? (
+            <DropdownMenuItem
+              onSelect={() => void openProjectSettings(activeProject.id)}
+              className="gap-2"
+            >
+              <Settings className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{t("composer.context.projectSettings")}</span>
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {activeProject ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              data-testid="composer-folder-switcher"
+              aria-label={t("composer.context.folderAria", {
+                folder: primaryFolder ?? t("composer.context.noFolder"),
+              })}
+              className="flex h-7 max-w-[18rem] items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+            >
+              <FolderOpen className="size-3.5 shrink-0 text-muted-foreground/75" />
+              <span className="truncate font-mono text-xs text-foreground/75">
+                {primaryFolder ?? t("composer.context.noFolder")}
+              </span>
+              {extraFolders > 0 ? (
+                <span className="shrink-0 rounded bg-accent/80 px-1 font-mono text-xs text-muted-foreground">
+                  +{extraFolders}
+                </span>
+              ) : null}
+              <ChevronDown className="size-3 shrink-0 opacity-60" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" className="w-[20rem]">
+            <DropdownMenuLabel>{t("composer.context.foldersMenuTitle")}</DropdownMenuLabel>
+            {folders.length === 0 ? (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground/70">
+                {t("composer.context.noFoldersAttached")}
+              </div>
+            ) : (
+              folders.map((folder) => (
+                <DropdownMenuItem
+                  key={folder}
+                  onSelect={() => void openProjectSettings(activeProject.id)}
+                  title={folder}
+                  className="gap-2"
+                >
+                  <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[0.8125rem] text-foreground">
+                      {folderBasename(folder)}
+                    </span>
+                    <span className="block truncate font-mono text-xs text-muted-foreground/65">
+                      {folder}
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+              ))
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void attachFolderToActiveProject()} className="gap-2">
+              <FolderPlus className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{t("composer.context.addFolder")}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => void openProjectSettings(activeProject.id)}
+              className="gap-2"
+            >
+              <Settings className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{t("composer.context.projectSettings")}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
+  );
+}

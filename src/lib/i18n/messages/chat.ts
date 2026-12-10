@@ -95,6 +95,16 @@ export const chatMessages = defineMessages({
     "composer.hint.send": "send",
     "composer.hint.newline": "new line",
     "composer.hint.slashCommands": "slash commands",
+    "composer.context.projectAria": "Project: {project}",
+    "composer.context.projectMenuTitle": "Workspace project",
+    "composer.context.openFolderAsProject": "Open folder as project…",
+    "composer.context.projectSettings": "Project settings",
+    "composer.context.folderAria": "Folder: {folder}",
+    "composer.context.foldersMenuTitle": "Project folders",
+    "composer.context.noFolder": "No folder",
+    "composer.context.noFoldersAttached": "No folders attached yet.",
+    "composer.context.addFolder": "Add folder…",
+    "composer.context.addFolderError": "Could not attach folder",
 
     // Context usage
     "context.segment.messages": "Messages",
@@ -372,6 +382,16 @@ export const chatMessages = defineMessages({
     "composer.hint.send": "отправить",
     "composer.hint.newline": "перенос строки",
     "composer.hint.slashCommands": "слэш-команды",
+    "composer.context.projectAria": "Проект: {project}",
+    "composer.context.projectMenuTitle": "Рабочий проект",
+    "composer.context.openFolderAsProject": "Открыть папку как проект…",
+    "composer.context.projectSettings": "Настройки проекта",
+    "composer.context.folderAria": "Папка: {folder}",
+    "composer.context.foldersMenuTitle": "Папки проекта",
+    "composer.context.noFolder": "Нет папки",
+    "composer.context.noFoldersAttached": "Папки ещё не подключены.",
+    "composer.context.addFolder": "Добавить папку…",
+    "composer.context.addFolderError": "Не удалось подключить папку",
 
     // Context usage
     "context.segment.messages": "Сообщения",
