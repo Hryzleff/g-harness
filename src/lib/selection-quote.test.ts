@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  appendQuoteToDraft,
-  buildSideQuestionDraft,
+  composeWithQuotes,
   computePopoverPosition,
   formatQuotedText,
+  previewQuoteLine,
 } from "./selection-quote";
 
 describe("formatQuotedText", () => {
@@ -15,20 +15,21 @@ describe("formatQuotedText", () => {
   });
 });
 
-describe("appendQuoteToDraft", () => {
-  it("starts a clean quoted draft or appends after existing text", () => {
-    expect(appendQuoteToDraft("", "hello")).toBe("> hello\n\n");
-    expect(appendQuoteToDraft("Check this:", "line 1\nline 2")).toBe(
-      "Check this:\n\n> line 1\n> line 2\n\n",
-    );
+describe("previewQuoteLine", () => {
+  it("collapses newlines and extra whitespace into one clean line", () => {
+    expect(previewQuoteLine("  tauri/cust\n\n  h.test.ts  ")).toBe("tauri/cust h.test.ts");
   });
 });
 
-describe("buildSideQuestionDraft", () => {
-  it("wraps selection in a /btw command without duplicating /btw", () => {
-    expect(buildSideQuestionDraft("", "update_steps")).toBe("/btw\n> update_steps\n\n");
-    expect(buildSideQuestionDraft("why?", "update_steps")).toBe("/btw\n> update_steps\n\nwhy?");
-    expect(buildSideQuestionDraft("/btw first", "second")).toBe("/btw first\n\n> second\n\n");
+describe("composeWithQuotes", () => {
+  it("combines one or more structured quotes with the message body", () => {
+    expect(composeWithQuotes(["update_steps"], "How does this work?")).toBe(
+      "> update_steps\n\nHow does this work?",
+    );
+    expect(composeWithQuotes(["first", "second"], "Compare")).toBe(
+      "> first\n\n> second\n\nCompare",
+    );
+    expect(composeWithQuotes([], "Plain message")).toBe("Plain message");
   });
 });
 

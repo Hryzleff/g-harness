@@ -27,25 +27,18 @@ export function formatQuotedText(selected: string): string {
     .join("\n");
 }
 
-/** Inserts a blockquote into the composer draft and leaves room to type below. */
-export function appendQuoteToDraft(draft: string, selected: string): string {
-  const quote = formatQuotedText(selected);
-  if (!quote) return draft;
-  const trimmed = draft.trimEnd();
-  if (!trimmed) return `${quote}\n\n`;
-  return `${trimmed}\n\n${quote}\n\n`;
+/** Single-line collapsed preview for compact composer quote chips. */
+export function previewQuoteLine(selected: string): string {
+  return selected.replace(/\s+/g, " ").trim();
 }
 
-/** Builds a `/btw` side-question draft carrying the selected text as context. */
-export function buildSideQuestionDraft(draft: string, selected: string): string {
-  const quote = formatQuotedText(selected);
-  if (!quote) return draft;
-  const trimmed = draft.trim();
-  if (!trimmed) return `/btw\n${quote}\n\n`;
-  if (/^\/btw(?:\s|$)/i.test(trimmed)) {
-    return `${draft.trimEnd()}\n\n${quote}\n\n`;
-  }
-  return `/btw\n${quote}\n\n${trimmed}`;
+/** Combines structured composer quotes with the user's message body on send. */
+export function composeWithQuotes(quotes: string[], body: string): string {
+  const blocks = quotes.map(formatQuotedText).filter(Boolean);
+  const trimmedBody = body.trim();
+  if (blocks.length === 0) return trimmedBody;
+  if (!trimmedBody) return blocks.join("\n\n");
+  return `${blocks.join("\n\n")}\n\n${trimmedBody}`;
 }
 
 /**

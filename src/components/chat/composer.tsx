@@ -51,6 +51,7 @@ import {
   shortModelName,
   type ModelOption,
 } from "@/lib/model-picker";
+import { previewQuoteLine } from "@/lib/selection-quote";
 import { useApp } from "@/lib/store";
 import { ContextUsage } from "./context-usage";
 import { THINKING_LEVELS, type SlashCommand } from "@/lib/types";
@@ -59,6 +60,9 @@ import { cn, formatBytes } from "@/lib/utils";
 export function Composer() {
   const { t, locale } = useT();
   const draft = useApp((state) => state.draft);
+  const composerContext = useApp((state) => state.composerContext);
+  const removeComposerQuote = useApp((state) => state.removeComposerQuote);
+  const clearComposerContext = useApp((state) => state.clearComposerContext);
   const attachments = useApp((state) => state.attachments);
   const servers = useApp((state) => state.servers);
   const sessionMcp = useApp((state) => state.sessionMcp);
@@ -281,7 +285,8 @@ export function Composer() {
   ]);
 
   const submit = () => {
-    if (!draft.trim() || busy) return;
+    if (!draft.trim()) return;
+    if (busy && composerContext?.mode !== "side_question") return;
     void send();
   };
 
@@ -377,6 +382,75 @@ export function Composer() {
               </div>
             </div>
           ) : null}
+          {composerContext ? (
+            composerContext.mode === "side_question" ? (
+              <div
+                data-testid="composer-side-question-bar"
+                className="rounded-t-xl border-b border-border/60 bg-accent/35 px-3 py-2"
+              >
+                <div className="flex items-center gap-2">
+                  <MessageCircleQuestion className="size-3.5 shrink-0 text-foreground/75" />
+                  <span className="text-[0.8125rem] font-medium text-foreground">
+                    {t("selection.sideQuestion")}
+                  </span>
+                  <span className="text-[0.75rem] text-muted-foreground">
+                    {t("selection.sideQuestionHint")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearComposerContext}
+                    aria-label={t("selection.cancelSideQuestion")}
+                    className="ml-auto flex size-6 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+                {composerContext.quotes.length > 0 ? (
+                  <div className="mt-1.5 space-y-1">
+                    {composerContext.quotes.map((quote) => (
+                      <div
+                        key={quote.id}
+                        className="flex items-center gap-1.5 border-l-2 border-foreground/30 pl-2.5 text-[0.8125rem] text-muted-foreground"
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {previewQuoteLine(quote.text)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeComposerQuote(quote.id)}
+                          aria-label={t("selection.removeQuote")}
+                          className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div data-testid="composer-quotes-bar" className="space-y-1 px-3 pt-2.5">
+                {composerContext.quotes.map((quote) => (
+                  <div
+                    key={quote.id}
+                    className="flex items-center gap-2 rounded-md border border-border/60 bg-background/45 py-1 pl-2.5 pr-1 text-[0.8125rem] text-muted-foreground"
+                  >
+                    <span className="min-w-0 flex-1 truncate border-l-2 border-foreground/35 pl-2 text-foreground/85">
+                      {previewQuoteLine(quote.text)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeComposerQuote(quote.id)}
+                      aria-label={t("selection.removeQuote")}
+                      className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : null}
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {attachments.map((file) => {
@@ -453,15 +527,22 @@ export function Composer() {
                   return;
                 }
               }
+              if (event.key === "Escape" && composerContext) {
+                event.preventDefault();
+                clearComposerContext();
+                return;
+              }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submit();
               }
             }}
             placeholder={
-              activeSessionId
-                ? t("composer.placeholder.session")
-                : t("composer.placeholder.empty")
+              composerContext?.mode === "side_question"
+                ? t("selection.sideQuestionPlaceholder")
+                : activeSessionId
+                  ? t("composer.placeholder.session")
+                  : t("composer.placeholder.empty")
             }
             className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/55"
           />

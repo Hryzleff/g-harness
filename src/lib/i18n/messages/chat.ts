@@ -210,6 +210,10 @@ export const chatMessages = defineMessages({
     "selection.toolbarAria": "Selected text actions",
     "selection.quote": "Quote",
     "selection.sideQuestion": "Side Question",
+    "selection.sideQuestionHint": "not saved to history",
+    "selection.sideQuestionPlaceholder": "Ask a side question about this excerpt…",
+    "selection.removeQuote": "Remove quote",
+    "selection.cancelSideQuestion": "Cancel side question",
 
     // Steps card
     "steps.title": "Checklist",
@@ -457,6 +461,10 @@ export const chatMessages = defineMessages({
     "selection.toolbarAria": "Действия с выделенным текстом",
     "selection.quote": "Цитата",
     "selection.sideQuestion": "Побочный вопрос",
+    "selection.sideQuestionHint": "не попадёт в историю",
+    "selection.sideQuestionPlaceholder": "Задайте побочный вопрос по фрагменту…",
+    "selection.removeQuote": "Убрать цитату",
+    "selection.cancelSideQuestion": "Отменить побочный вопрос",
 
     // Steps card
     "steps.title": "Чеклист",

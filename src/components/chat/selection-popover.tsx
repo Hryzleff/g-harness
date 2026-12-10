@@ -1,11 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "@/lib/i18n";
-import {
-  appendQuoteToDraft,
-  buildSideQuestionDraft,
-  computePopoverPosition,
-  type SelectionRect,
-} from "@/lib/selection-quote";
+import { computePopoverPosition, type SelectionRect } from "@/lib/selection-quote";
 import { useApp } from "@/lib/store";
 
 type ActiveSelection = {
@@ -37,10 +32,10 @@ function readTranscriptSelection(container: HTMLElement | null): ActiveSelection
   if (!anchorNode || !focusNode) return null;
   if (!container.contains(anchorNode) || !container.contains(focusNode)) return null;
 
-  // Never trigger over editable inputs inside the transcript (if any).
-  const anchorEl = anchorNode.nodeType === Node.ELEMENT_NODE
-    ? (anchorNode as HTMLElement)
-    : anchorNode.parentElement;
+  const anchorEl =
+    anchorNode.nodeType === Node.ELEMENT_NODE
+      ? (anchorNode as HTMLElement)
+      : anchorNode.parentElement;
   if (anchorEl?.closest("input, textarea, [contenteditable='true']")) return null;
 
   const range = selection.getRangeAt(0);
@@ -62,8 +57,9 @@ function readTranscriptSelection(container: HTMLElement | null): ActiveSelection
 }
 
 /**
- * Floating action bar anchored to selected text inside the chat transcript:
- * `Quote (Ctrl+L)` and `Side Question (Ctrl+E)`.
+ * Floating action bar anchored to the end of a completed text selection inside
+ * the chat transcript (`Quote Ctrl+L` | `Side Question Ctrl+E`). Never appears
+ * while the user is actively dragging a selection.
  */
 export function SelectionPopover({
   containerRef,
@@ -73,9 +69,11 @@ export function SelectionPopover({
   const { t } = useT();
   const [active, setActive] = useState<ActiveSelection | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
 
   const syncSelection = useCallback(() => {
+    if (draggingRef.current) return;
     setActive(readTranscriptSelection(containerRef.current));
   }, [containerRef]);
 
@@ -86,8 +84,7 @@ export function SelectionPopover({
 
   const handleQuote = useCallback(
     (text: string) => {
-      const store = useApp.getState();
-      store.setDraft(appendQuoteToDraft(store.draft, text));
+      useApp.getState().addComposerQuote(text, "quote");
       clearSelection();
       focusComposerAtEnd();
     },
@@ -96,8 +93,7 @@ export function SelectionPopover({
 
   const handleSideQuestion = useCallback(
     (text: string) => {
-      const store = useApp.getState();
-      store.setDraft(buildSideQuestionDraft(store.draft, text));
+      useApp.getState().addComposerQuote(text, "side_question");
       clearSelection();
       focusComposerAtEnd();
     },
@@ -110,20 +106,47 @@ export function SelectionPopover({
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(syncSelection);
     };
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && barRef.current?.contains(target)) return;
+      draggingRef.current = true;
+      setActive(null);
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && barRef.current?.contains(target)) return;
+      draggingRef.current = false;
+      scheduleSync();
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (draggingRef.current) return;
+      if (event.shiftKey || event.key === "Shift") {
+        scheduleSync();
+      }
+    };
+    const onSelectionChange = () => {
+      // Only dismiss when selection clears; never reveal mid-drag.
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.toString().trim()) {
+        setActive(null);
+      }
+    };
     const hideOnScroll = () => setActive(null);
 
-    document.addEventListener("selectionchange", scheduleSync);
-    document.addEventListener("mouseup", scheduleSync);
-    document.addEventListener("keyup", scheduleSync);
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("keyup", onKeyUp);
+    document.addEventListener("selectionchange", onSelectionChange);
     window.addEventListener("resize", hideOnScroll);
     const container = containerRef.current;
     container?.addEventListener("scroll", hideOnScroll, { passive: true });
 
     return () => {
       cancelAnimationFrame(raf);
-      document.removeEventListener("selectionchange", scheduleSync);
-      document.removeEventListener("mouseup", scheduleSync);
-      document.removeEventListener("keyup", scheduleSync);
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keyup", onKeyUp);
+      document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("resize", hideOnScroll);
       container?.removeEventListener("scroll", hideOnScroll);
     };
