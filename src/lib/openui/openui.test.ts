@@ -35,11 +35,14 @@ describe("OpenUI action contract", () => {
 
     const message = formatOpenUiActionMessage(event);
     expect(message).toContain("Generate quarterly report");
-    expect(message).toContain("- **period**: Last 30 days");
-    expect(message).toContain("- **include_drafts**: false");
+    expect(message).toContain("period: Last 30 days");
+    expect(message).toContain("include_drafts: false");
+    expect(message).toContain("region: EMEA");
+    expect(message).toContain("priority: 1");
     expect(message).not.toContain("notes");
     expect(message).not.toContain("$activeTab");
-    expect(message).toContain('"region": "EMEA"');
+    expect(message).not.toContain("```");
+    expect(message).not.toContain("**");
   });
 
   it("extracts nested form fields when formName is omitted and ignores $variables", () => {

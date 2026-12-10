@@ -70,9 +70,30 @@ function formatFieldValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function formatContextLines(context: unknown): string[] {
+  if (typeof context === "string") {
+    const trimmed = context.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (typeof context === "number" || typeof context === "boolean") {
+    return [String(context)];
+  }
+  if (context && typeof context === "object" && !Array.isArray(context)) {
+    const entries = Object.entries(context as Record<string, unknown>).filter(([, value]) =>
+      isPresentValue(value),
+    );
+    if (entries.length > 0) {
+      return entries.map(([key, value]) => `${key}: ${formatFieldValue(value)}`);
+    }
+    return [];
+  }
+  return [JSON.stringify(context)];
+}
+
 /**
  * Turns a `@ToAssistant` OpenUI action event (including optional form fields
- * and structured context) into a clean user message for the chat session.
+ * and structured context) into a clean plain-text user message for the chat
+ * bubble (user messages render as `whitespace-pre-wrap`, not Markdown).
  */
 export function formatOpenUiActionMessage(event: ActionEvent): string | null {
   if (event.type !== BuiltinActionType.ContinueConversation) return null;
@@ -86,16 +107,14 @@ export function formatOpenUiActionMessage(event: ActionEvent): string | null {
   const formValues = extractFormValues(event.formState, event.formName);
   const formEntries = Object.entries(formValues);
   if (formEntries.length > 0) {
-    const lines = formEntries.map(([key, value]) => `- **${key}**: ${formatFieldValue(value)}`);
-    sections.push(lines.join("\n"));
+    sections.push(formEntries.map(([key, value]) => `${key}: ${formatFieldValue(value)}`).join("\n"));
   }
 
   const context = event.params?.context;
   if (isPresentValue(context)) {
-    if (typeof context === "string") {
-      sections.push(context.trim());
-    } else {
-      sections.push(`\`\`\`json\n${JSON.stringify(context, null, 2)}\n\`\`\``);
+    const contextLines = formatContextLines(context);
+    if (contextLines.length > 0) {
+      sections.push(contextLines.join("\n"));
     }
   }
 

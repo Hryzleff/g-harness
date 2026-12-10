@@ -204,6 +204,27 @@ const mock = createServer((req, res) => {
         sse(res, { content: "verified" });
         sse(res, {}, "stop");
       }
+    } else if (user.trim() === "show openui") {
+      sse(res, {
+        content: [
+          "Here is the live OpenUI card:",
+          "",
+          "```openui",
+          'root = Card([kpis, tbl, form], "Live OpenUI Check", "KPI, table, and validated form")',
+          'kpis = Stack([rev], "horizontal", "md")',
+          'rev = Metric("Revenue", "$4.28M", "+12%", "success")',
+          'tbl = Table(["Region", "Orders"], [["EMEA", 412], ["APAC", 289]])',
+          'form = Form("e2e_filter", [owner, period, submitBtn])',
+          'owner = Field("owner", "Owner", "text", "Enter owner", null, "", { required: true })',
+          'period = Field("period", "Period", "select", null, ["Q3", "Q4"], "Q4")',
+          'submitBtn = Button("Apply filter", @ToAssistant("Apply live OpenUI filter", { scope: "q4" }), "default", true)',
+          "```",
+        ].join("\n"),
+      });
+      sse(res, {}, "stop");
+    } else if (user.includes("Apply live OpenUI filter")) {
+      sse(res, { content: "OpenUI action received." });
+      sse(res, {}, "stop");
     } else {
       sse(res, { content: "GUI write complete." });
       sse(res, {}, "stop");
@@ -635,6 +656,54 @@ try {
   }
   await page.getByRole("button", { name: "Close output panel" }).click();
 
+  // --- Live OpenUI block, form validation, and @ToAssistant round-trip -------
+  await page.locator("#composer-input").fill("show openui");
+  await page.getByRole("button", { name: "Send" }).click();
+  const openUiBlock = page.locator('[data-testid="openui-block"]').last();
+  await openUiBlock.waitFor({ timeout: 30_000 });
+  await openUiBlock.getByText("Live OpenUI Check").waitFor({ timeout: 10_000 });
+  await openUiBlock.getByText("$4.28M").waitFor({ timeout: 10_000 });
+  await openUiBlock.getByText("EMEA").waitFor({ timeout: 10_000 });
+
+  const rootCardBorder = await openUiBlock
+    .locator("section")
+    .first()
+    .evaluate((el) => window.getComputedStyle(el).borderTopWidth);
+  if (rootCardBorder !== "0px") {
+    throw new Error(`Top-level OpenUI Card still has a duplicate border: ${rootCardBorder}`);
+  }
+
+  const requestsBeforeInvalidSubmit = requests.length;
+  await openUiBlock.getByRole("button", { name: "Apply filter" }).click();
+  await sleep(300);
+  if (requests.length !== requestsBeforeInvalidSubmit) {
+    throw new Error("OpenUI form submitted despite an empty required field");
+  }
+
+  await openUiBlock.getByLabel("Owner").fill("Ada");
+  await openUiBlock.getByRole("button", { name: "Apply filter" }).click();
+  await page.getByText("OpenUI action received.").first().waitFor({ timeout: 30_000 });
+
+  const openUiActionRequest = requests.find((request) =>
+    lastUser(request).includes("Apply live OpenUI filter"),
+  );
+  if (!openUiActionRequest) {
+    throw new Error("OpenUI @ToAssistant action never reached the loopback model");
+  }
+  const openUiActionText = lastUser(openUiActionRequest);
+  if (
+    !openUiActionText.includes("owner: Ada") ||
+    !openUiActionText.includes("period: Q4") ||
+    !openUiActionText.includes("scope: q4") ||
+    openUiActionText.includes("```") ||
+    openUiActionText.includes("**")
+  ) {
+    throw new Error(`Unexpected OpenUI action message format: ${openUiActionText}`);
+  }
+  if (process.env.G_HARNESS_GUI_SCREENSHOT) {
+    await page.screenshot({ path: process.env.G_HARNESS_GUI_SCREENSHOT });
+  }
+
   // --- EN <-> RU live language switch & SQLite persistence ------------------
   await page.locator("aside button", { hasText: "Local profile" }).first().click();
   await page.getByRole("menuitem", { name: /Language: English/ }).click();
@@ -654,6 +723,11 @@ try {
         learnedRules: [PROJECT_RULE, PROJECT_RULE_2],
         learnedSkills: [SKILL_NAME, GLOBAL_SKILL_NAME],
         skillCounter: { before: skillsBefore, after: skillsAfter },
+        openUi: {
+          rootCardBorder,
+          requiredValidationBlocked: true,
+          actionMessage: openUiActionText,
+        },
         windowFrame: {
           controls: "minimize/maximize/close",
           restored: true,

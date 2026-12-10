@@ -81,7 +81,10 @@ export function OpenUiBlock({
   const fatalError = !streaming && !hasRoot && errors.length > 0 ? errors[0] : null;
 
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
+    <div
+      data-testid="openui-block"
+      className="my-3 overflow-hidden rounded-lg border border-border bg-code"
+    >
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           <LayoutGrid className="size-3.5" />
@@ -140,7 +143,7 @@ export function OpenUiBlock({
           </pre>
         </div>
       ) : (
-        <div className="bg-background/60 p-3">
+        <div className="bg-card/50 p-4">
           <Renderer
             library={openuiLibrary}
             response={code}

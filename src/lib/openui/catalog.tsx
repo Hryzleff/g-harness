@@ -17,7 +17,7 @@ import {
   type PromptOptions,
 } from "@openuidev/react-lang";
 import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
-import { useEffect, useId, useMemo, useRef } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef } from "react";
 import { z } from "zod/v4";
 import { Badge as UiBadge } from "@/components/reui/badge";
 import { DataGrid } from "@/components/reui/data-grid";
@@ -28,6 +28,13 @@ import { cn } from "@/lib/utils";
 const childSchema = z.any();
 const childrenSchema = z.array(childSchema);
 
+/**
+ * Tracks whether a `Card` sits inside another `Card`. The top-level root `Card`
+ * lives inside `OpenUiBlock`'s framed surface and stays borderless to avoid a
+ * box-in-a-box double border; nested cards render their own subtle border.
+ */
+const NestedCardContext = createContext(false);
+
 const Card = defineComponent({
   name: "Card",
   description: "Root or nested container with optional title and subtitle",
@@ -36,25 +43,35 @@ const Card = defineComponent({
     title: z.string().optional(),
     subtitle: z.string().optional(),
   }),
-  component: ({ props, renderNode }) => (
-    <section className="rounded-lg border border-border bg-card/70 p-4 text-foreground shadow-xs">
-      {props.title || props.subtitle ? (
-        <header className="mb-3 space-y-0.5">
-          {props.title ? (
-            <h3 className="text-[0.9375rem] font-semibold leading-snug text-foreground">
-              {props.title}
-            </h3>
+  component: ({ props, renderNode }) => {
+    const nested = useContext(NestedCardContext);
+    return (
+      <NestedCardContext.Provider value={true}>
+        <section
+          className={cn(
+            "text-foreground",
+            nested && "rounded-lg border border-border bg-card/70 p-4 shadow-xs",
+          )}
+        >
+          {props.title || props.subtitle ? (
+            <header className="mb-3 space-y-0.5">
+              {props.title ? (
+                <h3 className="text-[0.9375rem] font-semibold leading-snug text-foreground">
+                  {props.title}
+                </h3>
+              ) : null}
+              {props.subtitle ? (
+                <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
+                  {props.subtitle}
+                </p>
+              ) : null}
+            </header>
           ) : null}
-          {props.subtitle ? (
-            <p className="text-[0.8125rem] leading-relaxed text-muted-foreground">
-              {props.subtitle}
-            </p>
-          ) : null}
-        </header>
-      ) : null}
-      <div className="space-y-3">{renderNode(props.children)}</div>
-    </section>
-  ),
+          <div className="space-y-3">{renderNode(props.children)}</div>
+        </section>
+      </NestedCardContext.Provider>
+    );
+  },
 });
 
 const Stack = defineComponent({
@@ -372,7 +389,11 @@ const Field = defineComponent({
             className="h-9 w-full rounded-md border border-border bg-background/70 px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring/70 focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50"
           >
             {(props.options ?? []).map((option) => (
-              <option key={option} value={option}>
+              <option
+                key={option}
+                value={option}
+                className="bg-popover text-popover-foreground"
+              >
                 {option}
               </option>
             ))}
