@@ -243,21 +243,20 @@ fn invalidate_live_context_sessions(
     }
 }
 
-/// Close a streaming turn (if any), drop the warm process, and tell the UI why
-/// the chat's context restarted. A later prompt spawns cold against the new
-/// configuration.
+/// Drop an idle warm process and tell the UI why its context restarted.
+/// Never kills an active turn mid-flight: when a turn is streaming or compacting,
+/// it finishes cleanly and the next turn's `ConfigRevision` check respawns pi
+/// against the updated configuration.
 fn restart_session_context(app: &AppHandle, state: &AppState, session_id: &str, reason: &str) {
-    state
-        .bridge
-        .abandon_turn(app, &state.db, &state.pool, session_id, reason);
-    state.pool.drop_session(session_id);
-    pi_bridge::emit_now(
-        app,
-        session_id,
-        PiEvent::ContextRestarted {
-            reason: reason.into(),
-        },
-    );
+    if state.pool.drop_session_if_idle(session_id, &state.bridge) {
+        pi_bridge::emit_now(
+            app,
+            session_id,
+            PiEvent::ContextRestarted {
+                reason: reason.into(),
+            },
+        );
+    }
 }
 
 fn invalidate_session_ids(
@@ -615,6 +614,11 @@ pub fn set_session_execution_mode(
         return Err(AppError::Other("Unknown execution mode".into()));
     }
     state.db.set_session_execution_mode(&session_id, &mode)?;
+    // Update the live sandbox document immediately so the very next tool call
+    // inside an active turn takes the new mode without interrupting the turn.
+    if let Some(runtime) = state.pool.get(&session_id) {
+        crate::sandbox::update_execution_mode(&runtime.sandbox_file(), &mode)?;
+    }
     invalidate_session_context(&app, &state, &session_id);
     Ok(())
 }

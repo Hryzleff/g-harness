@@ -9,20 +9,34 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
 pub const SANDBOX_FILE: &str = "sandbox.json";
 pub const SANDBOX_FILE_ENV: &str = "PI_HARNESS_SANDBOX_FILE";
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPaths {
+    pub execution_mode: String,
     pub write_roots: Vec<PathBuf>,
     pub read_roots: Vec<PathBuf>,
     pub allowed_files: Vec<PathBuf>,
     pub deny_roots: Vec<PathBuf>,
+}
+
+/// Atomically updates only `executionMode` inside an existing `sandbox.json`.
+/// Called when the user switches execution modes on a live session so the next
+/// tool call takes the new mode immediately without dropping an active turn.
+pub fn update_execution_mode(path: &Path, execution_mode: &str) -> Result<(), AppError> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let mut current: SandboxPaths = serde_json::from_str(&raw)?;
+    current.execution_mode = execution_mode.to_string();
+    current.write_file(path)
 }
 
 impl SandboxPaths {
@@ -79,6 +93,7 @@ pub fn build(
     config_dir: &Path,
     runtime_dir: &Path,
     session_id: &str,
+    execution_mode: &str,
     project_folders: &[String],
     active_skill_files: &[PathBuf],
     attachments: &[String],
@@ -146,6 +161,7 @@ pub fn build(
     }
 
     Ok(SandboxPaths {
+        execution_mode: execution_mode.to_string(),
         write_roots: write_roots.into_iter().collect(),
         read_roots: read_roots.into_iter().collect(),
         allowed_files: allowed_files.into_iter().collect(),
@@ -173,6 +189,7 @@ mod tests {
             &config,
             &runtime,
             "sess-1",
+            "smart",
             &[project.display().to_string()],
             &[],
             &[],
@@ -206,6 +223,7 @@ mod tests {
             &config,
             &runtime,
             "sess-1",
+            "smart",
             &[config.display().to_string()],
             &[],
             &[],
@@ -232,6 +250,7 @@ mod tests {
             &config,
             &runtime,
             "sess-1",
+            "smart",
             &[],
             &[skill_dir.join("SKILL.md")],
             &[],
@@ -246,6 +265,7 @@ mod tests {
     #[test]
     fn sandbox_file_round_trips_and_env_points_to_it() {
         let paths = SandboxPaths {
+            execution_mode: "smart".into(),
             write_roots: vec![PathBuf::from("C:/work")],
             read_roots: vec![PathBuf::from("C:/work"), PathBuf::from("C:/skills/x")],
             allowed_files: vec![PathBuf::from("C:/tmp/a.csv")],
@@ -255,10 +275,17 @@ mod tests {
         paths.write_file(&file).expect("sandbox file");
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(value["executionMode"], "smart");
         assert_eq!(value["writeRoots"][0], "C:/work");
         assert_eq!(value["readRoots"][1], "C:/skills/x");
         assert_eq!(value["allowedFiles"][0], "C:/tmp/a.csv");
         assert_eq!(value["denyRoots"][0], "C:/cfg/runtime/pi/s/agent");
+
+        update_execution_mode(&file, "auto").expect("update mode");
+        let updated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(updated["executionMode"], "auto");
+        assert_eq!(updated["writeRoots"][0], "C:/work");
 
         let env: std::collections::HashMap<_, _> = paths.env_pairs(&file).into_iter().collect();
         assert_eq!(env[SANDBOX_FILE_ENV], file.display().to_string());

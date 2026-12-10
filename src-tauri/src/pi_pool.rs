@@ -1010,25 +1010,30 @@ impl PiPool {
         // any per-runtime lock; nothing here nests the two pool mutexes.
         let expired = { lock(&self.state).expired(now, idle_timeout(), &|_| false) };
         for session_id in expired {
-            self.drop_session_if_idle(&session_id, bridge);
+            let _ = self.drop_session_if_idle(&session_id, bridge);
         }
     }
 
-    /// Evict an idle victim, re-checking `busy` while holding the chat's setup
+    /// Evict an idle session, re-checking `busy` while holding the chat's setup
     /// lock — the same mutex `send`/`compact` hold across "decide → claim → mark
     /// busy". Without it a `send` that reused the process could mark it busy
     /// between the check and the kill, and the turn would die mid-stream. If the
-    /// lock is taken, a turn is being set up for this chat right now: the
-    /// process is not a safe victim, so the next sweep reconsiders it.
-    fn drop_session_if_idle(&self, session_id: &str, bridge: &crate::pi_bridge::PiBridge) {
+    /// lock is taken or a turn is active, the process stays alive and returns
+    /// `false`; the next turn's `ConfigRevision` check handles any respawn.
+    pub fn drop_session_if_idle(
+        &self,
+        session_id: &str,
+        bridge: &crate::pi_bridge::PiBridge,
+    ) -> bool {
         let setup = bridge.setup_lock(session_id);
         let Ok(_setup) = setup.try_lock() else {
-            return;
+            return false;
         };
-        if self.is_busy(session_id) {
-            return;
+        if self.is_busy(session_id) || !self.is_alive(session_id) {
+            return false;
         }
         self.drop_session(session_id);
+        true
     }
 
     /// Queue one JSONL command for `session_id`.

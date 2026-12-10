@@ -1799,3 +1799,60 @@ return JSON.stringify(results.map((r) => r.status));"#;
     assert!(message.contains("JavaScript:"), "{message}");
     assert!(message.contains("manual-codemode-ok"), "{message}");
 }
+
+#[test]
+fn live_mode_switch_mid_turn_takes_effect_without_interrupt() {
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("write", json!({ "path": "first.txt", "content": "one" })),
+        1 => MockReply::tool("write", json!({ "path": "second.txt", "content": "two" })),
+        _ => MockReply::text("both-written"),
+    });
+    let env = TestEnv::new("live-mode-switch", &server);
+    let session = env.session("smart", "medium", None);
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let approvals_for_listener = approvals.clone();
+    let pool_for_listener = env.app.state::<AppState>().pool.clone();
+    let bridge_for_listener = env.app.state::<AppState>().bridge.clone();
+    let sid = session.id.clone();
+    env.install_approval_listener(
+        &session.id,
+        Arc::new(move |_title, _message| {
+            approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+            // Switch smart -> auto mid-turn and verify drop_session_if_idle
+            // refuses to kill the active process.
+            let runtime = pool_for_listener.get(&sid).expect("live runtime");
+            g_harness_lib::test_support::update_execution_mode(&runtime.sandbox_file(), "auto")
+                .expect("update sandbox mode");
+            assert!(
+                !pool_for_listener.drop_session_if_idle(&sid, &bridge_for_listener),
+                "an active turn must never be dropped on configuration change"
+            );
+            true
+        }),
+    );
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "write two files", Vec::new()))
+    };
+    assert_eq!(content.trim(), "both-written");
+    assert_eq!(
+        approvals.load(Ordering::SeqCst),
+        1,
+        "only the first write should prompt; the second must run automatically after switching to auto"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("first.txt")).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("second.txt")).unwrap(),
+        "two"
+    );
+}

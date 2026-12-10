@@ -250,6 +250,11 @@ export function ModelConnectionsEditor() {
     const existing = presetDraft.connectionId
       ? connections.find((connection) => connection.id === presetDraft.connectionId)
       : null;
+    const trimmedKey = presetDraft.apiKey.trim();
+    if (presetDraft.preset.needsKey && !trimmedKey && !existing?.apiKeySet) {
+      toast.error("Вставьте API-ключ");
+      return;
+    }
     setPresetBusy(true);
     try {
       const saved = await saveModelConnection({
@@ -258,7 +263,7 @@ export function ModelConnectionsEditor() {
         provider: presetDraft.preset.id,
         protocol: presetDraft.preset.protocol,
         baseUrl: presetDraft.preset.baseUrl,
-        apiKey: presetDraft.apiKey.trim() ? presetDraft.apiKey.trim() : null,
+        apiKey: trimmedKey ? trimmedKey : null,
         models: existing?.models ?? [],
         defaultModelId: existing?.defaultModelId ?? null,
         contextWindow: existing?.contextWindow ?? null,
@@ -568,7 +573,9 @@ export function ModelConnectionsEditor() {
         <div className="grid gap-1.5 sm:grid-cols-2">
           {API_PRESETS.filter((preset) => preset.kind !== "custom").map((preset) => {
             const existing = connectedPreset(preset);
-            const connected = Boolean(existing && existing.models.length > 0);
+            const connected = Boolean(
+              existing && existing.models.length > 0 && (!preset.needsKey || existing.apiKeySet),
+            );
             return (
               <button
                 key={preset.id}

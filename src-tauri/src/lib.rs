@@ -185,6 +185,6 @@ pub mod test_support {
     pub use crate::oauth::OAuthManager;
     pub use crate::pi_bridge::{GenerationContext, PiBridge};
     pub use crate::pi_pool::PiPool;
-    pub use crate::sandbox::{build as build_sandbox, SandboxPaths};
+    pub use crate::sandbox::{build as build_sandbox, update_execution_mode, SandboxPaths};
     pub use crate::slash::list as list_slash_commands;
 }

@@ -17,6 +17,7 @@ const SANDBOX_FILE_ENV = "PI_HARNESS_SANDBOX_FILE";
 const pathImpl = process.platform === "win32" ? path.win32 : path.posix;
 
 type SandboxConfig = {
+  executionMode: string;
   writeRoots: string[];
   readRoots: string[];
   allowedFiles: string[];
@@ -31,18 +32,19 @@ function stringList(value: unknown): string[] | null {
   return list.length === value.length ? list : null;
 }
 
-/** Re-read on every tool call: the Rust bridge rewrites it before each turn. */
+/** Re-read on every tool call: the Rust bridge rewrites it before each turn and on live mode switches. */
 function readSandbox(): SandboxConfig | null {
   const file = process.env[SANDBOX_FILE_ENV];
   if (!file) return null;
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const executionMode = typeof parsed.executionMode === "string" ? parsed.executionMode : null;
     const writeRoots = stringList(parsed.writeRoots);
     const readRoots = stringList(parsed.readRoots);
     const allowedFiles = stringList(parsed.allowedFiles);
     const denyRoots = stringList(parsed.denyRoots);
-    if (!writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
-    return { writeRoots, readRoots, allowedFiles, denyRoots };
+    if (!executionMode || !writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
+    return { executionMode, writeRoots, readRoots, allowedFiles, denyRoots };
   } catch {
     return null;
   }
@@ -148,8 +150,6 @@ export function looksLikeShellEscape(command: string): string | null {
 }
 
 export default function (pi: ExtensionAPI) {
-  const mode = process.env.PI_HARNESS_EXECUTION_MODE ?? "smart";
-
   function checkPaths(
     toolName: string,
     input: Record<string, unknown>,
@@ -185,14 +185,15 @@ export default function (pi: ExtensionAPI) {
       typeof rawInput === "object" && rawInput !== null ? rawInput : {}
     ) as Record<string, unknown>;
 
-    if (!VALID_MODES.has(mode)) {
-      return blocked(`Unknown PI_HARNESS_EXECUTION_MODE: ${mode}`);
-    }
     const sandbox = readSandbox();
     if (!sandbox) {
       return blocked(
         `Sandbox configuration unavailable: ${SANDBOX_FILE_ENV} must name a readable sandbox.json`,
       );
+    }
+    const mode = sandbox.executionMode;
+    if (!VALID_MODES.has(mode)) {
+      return blocked(`Unknown executionMode in sandbox.json: ${mode}`);
     }
 
     if (BASH_TOOLS.has(toolName)) {
