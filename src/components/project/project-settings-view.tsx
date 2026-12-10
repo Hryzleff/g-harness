@@ -803,7 +803,7 @@ export function ProjectSettingsView() {
                       onToggle={() => setDetails((value) => ({ ...value, skills: !value.skills }))}
                     />
                     <LegendRow
-                      color="bg-[#9b8afb]"
+                      color="bg-primary"
                       label="MCP-инструменты"
                       used={context?.mcpTools.used ?? 0}
                       budget={context?.other.budget ?? otherBudget}
@@ -1300,7 +1300,7 @@ function SegmentedBar({
   return (
     <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
       <div className="h-full bg-success transition-all" style={{ width: `${skillsPercent > 0 ? Math.max(2, skillsPercent) : 0}%` }} />
-      <div className="h-full bg-[#9b8afb] transition-all" style={{ width: `${mcpPercent > 0 ? Math.max(2, mcpPercent) : 0}%` }} />
+      <div className="h-full bg-primary transition-all" style={{ width: `${mcpPercent > 0 ? Math.max(2, mcpPercent) : 0}%` }} />
     </div>
   );
 }

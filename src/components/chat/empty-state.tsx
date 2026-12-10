@@ -90,7 +90,7 @@ export function EmptyState() {
               style={{ animationDelay: `${Math.min(index * 24, 140)}ms` }}
               className={cn(
                 "group animate-rise-in relative flex flex-col rounded-lg border border-border/80 bg-card/40 p-3.5 text-left transition-all",
-                "hover:border-primary/30 hover:bg-accent/40 hover:shadow-[0_8px_24px_-16px_oklch(0.6_0.16_265/0.8)]",
+                "hover:border-primary/30 hover:bg-accent/40 hover:shadow-[0_8px_24px_-16px_color-mix(in_oklab,var(--foreground)_35%,transparent)]",
               )}
             >
               <div className="flex items-start gap-2.5">

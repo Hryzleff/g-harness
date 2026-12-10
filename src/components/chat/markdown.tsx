@@ -144,7 +144,7 @@ const StreamingMarkdownContext = createContext(false);
 /** Source view of a preview block whose fence is still streaming in. */
 function StreamingFence({ label, code }: { label: string; code: string }) {
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
+    <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           {label}
@@ -202,7 +202,7 @@ function MermaidBlock({ code }: { code: string }) {
   if (streaming) return <StreamingFence label="Mermaid" code={code} />;
 
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
+    <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           Mermaid
@@ -241,7 +241,7 @@ function HtmlBlock({ code }: { code: string }) {
   // rewrite would restart the half-written script on each chunk.
   if (streaming) return <StreamingFence label="HTML" code={code} />;
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
+    <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           HTML
@@ -281,7 +281,7 @@ function PreBlock({ children }: { children?: ReactNode }) {
   if (language === "html") return <HtmlBlock code={code} />;
 
   return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-[#f7f8fa] dark:bg-[#0b0e14]">
+    <div className="my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border/70 px-3 py-1.5">
         <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">
           {LANGUAGE_LABELS[language] ?? language}

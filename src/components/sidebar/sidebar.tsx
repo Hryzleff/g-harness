@@ -354,7 +354,7 @@ export function Sidebar() {
               type="button"
               className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
             >
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-xs font-semibold text-white ring-1 ring-white/10">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
                 {initials(userName) || "АС"}
               </div>
               <div className="min-w-0 flex-1">

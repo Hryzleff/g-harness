@@ -165,21 +165,21 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
               </div>
 
               {code ? (
-                <pre className="max-h-[360px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed dark:bg-[#0b0e14]">
+                <pre className="max-h-[360px] overflow-auto rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed">
                   <code
                     className="hljs language-javascript"
                     dangerouslySetInnerHTML={{ __html: highlightedCode }}
                   />
                 </pre>
               ) : sql ? (
-                <pre className="max-h-[260px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed dark:bg-[#0b0e14]">
+                <pre className="max-h-[260px] overflow-auto rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed">
                   <code
                     className="hljs language-sql"
                     dangerouslySetInnerHTML={{ __html: highlightedSql }}
                   />
                 </pre>
               ) : (
-                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-[#f7f8fa] px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground dark:bg-[#0b0e14]">
+                <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
                   {JSON.stringify(rest, null, 2)}
                 </pre>
               )}

@@ -78,7 +78,7 @@ export function MessageItem({
             {formatTime(message.createdAt)}
           </span>
         </div>
-        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#33415f] to-[#1d2433] text-xs font-semibold text-white ring-1 ring-white/10">
+        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
           {userInitials || "Я"}
         </div>
       </div>
