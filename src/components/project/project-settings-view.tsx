@@ -154,6 +154,8 @@ function localizeBuiltinDescription(
   switch (tool.id) {
     case "analyze_file":
       return t("settings.builtin.tool.analyze_file");
+    case "office_tools":
+      return t("settings.builtin.tool.office_tools");
     case "list_files":
       return t("settings.builtin.tool.list_files");
     case "grep_project":

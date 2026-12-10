@@ -12,6 +12,8 @@ function sourceLabel(source: string, t: ReturnType<typeof useT>["t"]): string {
   switch (source) {
     case "ner":
       return t("dlp.vault.source.ner");
+    case "table":
+      return t("dlp.vault.source.table");
     case "manual":
       return t("dlp.vault.source.manual");
     default:

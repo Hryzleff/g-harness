@@ -15,6 +15,8 @@ mod memory_mcp;
 mod model_catalog;
 mod models;
 mod oauth;
+mod office_engine;
+mod office_mcp;
 mod pi_bridge;
 mod pi_pool;
 mod provider_presets;
@@ -180,6 +182,10 @@ pub fn run() {
 
 pub fn run_memory_mcp() {
     memory_mcp::run();
+}
+
+pub fn run_office_mcp() {
+    office_mcp::run();
 }
 
 /// Stable entry points for the live integration suite. Not part of the app API;

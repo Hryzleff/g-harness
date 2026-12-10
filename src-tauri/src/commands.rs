@@ -2195,14 +2195,39 @@ pub async fn send_prompt(
         db.insert_message(&session.id, "user", &text, None, &input.attachments, "done")?;
     let assistant = db.insert_message(&session.id, "assistant", "", None, &[], "streaming")?;
 
-    // Built-in local analysis works without external MCP.
+    // Built-in local analysis works without external MCP and shares the session's
+    // reversible DLP vault when active.
     let analyses = if builtin_policy.enabled(builtin::ANALYZE_FILE) {
-        local_tools::analyze_candidates(
+        let existing = if masking_policy.reversible {
+            db.list_session_vault(&session.id)?
+        } else {
+            Vec::new()
+        };
+        let mut vault = masking::SessionVault::from_entries(&session.id, &existing);
+        let found = local_tools::analyze_candidates_with_vault(
             &project_folders,
             &text,
             &input.attachments,
             &masking_policy,
-        )
+            &mut vault,
+            Some(&state.config_dir),
+        );
+        if masking_policy.reversible {
+            let created = vault.take_new_entries();
+            if !created.is_empty() {
+                db.insert_vault_entries(&created)?;
+                let all = db.list_session_vault(&session.id)?;
+                let _ = tauri::Emitter::emit(
+                    &app,
+                    "session-vault-updated",
+                    serde_json::json!({
+                        "sessionId": session.id,
+                        "entries": all,
+                    }),
+                );
+            }
+        }
+        found
     } else {
         Vec::new()
     };

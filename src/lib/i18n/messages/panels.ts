@@ -266,7 +266,9 @@ export const panelMessages = defineMessages({
     "settings.builtin.toggleAria": "Tool {name}",
     "settings.builtin.badge.experimental": "Experimental",
     "settings.builtin.tool.analyze_file":
-      "Read-only CSV/TSV/JSON/SQL/MD analysis before the model call",
+      "Read-only Excel/CSV/PDF/DOCX/JSON/SQL/MD analysis before the model call",
+    "settings.builtin.tool.office_tools":
+      "Native .xlsx/.csv/.pdf/.docx reader, 500k-row table query engine, Excel formula writer & local DLP restore (no Python required)",
     "settings.builtin.tool.list_files":
       "Read-only file listing inside attached project folders",
     "settings.builtin.tool.grep_project":
@@ -838,7 +840,9 @@ export const panelMessages = defineMessages({
     "settings.builtin.toggleAria": "Инструмент {name}",
     "settings.builtin.badge.experimental": "Экспериментально",
     "settings.builtin.tool.analyze_file":
-      "Анализ CSV/TSV/JSON/SQL/MD в режиме чтения до вызова модели",
+      "Анализ Excel/CSV/PDF/DOCX/JSON/SQL/MD в режиме чтения до вызова модели",
+    "settings.builtin.tool.office_tools":
+      "Нативный движок .xlsx/.csv/.pdf/.docx: быстрые запросы и сводки по таблицам до 500k строк, запись Excel с формулами и локальное размаскирование (без Python)",
     "settings.builtin.tool.list_files":
       "Просмотр списка файлов в подключённых папках проекта (только чтение)",
     "settings.builtin.tool.grep_project":

@@ -8,6 +8,7 @@ pub const ANALYZE_FILE: &str = "analyze_file";
 pub const LIST_FILES: &str = "list_files";
 pub const GREP_PROJECT: &str = "grep_project";
 pub const SEARCH_SESSIONS: &str = "search_sessions";
+pub const OFFICE_TOOLS: &str = "office_tools";
 /// Experimental QuickJS batching tool. Unlike the other switches it starts
 /// disabled: it is opt-in per user or per project.
 pub const CODEMODE: &str = "codemode";
@@ -20,11 +21,18 @@ struct ToolDef {
     badge: Option<&'static str>,
 }
 
-const TOOLS: [ToolDef; 5] = [
+const TOOLS: [ToolDef; 6] = [
     ToolDef {
         id: ANALYZE_FILE,
         name: "analyze_file",
-        description: "Read-only CSV/TSV/JSON/SQL/MD analysis before the model call",
+        description: "Read-only CSV/TSV/Excel/PDF/DOCX/JSON/SQL/MD analysis before the model call",
+        default_enabled: true,
+        badge: None,
+    },
+    ToolDef {
+        id: OFFICE_TOOLS,
+        name: "office_tools",
+        description: "Native .xlsx/.csv/.pdf/.docx reader, 500k-row table query engine, Excel formula writer & local DLP restore (no Python required)",
         default_enabled: true,
         badge: None,
     },
@@ -174,8 +182,8 @@ mod tests {
     fn tools_are_enabled_by_default_and_toggle_persists() {
         let db = Db::open_in_memory().expect("db");
         let tools = list(&db).expect("tools");
-        assert_eq!(tools.len(), 5);
-        assert_eq!(tools.iter().filter(|tool| tool.enabled).count(), 4);
+        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.iter().filter(|tool| tool.enabled).count(), 5);
         let codemode = tools
             .iter()
             .find(|tool| tool.id == CODEMODE)
@@ -200,6 +208,7 @@ mod tests {
             vec![
                 GREP_PROJECT.to_string(),
                 LIST_FILES.to_string(),
+                OFFICE_TOOLS.to_string(),
                 SEARCH_SESSIONS.to_string()
             ]
         );
@@ -213,6 +222,7 @@ mod tests {
                 CODEMODE.to_string(),
                 GREP_PROJECT.to_string(),
                 LIST_FILES.to_string(),
+                OFFICE_TOOLS.to_string(),
                 SEARCH_SESSIONS.to_string()
             ]
         );
@@ -240,7 +250,8 @@ mod tests {
                 ANALYZE_FILE.to_string(),
                 CODEMODE.to_string(),
                 GREP_PROJECT.to_string(),
-                LIST_FILES.to_string()
+                LIST_FILES.to_string(),
+                OFFICE_TOOLS.to_string()
             ]
         );
 

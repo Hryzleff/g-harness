@@ -24,6 +24,10 @@ pub struct SandboxPaths {
     pub read_roots: Vec<PathBuf>,
     pub allowed_files: Vec<PathBuf>,
     pub deny_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Atomically updates only `executionMode` inside an existing `sandbox.json`.
@@ -167,6 +171,8 @@ pub fn build(
         read_roots: read_roots.into_iter().collect(),
         allowed_files: allowed_files.into_iter().collect(),
         deny_roots,
+        session_id: session_id.to_string(),
+        project_id: None,
     })
 }
 
@@ -271,6 +277,7 @@ mod tests {
             read_roots: vec![PathBuf::from("C:/work"), PathBuf::from("C:/skills/x")],
             allowed_files: vec![PathBuf::from("C:/tmp/a.csv")],
             deny_roots: vec![PathBuf::from("C:/cfg/runtime/pi/s/agent")],
+            ..SandboxPaths::default()
         };
         let file = temp_root("file").join("agent/sandbox.json");
         paths.write_file(&file).expect("sandbox file");

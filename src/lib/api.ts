@@ -550,8 +550,22 @@ function extensionOf(name: string): string {
 /** Image extensions pi turns into native `prompt.images` blocks (`image_mime` in pi_bridge.rs). */
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif"];
 
-/** Document extensions that keep the textual attachment path. */
-const DOCUMENT_EXTENSIONS = ["csv", "xlsx", "xls", "sql", "json", "txt", "md"];
+/** Document extensions that keep the textual/office attachment path. */
+const DOCUMENT_EXTENSIONS = [
+  "xlsx",
+  "xls",
+  "xlsm",
+  "xlsb",
+  "ods",
+  "csv",
+  "tsv",
+  "pdf",
+  "docx",
+  "sql",
+  "json",
+  "txt",
+  "md",
+];
 
 /**
  * Everything the native attachment dialog offers. Images are listed first so the

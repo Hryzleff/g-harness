@@ -244,33 +244,41 @@ pub fn active_servers(db: &Db, session_mcp_ids: &[String]) -> Result<Vec<McpServ
 /// disappearing: pi would otherwise auto-activate a codemode extension that
 /// the bridge deliberately did not load, leaving a server with no reachable
 /// tools. Direct is the only fallback that keeps the server visible.
+/// Environment paths passed to the built-in `--mcp-office` native server.
+pub struct OfficeMcpEnv<'a> {
+    pub sandbox_file: &'a Path,
+    pub config_dir: &'a Path,
+}
+
+fn resolve_self_mcp_binary() -> Result<std::path::PathBuf, AppError> {
+    match std::env::var("G_HARNESS_MEMORY_BIN") {
+        Ok(path) if !path.trim().is_empty() => {
+            let path = std::path::PathBuf::from(path);
+            if !path.is_file() {
+                return Err(AppError::Other(format!(
+                    "G_HARNESS_MEMORY_BIN does not name a file: {}",
+                    path.display()
+                )));
+            }
+            Ok(path)
+        }
+        _ => std::env::current_exe().map_err(|error| {
+            AppError::Other(format!("Could not locate the current binary: {error}"))
+        }),
+    }
+}
+
 pub fn build_pi_mcp_config(
     servers: &[McpServer],
     db_path: &Path,
     include_memory: bool,
+    office_env: Option<OfficeMcpEnv<'_>>,
     codemode_enabled: bool,
 ) -> Result<Value, AppError> {
     let mut map = Map::new();
 
     if include_memory {
-        // Session memory is a native tool exposed through a private MCP bridge.
-        // The E2E suite points this at the real `g-harness` binary because its
-        // own test executable is not the server.
-        let exe = match std::env::var("G_HARNESS_MEMORY_BIN") {
-            Ok(path) if !path.trim().is_empty() => {
-                let path = std::path::PathBuf::from(path);
-                if !path.is_file() {
-                    return Err(AppError::Other(format!(
-                        "G_HARNESS_MEMORY_BIN does not name a file: {}",
-                        path.display()
-                    )));
-                }
-                path
-            }
-            _ => std::env::current_exe().map_err(|error| {
-                AppError::Other(format!("Could not locate the current binary: {error}"))
-            })?,
-        };
+        let exe = resolve_self_mcp_binary()?;
         map.insert(
             "harness-memory".into(),
             json!({
@@ -279,6 +287,24 @@ pub fn build_pi_mcp_config(
                 "env": { "G_HARNESS_DB": db_path },
                 "exposure": "direct",
                 "description": "G Harness session memory"
+            }),
+        );
+    }
+
+    if let Some(office) = office_env {
+        let exe = resolve_self_mcp_binary()?;
+        map.insert(
+            "harness-office".into(),
+            json!({
+                "command": exe,
+                "args": ["--mcp-office"],
+                "env": {
+                    "G_HARNESS_DB": db_path,
+                    "G_HARNESS_SANDBOX_FILE": office.sandbox_file,
+                    "G_HARNESS_CONFIG_DIR": office.config_dir
+                },
+                "exposure": "direct",
+                "description": "G Harness native Excel/CSV/PDF/DOCX engine with local reversible DLP"
             }),
         );
     }
@@ -569,9 +595,9 @@ mod tests {
     #[test]
     fn memory_tool_is_exposed_only_when_policy_allows_it() {
         let path = Path::new("/data/g-harness.db");
-        let disabled = build_pi_mcp_config(&[], path, false, false).unwrap();
+        let disabled = build_pi_mcp_config(&[], path, false, None, false).unwrap();
         assert!(disabled["mcpServers"].get("harness-memory").is_none());
-        let enabled = build_pi_mcp_config(&[], path, true, false).unwrap();
+        let enabled = build_pi_mcp_config(&[], path, true, None, false).unwrap();
         let entry = &enabled["mcpServers"]["harness-memory"];
         assert_eq!(entry["exposure"], "direct");
         assert_eq!(entry["args"][0], "--mcp-memory");
@@ -603,10 +629,10 @@ mod tests {
             badge: None,
             category: Some("managed".into()),
         };
-        let off = build_pi_mcp_config(std::slice::from_ref(&server), path, false, false)
+        let off = build_pi_mcp_config(std::slice::from_ref(&server), path, false, None, false)
             .expect("codemode off");
         assert_eq!(off["mcpServers"]["mcp-heavy"]["exposure"], "direct");
-        let on = build_pi_mcp_config(std::slice::from_ref(&server), path, false, true)
+        let on = build_pi_mcp_config(std::slice::from_ref(&server), path, false, None, true)
             .expect("codemode on");
         assert_eq!(on["mcpServers"]["mcp-heavy"]["exposure"], "codemode");
     }

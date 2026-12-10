@@ -29,6 +29,18 @@ const MEMORY_TOOLS = new Set([
   "search_sessions",
   "mcp__harness_memory__search_sessions",
 ]);
+const OFFICE_READ_TOOLS = new Set([
+  "inspect_document",
+  "query_table",
+  "mcp__harness_office__inspect_document",
+  "mcp__harness_office__query_table",
+]);
+const OFFICE_WRITE_TOOLS = new Set([
+  "write_xlsx",
+  "unmask_file",
+  "mcp__harness_office__write_xlsx",
+  "mcp__harness_office__unmask_file",
+]);
 const VALID_MODES = new Set(["readonly", "manual", "smart", "auto"]);
 const SANDBOX_FILE_ENV = "PI_HARNESS_SANDBOX_FILE";
 const pathImpl = process.platform === "win32" ? path.win32 : path.posix;
@@ -137,11 +149,38 @@ function isMemoryTool(toolName: string): boolean {
   return MEMORY_TOOLS.has(toolName);
 }
 
+function isOfficeReadTool(toolName: string): boolean {
+  return OFFICE_READ_TOOLS.has(toolName);
+}
+
+function isOfficeWriteTool(toolName: string): boolean {
+  return OFFICE_WRITE_TOOLS.has(toolName);
+}
+
 function isExternalMcp(toolName: string): boolean {
-  return toolName.startsWith("mcp__") && !isMemoryTool(toolName);
+  return (
+    toolName.startsWith("mcp__") &&
+    !isMemoryTool(toolName) &&
+    !isOfficeReadTool(toolName) &&
+    !isOfficeWriteTool(toolName)
+  );
 }
 
 function toolPathInputs(toolName: string, input: Record<string, unknown>): string[] | null {
+  if (isOfficeReadTool(toolName)) {
+    const raw = input.path;
+    return typeof raw === "string" && raw.trim().length > 0 ? [raw] : null;
+  }
+  if (isOfficeWriteTool(toolName)) {
+    const paths: string[] = [];
+    if (typeof input.outputPath === "string" && input.outputPath.trim().length > 0) {
+      paths.push(input.outputPath);
+    }
+    if (typeof input.inputPath === "string" && input.inputPath.trim().length > 0) {
+      paths.push(input.inputPath);
+    }
+    return paths.length > 0 ? paths : null;
+  }
   if (!READ_TOOLS.has(toolName) && !WRITE_TOOLS.has(toolName)) return [];
   const raw = input.path ?? input.file_path ?? input.filePath;
   if (typeof raw === "string") return [raw];
@@ -286,7 +325,7 @@ export default function (pi: ExtensionAPI) {
     if (targets === null) {
       return blocked(`Sandbox: ${toolName} requires an explicit path`);
     }
-    const writable = WRITE_TOOLS.has(toolName);
+    const writable = WRITE_TOOLS.has(toolName) || isOfficeWriteTool(toolName);
     for (const raw of targets) {
       const target = canonicalTarget(process.cwd(), raw);
       if (sandbox.denyRoots.some((root) => within(root, target))) {
@@ -354,7 +393,7 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
-    if (WRITE_TOOLS.has(toolName) || BASH_TOOLS.has(toolName)) {
+    if (WRITE_TOOLS.has(toolName) || BASH_TOOLS.has(toolName) || isOfficeWriteTool(toolName)) {
       if (mode === "readonly") {
         return blocked(`Readonly mode blocks ${toolName}`);
       }
@@ -362,7 +401,7 @@ export default function (pi: ExtensionAPI) {
 
     if (mode === "auto") return undefined;
 
-    const isRead = READ_TOOLS.has(toolName);
+    const isRead = READ_TOOLS.has(toolName) || isOfficeReadTool(toolName);
     const memory = isMemoryTool(toolName);
 
     if (mode === "smart" && (isRead || memory)) return undefined;

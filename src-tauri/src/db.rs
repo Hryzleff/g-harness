@@ -155,6 +155,21 @@ impl Db {
         Ok(db)
     }
 
+    /// Lightweight connection for auxiliary MCP worker processes (`--mcp-office`).
+    /// Never runs startup migrations or marks active streaming turns as interrupted.
+    pub fn open_worker(path: &Path) -> Result<Self, AppError> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            config_dir: path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        })
+    }
+
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, AppError> {
         let conn = Connection::open_in_memory()?;

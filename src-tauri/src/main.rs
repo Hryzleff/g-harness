@@ -9,5 +9,9 @@ fn main() {
         g_harness_lib::run_memory_mcp();
         return;
     }
+    if std::env::args().any(|arg| arg == "--mcp-office") {
+        g_harness_lib::run_office_mcp();
+        return;
+    }
     g_harness_lib::run()
 }

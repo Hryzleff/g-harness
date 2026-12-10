@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::limits;
-use crate::masking;
+use crate::masking::{self, DetectedSpan, SessionVault};
 use crate::models::{Attachment, ToolResult};
+use crate::office_engine;
 
 #[derive(Debug, Clone)]
 pub struct LocalFileAnalysis {
@@ -19,11 +20,13 @@ pub struct LocalFileAnalysis {
 const MAX_ROWS: usize = 200;
 const MAX_SCAN_FILES: usize = 200;
 
-pub fn analyze_candidates(
+pub fn analyze_candidates_with_vault(
     folders: &[String],
     prompt: &str,
     attachments: &[Attachment],
     policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
 ) -> Vec<LocalFileAnalysis> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for attachment in attachments {
@@ -62,6 +65,11 @@ pub fn analyze_candidates(
             "\u{0432}\u{044b}\u{0433}\u{0440}\u{0443}\u{0437}", // upload/export
             "csv",
             "tsv",
+            "xlsx",
+            "xls",
+            "ods",
+            "pdf",
+            "docx",
             "json",
             "sql",
             "markdown",
@@ -81,7 +89,11 @@ pub fn analyze_candidates(
     paths.truncate(3);
     paths
         .into_iter()
-        .filter_map(|path| analyze_path(&path, policy).ok().flatten())
+        .filter_map(|path| {
+            analyze_path_with_vault(&path, policy, vault, config_dir)
+                .ok()
+                .flatten()
+        })
         .collect()
 }
 
@@ -131,13 +143,36 @@ pub fn supported(path: &Path) -> bool {
             .and_then(|extension| extension.to_str())
             .map(str::to_lowercase)
             .as_deref(),
-        Some("csv") | Some("tsv") | Some("json") | Some("sql") | Some("md") | Some("txt")
+        Some("csv")
+            | Some("tsv")
+            | Some("xlsx")
+            | Some("xls")
+            | Some("xlsm")
+            | Some("xlsb")
+            | Some("ods")
+            | Some("pdf")
+            | Some("docx")
+            | Some("json")
+            | Some("sql")
+            | Some("md")
+            | Some("txt")
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn analyze_path(
     path: &Path,
     policy: &masking::MaskingPolicy,
+) -> Result<Option<LocalFileAnalysis>, String> {
+    let mut vault = SessionVault::default();
+    analyze_path_with_vault(path, policy, &mut vault, None)
+}
+
+pub fn analyze_path_with_vault(
+    path: &Path,
+    policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
 ) -> Result<Option<LocalFileAnalysis>, String> {
     let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() > limits::MAX_FILE_BYTES {
@@ -158,10 +193,11 @@ pub fn analyze_path(
         .unwrap_or_else(|| path.display().to_string());
 
     let (result, summary, masked) = match extension.as_str() {
-        "csv" | "tsv" => {
-            analyze_delimited(path, if extension == "tsv" { b'\t' } else { b',' }, policy)
-                .map_err(|error| error.to_string())?
+        "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "csv" | "tsv" => {
+            analyze_tabular_office(path, &extension, policy, vault).map_err(|e| e.to_string())?
         }
+        "pdf" | "docx" => analyze_rich_document(path, &extension, policy, vault, config_dir)
+            .map_err(|e| e.to_string())?,
         "json" => analyze_json(path, policy).map_err(|error| error.to_string())?,
         _ => analyze_text(path, policy).map_err(|error| error.to_string())?,
     };
@@ -176,53 +212,94 @@ pub fn analyze_path(
     }))
 }
 
-fn analyze_delimited(
+fn analyze_tabular_office(
     path: &Path,
-    delimiter: u8,
+    extension: &str,
     policy: &masking::MaskingPolicy,
-) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .has_headers(true)
-        .flexible(true)
-        .from_path(path)?;
-    let headers: Vec<String> = reader.headers()?.iter().map(str::to_string).collect();
-    let mut rows = Vec::new();
-    let mut total = 0usize;
+    vault: &mut SessionVault,
+) -> Result<(ToolResult, String, usize), crate::error::AppError> {
+    let table = office_engine::load_table(path, None)?;
+    let row_count = table.rows.len();
     let mut masked = 0usize;
-    for record in reader.records() {
-        total += 1;
-        if rows.len() < MAX_ROWS {
-            let record = record?;
-            let mut row = Vec::new();
-            for value in record.iter() {
+    let mut rows = Vec::with_capacity(row_count.min(MAX_ROWS));
+
+    for row in table.rows.iter().take(MAX_ROWS) {
+        let mut out_row = Vec::with_capacity(table.headers.len());
+        for (idx, value) in row.iter().enumerate() {
+            if policy.reversible {
+                if let Some(cat) = table
+                    .headers
+                    .get(idx)
+                    .and_then(|h| office_engine::auto_sensitive_category(h))
+                {
+                    if !value.trim().is_empty() {
+                        let tok = vault.token_for(value.trim(), cat, "table");
+                        masked += 1;
+                        out_row.push(Value::String(tok));
+                        continue;
+                    }
+                }
+                let outcome = masking::mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
+                    value, policy, vault, None,
+                );
+                masked += outcome.count;
+                out_row.push(Value::String(outcome.text));
+            } else {
                 let outcome = masking::mask_with(value, policy);
                 masked += outcome.count;
-                row.push(Value::String(outcome.text));
+                out_row.push(Value::String(outcome.text));
             }
-            rows.push(row);
         }
+        rows.push(out_row);
     }
-    let row_count = total;
+
     let summary = format!(
         "{} · {} rows · {} columns",
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("csv")
-            .to_uppercase(),
+        extension.to_uppercase(),
         row_count,
-        headers.len()
+        table.headers.len()
     );
     Ok((
         ToolResult {
             kind: "table".into(),
-            columns: headers,
+            columns: table.headers,
             rows,
             row_count,
             text: None,
         },
         summary,
         masked,
+    ))
+}
+
+fn analyze_rich_document(
+    path: &Path,
+    extension: &str,
+    policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
+) -> Result<(ToolResult, String, usize), crate::error::AppError> {
+    let inspected = office_engine::inspect_document(path, None, None, policy, vault, config_dir)?;
+    let text = inspected
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let chars = inspected
+        .get("totalChars")
+        .and_then(Value::as_u64)
+        .unwrap_or(text.chars().count() as u64);
+    let summary = format!("{} · {} chars", extension.to_uppercase(), chars);
+    Ok((
+        ToolResult {
+            kind: "text".into(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            row_count: 0,
+            text: Some(text),
+        },
+        summary,
+        0,
     ))
 }
 
@@ -414,7 +491,11 @@ mod tests {
     fn recognizes_supported_extensions() {
         assert!(supported(Path::new("a.csv")));
         assert!(supported(Path::new("a.SQL")));
-        assert!(!supported(Path::new("a.xlsx")));
+        assert!(supported(Path::new("a.xlsx")));
+        assert!(supported(Path::new("a.pdf")));
+        assert!(supported(Path::new("a.docx")));
+        assert!(!supported(Path::new("a.exe")));
+        assert!(!supported(Path::new("a.png")));
     }
 
     #[test]
