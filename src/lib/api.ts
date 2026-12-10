@@ -11,6 +11,7 @@ import type {
   CreatePromptInput,
   CreateSessionInput,
   CreateSkillInput,
+  DroppedFiles,
   LearningApplyReport,
   McpServer,
   McpServerInput,
@@ -542,4 +543,13 @@ export async function pickAttachments(): Promise<Attachment[]> {
     const name = path.split(/[\\/]/).pop() ?? path;
     return { name, path, size: 0, kind: extensionOf(name) };
   });
+}
+
+/**
+ * Describes paths dropped onto the window. The OS drop reports neither
+ * existence nor size, so the backend stats every path and returns refusals
+ * explicitly instead of silently attaching an empty entry.
+ */
+export async function describeAttachments(paths: string[]): Promise<DroppedFiles> {
+  return call<DroppedFiles>("describe_attachments", { paths });
 }

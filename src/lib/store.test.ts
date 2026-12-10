@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  Attachment,
   Bootstrap,
   ChatMessage,
   LearningApplyReport,
@@ -46,6 +47,10 @@ const mocks = vi.hoisted(() => ({
   getBootstrap: vi.fn(),
   applyLearningProposal: vi.fn(),
   onPiEvents: vi.fn(),
+  describeAttachments: vi.fn(),
+  isOversizedImage: (file: Attachment) =>
+    /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name) && file.size > 10 * 1024 * 1024,
+  MAX_IMAGE_BYTES: 10 * 1024 * 1024,
 }));
 
 vi.mock("./api", () => mocks);
@@ -224,7 +229,13 @@ const approvalA = { approvalId: "ap-a", title: "Allow tool: bash", message: "ls"
 const approvalB = { approvalId: "ap-b", title: "Allow tool: bash", message: "pwd" };
 
 beforeEach(() => {
-  for (const mock of Object.values(mocks)) mock.mockReset();
+  // The mocked module also exports plain values (MAX_IMAGE_BYTES) and predicates
+  // (isOversizedImage), so only spies are reset.
+  for (const value of Object.values(mocks)) {
+    if (typeof (value as { mockReset?: unknown }).mockReset === "function") {
+      (value as { mockReset: () => void }).mockReset();
+    }
+  }
   mocks.getMessages.mockResolvedValue({ messages: [], appliedProposals: {} });
   mocks.listSideQuestions.mockResolvedValue([]);
   mocks.getSessionContextStats.mockResolvedValue(null);
@@ -1932,5 +1943,78 @@ describe("ui scale", () => {
     expect(saved).toBe(false);
     expect(mocks.setUiScale).toHaveBeenCalledWith(1.2);
     expect(useApp.getState().uiScale).toBe(1.1);
+  });
+});
+
+describe("files dropped onto the window", () => {
+  const dropped = (name: string, size = 10): Attachment => ({
+    name,
+    path: `/drop/${name}`,
+    size,
+    kind: name.split(".").pop() ?? "",
+  });
+
+  beforeEach(() => {
+    mocks.describeAttachments.mockReset();
+  });
+
+  it("attaches what the backend accepted and skips what it refused", async () => {
+    mocks.describeAttachments.mockResolvedValue({
+      accepted: [dropped("shot.png"), dropped("notes.md")],
+      rejected: [{ path: "/drop/folder", reason: "only files can be attached" }],
+    });
+
+    await useApp.getState().attachPaths(["/drop/shot.png", "/drop/notes.md", "/drop/folder"]);
+
+    expect(mocks.describeAttachments).toHaveBeenCalledWith([
+      "/drop/shot.png",
+      "/drop/notes.md",
+      "/drop/folder",
+    ]);
+    expect(useApp.getState().attachments.map((file) => file.name)).toEqual([
+      "shot.png",
+      "notes.md",
+    ]);
+  });
+
+  it("never attaches the same path twice", async () => {
+    useApp.setState({ attachments: [dropped("shot.png")] });
+    mocks.describeAttachments.mockResolvedValue({
+      accepted: [dropped("shot.png"), dropped("new.png")],
+      rejected: [],
+    });
+
+    await useApp.getState().attachPaths(["/drop/shot.png", "/drop/new.png"]);
+
+    expect(useApp.getState().attachments.map((file) => file.path)).toEqual([
+      "/drop/shot.png",
+      "/drop/new.png",
+    ]);
+  });
+
+  it("refuses an oversized image exactly like the paperclip does", async () => {
+    mocks.describeAttachments.mockResolvedValue({
+      accepted: [dropped("huge.png", 10 * 1024 * 1024 + 1), dropped("small.png")],
+      rejected: [],
+    });
+
+    await useApp.getState().attachPaths(["/drop/huge.png", "/drop/small.png"]);
+
+    expect(useApp.getState().attachments.map((file) => file.name)).toEqual(["small.png"]);
+  });
+
+  it("does not call the backend for an empty drop", async () => {
+    await useApp.getState().attachPaths([]);
+
+    expect(mocks.describeAttachments).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft attachments when the backend fails", async () => {
+    useApp.setState({ attachments: [dropped("kept.png")] });
+    mocks.describeAttachments.mockRejectedValue(new Error("backend down"));
+
+    await useApp.getState().attachPaths(["/drop/x.png"]);
+
+    expect(useApp.getState().attachments.map((file) => file.name)).toEqual(["kept.png"]);
   });
 });

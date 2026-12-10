@@ -94,6 +94,7 @@ pub fn run() {
             commands::update_project,
             commands::delete_project,
             commands::add_project_folder,
+            commands::describe_attachments,
             commands::remove_project_folder,
             commands::get_project_customizations,
             commands::get_global_rules,

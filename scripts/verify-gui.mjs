@@ -422,6 +422,28 @@ try {
     throw new Error("The next live request did not carry the auto-enabled global skill");
   }
 
+  // Drag-and-drop is driven by the OS, so the check injects Tauri's own drag
+  // events: the composer must show the hint on enter and attach the dropped
+  // file on drop, through the same backend command the paperclip ultimately uses.
+  const droppedPath = join(projectDir, "seed.txt");
+  const emitDrag = (event, payload) =>
+    page.evaluate(
+      async ({ name, body }) => {
+        await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+          event: name,
+          payload: body,
+        });
+      },
+      { name: event, body: payload },
+    );
+  await emitDrag("tauri://drag-enter", { paths: [droppedPath], position: { x: 40, y: 40 } });
+  await page.getByText("Отпустите файлы, чтобы приложить").waitFor({ timeout: 10_000 });
+  await emitDrag("tauri://drag-drop", { paths: [droppedPath], position: { x: 40, y: 40 } });
+  await page.getByText("seed.txt", { exact: true }).first().waitFor({ timeout: 10_000 });
+  if ((await page.getByText("Отпустите файлы, чтобы приложить").count()) !== 0) {
+    throw new Error("The drop hint stayed visible after the drop");
+  }
+
   console.log(
     JSON.stringify(
       {
@@ -431,6 +453,7 @@ try {
         learnedRules: [PROJECT_RULE, PROJECT_RULE_2],
         learnedSkills: [SKILL_NAME, GLOBAL_SKILL_NAME],
         skillCounter: { before: skillsBefore, after: skillsAfter },
+        dragDrop: { hint: "shown on enter", attached: "seed.txt" },
       },
       null,
       2,

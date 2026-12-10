@@ -21,7 +21,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,7 +38,7 @@ import {
 import { Kbd } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
-import { isImageAttachment } from "@/lib/api";
+import { isImageAttachment, isTauri } from "@/lib/api";
 import { activeSkillCount, skillsForChat } from "@/lib/chat-skills";
 import { protocolMeta, protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
@@ -61,6 +63,7 @@ export function Composer() {
   const setExecutionMode = useApp((state) => state.setExecutionMode);
   const setDraft = useApp((state) => state.setDraft);
   const addAttachments = useApp((state) => state.addAttachments);
+  const attachPaths = useApp((state) => state.attachPaths);
   const removeAttachment = useApp((state) => state.removeAttachment);
   const send = useApp((state) => state.send);
   const cancel = useApp((state) => state.cancel);
@@ -87,9 +90,42 @@ export function Composer() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const skillsRefreshKey = useRef<string | null>(null);
+
+  // Files dropped anywhere on the window land in the same attachment list as the
+  // paperclip: the backend stats each path, so a folder or a path that vanished
+  // mid-drag is refused with its reason instead of attaching an empty entry.
+  useEffect(() => {
+    if (!isTauri) return;
+    let dispose: (() => void) | undefined;
+    let cancelled = false;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragging(true);
+          return;
+        }
+        setDragging(false);
+        if (payload.type === "drop" && payload.paths.length) void attachPaths(payload.paths);
+      })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else dispose = unlisten;
+      })
+      .catch((error: unknown) => {
+        toast.error("Перетаскивание недоступно", {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [attachPaths]);
 
   const session = sessions.find((item) => item.id === activeSessionId);
   const activeConnection =
@@ -226,6 +262,14 @@ export function Composer() {
     <div className="shrink-0 px-6 pb-4 pt-2">
       <div className="mx-auto w-full max-w-[58rem]">
         <div className="relative rounded-xl border border-border bg-card shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] backdrop-blur transition-colors focus-within:border-ring/50 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
+          {dragging ? (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-background/85 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground shadow-sm">
+                <Paperclip className="size-4 text-muted-foreground" />
+                Отпустите файлы, чтобы приложить
+              </div>
+            </div>
+          ) : null}
           {slashOpen ? (
             <div className="absolute inset-x-2 bottom-[calc(100%+6px)] z-30 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[0_20px_50px_-24px_rgba(0,0,0,0.55)]">
               <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5">

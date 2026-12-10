@@ -891,6 +891,47 @@ pub fn delete_project(
     Ok(())
 }
 
+/// Turns dropped paths into attachments.
+///
+/// The OS drag event reports neither existence nor size, so the backend owns
+/// both: a path that vanished between the drop and the read, or a dropped
+/// folder, comes back as an explicit rejection instead of an empty attachment.
+#[tauri::command]
+pub fn describe_attachments(paths: Vec<String>) -> Result<DroppedFiles, AppError> {
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for raw in paths {
+        let path = Path::new(&raw);
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| raw.clone());
+                let kind = path
+                    .extension()
+                    .map(|extension| extension.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                accepted.push(Attachment {
+                    name,
+                    path: raw,
+                    size: metadata.len(),
+                    kind,
+                });
+            }
+            Ok(_) => rejected.push(RejectedFile {
+                path: raw,
+                reason: "only files can be attached".into(),
+            }),
+            Err(error) => rejected.push(RejectedFile {
+                path: raw,
+                reason: error.to_string(),
+            }),
+        }
+    }
+    Ok(DroppedFiles { accepted, rejected })
+}
+
 #[tauri::command]
 pub fn add_project_folder(
     app: AppHandle,
@@ -2768,6 +2809,48 @@ mod tests {
     use crate::models::CreateProjectInput;
     use crate::pi_bridge::PiBridge;
     use std::sync::Arc;
+
+    #[test]
+    fn describe_attachments_reports_files_and_rejections() {
+        let root = std::env::temp_dir().join(format!("gh-describe-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let file = root.join("Release-Notes.PNG");
+        std::fs::write(&file, b"12345").expect("file");
+        let missing = root.join("gone.txt");
+
+        let scan = describe_attachments(vec![
+            file.display().to_string(),
+            root.display().to_string(),
+            missing.display().to_string(),
+        ])
+        .expect("scan");
+
+        assert_eq!(
+            scan.accepted.len(),
+            1,
+            "only the regular file is attachable"
+        );
+        assert_eq!(scan.accepted[0].name, "Release-Notes.PNG");
+        assert_eq!(
+            scan.accepted[0].size, 5,
+            "the backend measures the real size"
+        );
+        assert_eq!(
+            scan.accepted[0].kind, "png",
+            "kind is the lowercased extension"
+        );
+        assert_eq!(scan.accepted[0].path, file.display().to_string());
+        assert_eq!(
+            scan.rejected.len(),
+            2,
+            "a directory and a missing path are both reported"
+        );
+        assert!(scan
+            .rejected
+            .iter()
+            .any(|entry| entry.path == root.display().to_string()));
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     fn test_state(db: Db) -> AppState {
         let config_dir = db.config_dir().to_path_buf();

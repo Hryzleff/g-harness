@@ -151,6 +151,23 @@ pub struct Attachment {
     pub kind: String,
 }
 
+/// A path that was dropped onto the window but cannot be attached.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedFile {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Result of turning dropped paths into attachments; `rejected` is never dropped
+/// silently, so the UI can explain every file it refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedFiles {
+    pub accepted: Vec<Attachment>,
+    pub rejected: Vec<RejectedFile>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResult {

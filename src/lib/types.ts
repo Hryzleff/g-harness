@@ -149,6 +149,18 @@ export type Attachment = {
   kind: string;
 };
 
+/** A dropped path the backend refused, with the reason it gave. */
+export type RejectedFile = {
+  path: string;
+  reason: string;
+};
+
+/** Result of describing dropped paths: accepted attachments plus refusals. */
+export type DroppedFiles = {
+  accepted: Attachment[];
+  rejected: RejectedFile[];
+};
+
 export type ToolResult = {
   kind: "table" | "json" | "text" | string;
   columns: string[];

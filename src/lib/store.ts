@@ -298,6 +298,7 @@ type AppStore = {
   setExecutionMode: (mode: "readonly" | "manual" | "smart" | "auto") => Promise<void>;
 
   addAttachments: () => Promise<void>;
+  attachPaths: (paths: string[]) => Promise<void>;
   removeAttachment: (path: string) => void;
 
   refreshPi: () => Promise<void>;
@@ -388,6 +389,32 @@ function composerStateForProject(
     thinkingLevel: defaults.thinkingLevel,
     executionMode: defaults.executionMode,
   };
+}
+
+/**
+ * The single admission rule for attachments. The paperclip and the drag-and-drop
+ * both end here, so a dropped file is judged exactly like a picked one: an
+ * oversized image never reaches the composer, and a path already attached is
+ * not appended twice.
+ */
+function admitAttachments(
+  current: Attachment[],
+  incoming: Attachment[],
+): { next: Attachment[]; oversized: Attachment[] } {
+  const oversized = incoming.filter((file) => api.isOversizedImage(file));
+  const usable = incoming.filter((file) => !api.isOversizedImage(file));
+  const existing = new Set(current.map((item) => item.path));
+  return {
+    oversized,
+    next: [...current, ...usable.filter((file) => !existing.has(file.path))],
+  };
+}
+
+function toastOversized(files: Attachment[]): void {
+  const limitMiB = Math.round(api.MAX_IMAGE_BYTES / 1024 / 1024);
+  toast.error("Изображение слишком большое", {
+    description: `${files.map((file) => file.name).join(", ")} — лимит ${limitMiB} МиБ`,
+  });
 }
 
 export const useApp = create<AppStore>()((set, get) => ({
@@ -1889,24 +1916,30 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const files = await api.pickAttachments();
       if (!files.length) return;
-      // Only a known oversize is rejected; the dialog reports no size for most
-      // files (`size: 0`), so those go through and the backend stays the judge.
-      const oversized = files.filter((file) => api.isOversizedImage(file));
-      if (oversized.length) {
-        const limitMiB = Math.round(api.MAX_IMAGE_BYTES / 1024 / 1024);
-        toast.error("Изображение слишком большое", {
-          description: `${oversized.map((file) => file.name).join(", ")} — лимит ${limitMiB} МиБ`,
+      const { next, oversized } = admitAttachments(get().attachments, files);
+      if (oversized.length) toastOversized(oversized);
+      if (next.length !== get().attachments.length) set({ attachments: next });
+    } catch (error) {
+      toast.error("Не удалось прикрепить файл", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  attachPaths: async (paths) => {
+    if (!paths.length) return;
+    try {
+      const { accepted, rejected } = await api.describeAttachments(paths);
+      if (rejected.length) {
+        toast.error("Часть файлов не прикреплена", {
+          description: rejected
+            .map((entry) => `${entry.path.split(/[\\/]/).pop() ?? entry.path} — ${entry.reason}`)
+            .join("; "),
         });
       }
-      const usable = files.filter((file) => !api.isOversizedImage(file));
-      if (!usable.length) return;
-      const existing = new Set(get().attachments.map((item) => item.path));
-      set({
-        attachments: [
-          ...get().attachments,
-          ...usable.filter((file) => !existing.has(file.path)),
-        ],
-      });
+      const { next, oversized } = admitAttachments(get().attachments, accepted);
+      if (oversized.length) toastOversized(oversized);
+      if (next.length !== get().attachments.length) set({ attachments: next });
     } catch (error) {
       toast.error("Не удалось прикрепить файл", {
         description: error instanceof Error ? error.message : String(error),
