@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
 import type {
   Attachment,
@@ -34,6 +34,7 @@ import type {
   ProjectContextBreakdown,
   PromptRecord,
   SavePresidioEndpointRequest,
+  SearchHit,
   SendPromptResult,
   Session,
   SessionMessages,
@@ -341,8 +342,83 @@ export async function moveSessionToProject(
   await call<void>("move_session_to_project", { sessionId, projectId });
 }
 
-export async function listAuditEvents(limit = 200): Promise<AuditEvent[]> {
-  return call<AuditEvent[]>("list_audit_events", { limit });
+export type ListAuditEventsOptions = {
+  limit?: number;
+  kind?: string;
+  query?: string;
+  sessionId?: string;
+  projectId?: string;
+};
+
+export async function listAuditEvents(
+  limitOrOptions: number | ListAuditEventsOptions = 200,
+): Promise<AuditEvent[]> {
+  const options =
+    typeof limitOrOptions === "number" ? { limit: limitOrOptions } : limitOrOptions;
+  return call<AuditEvent[]>("list_audit_events", {
+    limit: options.limit,
+    kind: options.kind || undefined,
+    query: options.query || undefined,
+    sessionId: options.sessionId || undefined,
+    projectId: options.projectId || undefined,
+  });
+}
+
+export async function listAuditKinds(): Promise<string[]> {
+  return call<string[]>("list_audit_kinds");
+}
+
+export async function exportAuditLog(options: {
+  path: string;
+  format: "csv" | "jsonl";
+  kind?: string;
+  query?: string;
+  limit?: number;
+}): Promise<number> {
+  return call<number>("export_audit_log", {
+    path: options.path,
+    format: options.format,
+    kind: options.kind || undefined,
+    query: options.query || undefined,
+    limit: options.limit,
+  });
+}
+
+export async function searchMessages(
+  query: string,
+  projectId?: string | null,
+  limit = 20,
+): Promise<SearchHit[]> {
+  return call<SearchHit[]>("search_messages", {
+    query,
+    projectId: projectId ?? undefined,
+    limit,
+  });
+}
+
+export async function exportSessionMarkdown(
+  sessionId: string,
+  path: string,
+  unmask: boolean,
+): Promise<number> {
+  return call<number>("export_session_markdown", {
+    sessionId,
+    path,
+    unmask,
+  });
+}
+
+export async function pickSaveFile(
+  defaultPath: string,
+  filterName: string,
+  extensions: string[],
+): Promise<string | null> {
+  requireTauri();
+  const selection = await saveDialog({
+    defaultPath,
+    filters: [{ name: filterName, extensions }],
+  });
+  return typeof selection === "string" && selection.trim().length > 0 ? selection : null;
 }
 
 export async function pickFolder(): Promise<string | null> {

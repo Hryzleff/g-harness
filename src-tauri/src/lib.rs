@@ -7,6 +7,7 @@ mod customizations;
 mod db;
 mod error;
 mod event_batcher;
+mod export;
 mod learn;
 mod limits;
 mod local_tools;
@@ -144,6 +145,10 @@ pub fn run() {
             commands::update_prompt,
             commands::delete_prompt,
             commands::list_audit_events,
+            commands::list_audit_kinds,
+            commands::export_audit_log,
+            commands::search_messages,
+            commands::export_session_markdown,
             commands::set_mcp_enabled,
             commands::mcp_healthcheck,
             commands::upsert_mcp_server,

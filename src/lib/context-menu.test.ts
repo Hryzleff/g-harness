@@ -77,7 +77,13 @@ describe("menu items", () => {
       { kind: "chat", sessionId: "s1", sessionTitle: "Chat", pinned: true, projectId: "p1" },
       { projects },
     );
-    expect(pinned.map((item) => item.id)).toEqual(["rename-chat", "unpin", "move-to", "delete-chat"]);
+    expect(pinned.map((item) => item.id)).toEqual([
+      "rename-chat",
+      "unpin",
+      "export-chat",
+      "move-to",
+      "delete-chat",
+    ]);
     expect(pinned.find((item) => item.id === "unpin")?.label).toBe("Unpin");
     const move = pinned.find((item) => item.id === "move-to");
     expect(move?.submenu?.map((item) => item.id)).toEqual(["move-to:none", "move-to:p2"]);

@@ -571,6 +571,43 @@ impl Db {
             "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, updated_at DESC)",
             [],
         )?;
+        conn.execute_batch(
+            r#"
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                message_id UNINDEXED,
+                session_id UNINDEXED,
+                role UNINDEXED,
+                content,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+                INSERT INTO messages_fts(message_id, session_id, role, content)
+                VALUES (NEW.id, NEW.session_id, NEW.role, NEW.content);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+                DELETE FROM messages_fts WHERE message_id = OLD.id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+                DELETE FROM messages_fts WHERE message_id = OLD.id;
+                INSERT INTO messages_fts(message_id, session_id, role, content)
+                VALUES (NEW.id, NEW.session_id, NEW.role, NEW.content);
+            END;
+            "#,
+        )?;
+        let fts_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM messages_fts", [], |row| row.get(0))?;
+        let msg_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+        if fts_count == 0 && msg_count > 0 {
+            conn.execute(
+                "INSERT INTO messages_fts(message_id, session_id, role, content)
+                 SELECT id, session_id, role, content FROM messages",
+                [],
+            )?;
+        }
         // A process restart cannot resume an in-flight pi generation, so stale rows must not look active.
         conn.execute(
             "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
@@ -1818,12 +1855,60 @@ impl Db {
     }
 
     pub fn audit_events(&self, limit: usize) -> Result<Vec<AuditEvent>, AppError> {
+        self.audit_events_filtered(None, None, None, None, limit)
+    }
+
+    pub fn audit_events_filtered(
+        &self,
+        kind: Option<&str>,
+        query: Option<&str>,
+        session_id: Option<&str>,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditEvent>, AppError> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, session_id, project_id, kind, payload, created_at
-             FROM audit_log ORDER BY created_at DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let kind_filter = kind.map(str::trim).filter(|s| !s.is_empty());
+        let session_filter = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let project_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let query_lower = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase());
+
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut owned_params: Vec<String> = Vec::new();
+        if let Some(k) = kind_filter {
+            clauses.push("kind = ?");
+            owned_params.push(k.to_string());
+        }
+        if let Some(s) = session_filter {
+            clauses.push("session_id = ?");
+            owned_params.push(s.to_string());
+        }
+        if let Some(p) = project_filter {
+            clauses.push("project_id = ?");
+            owned_params.push(p.to_string());
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let sql = if query_lower.is_some() {
+            format!(
+                "SELECT id, session_id, project_id, kind, payload, created_at
+                 FROM audit_log {where_sql} ORDER BY created_at DESC"
+            )
+        } else {
+            format!(
+                "SELECT id, session_id, project_id, kind, payload, created_at
+                 FROM audit_log {where_sql} ORDER BY created_at DESC LIMIT {limit}"
+            )
+        };
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(owned_params.iter()), |row| {
             Ok(AuditEvent {
                 id: row.get("id")?,
                 session_id: row.get("session_id")?,
@@ -1833,7 +1918,89 @@ impl Db {
                 created_at: row.get("created_at")?,
             })
         })?;
+
+        let mut events = Vec::new();
+        for row in rows {
+            let event = row?;
+            if let Some(ref q) = query_lower {
+                let matches = event.kind.to_lowercase().contains(q)
+                    || event.payload.to_lowercase().contains(q)
+                    || event
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(q))
+                    || event
+                        .project_id
+                        .as_deref()
+                        .is_some_and(|p| p.to_lowercase().contains(q));
+                if !matches {
+                    continue;
+                }
+            }
+            events.push(event);
+            if events.len() >= limit {
+                break;
+            }
+        }
+        Ok(events)
+    }
+
+    pub fn audit_event_kinds(&self) -> Result<Vec<String>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT DISTINCT kind FROM audit_log ORDER BY kind ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn search_messages_fts(
+        &self,
+        query: &str,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, AppError> {
+        let Some(fts_query) = build_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let capped = limit.clamp(1, 100);
+        let project_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock().unwrap();
+        if let Some(pid) = project_filter {
+            let mut stmt = conn.prepare(
+                "SELECT m.id AS message_id,
+                        m.session_id AS session_id,
+                        s.title AS session_title,
+                        s.project_id AS project_id,
+                        m.role AS role,
+                        snippet(messages_fts, 3, '[[', ']]', '…', 18) AS snippet,
+                        m.created_at AS created_at
+                 FROM messages_fts
+                 JOIN messages m ON m.id = messages_fts.message_id
+                 JOIN sessions s ON s.id = m.session_id
+                 WHERE messages_fts MATCH ?1 AND s.project_id = ?2
+                 ORDER BY bm25(messages_fts), m.created_at DESC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![fts_query, pid, capped as i64], row_to_search_hit)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT m.id AS message_id,
+                        m.session_id AS session_id,
+                        s.title AS session_title,
+                        s.project_id AS project_id,
+                        m.role AS role,
+                        snippet(messages_fts, 3, '[[', ']]', '…', 18) AS snippet,
+                        m.created_at AS created_at
+                 FROM messages_fts
+                 JOIN messages m ON m.id = messages_fts.message_id
+                 JOIN sessions s ON s.id = m.session_id
+                 WHERE messages_fts MATCH ?1
+                 ORDER BY bm25(messages_fts), m.created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![fts_query, capped as i64], row_to_search_hit)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        }
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
@@ -2493,6 +2660,32 @@ fn repo_id_from_legacy_skill_file(raw: &str) -> Option<String> {
         return None;
     }
     Some(format!("repo:{normalized}"))
+}
+
+fn build_fts_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|part| !part.is_empty())
+        .take(12)
+        .map(|token| format!("\"{token}\"*"))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" AND "))
+    }
+}
+
+fn row_to_search_hit(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        message_id: row.get("message_id")?,
+        session_id: row.get("session_id")?,
+        session_title: row.get("session_title")?,
+        project_id: row.get("project_id").ok(),
+        role: row.get("role")?,
+        snippet: row.get("snippet")?,
+        created_at: row.get("created_at")?,
+    })
 }
 
 fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -4276,5 +4469,172 @@ mod tests {
                 "{bad}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn audit_events_filtered_supports_kind_scope_and_cyrillic_query() {
+        let db = Db::open_in_memory().expect("db");
+        db.log_audit(Some("s1"), Some("p1"), "dlp_masked", "Клиент Ромашка")
+            .expect("log 1");
+        db.log_audit(Some("s2"), Some("p2"), "project_created", "Alpha")
+            .expect("log 2");
+        db.log_audit(Some("s1"), Some("p1"), "dlp_masked", "Телефон скрыт")
+            .expect("log 3");
+
+        let kinds = db.audit_event_kinds().expect("kinds");
+        assert_eq!(kinds, vec!["dlp_masked", "project_created"]);
+
+        let by_kind = db
+            .audit_events_filtered(Some("dlp_masked"), None, None, None, 50)
+            .expect("by kind");
+        assert_eq!(by_kind.len(), 2);
+
+        let by_cyrillic = db
+            .audit_events_filtered(None, Some("ромашка"), None, None, 50)
+            .expect("by cyrillic");
+        assert_eq!(by_cyrillic.len(), 1);
+        assert_eq!(by_cyrillic[0].session_id.as_deref(), Some("s1"));
+
+        let by_scope = db
+            .audit_events_filtered(None, None, Some("s2"), Some("p2"), 50)
+            .expect("by scope");
+        assert_eq!(by_scope.len(), 1);
+        assert_eq!(by_scope[0].kind, "project_created");
+    }
+
+    #[test]
+    fn fts5_search_indexes_cyrillic_english_syncs_updates_and_ignores_punctuation() {
+        let db = Db::open_in_memory().expect("db");
+        let proj = insert_profile_project(&db, "Финансы");
+        let s1 = db
+            .insert_session(&NewSession {
+                title: "Отчет Q4",
+                connection_id: "",
+                model_id: "",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&proj.id),
+            })
+            .expect("s1");
+        let s2 = db
+            .insert_session(&NewSession {
+                title: "Общий чат",
+                connection_id: "",
+                model_id: "",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: None,
+            })
+            .expect("s2");
+
+        let m1 = db
+            .insert_message(
+                &s1.id,
+                "user",
+                "Подготовь сводку по логистике и налогам",
+                None,
+                &[],
+                "done",
+            )
+            .expect("m1");
+        db.insert_message(
+            &s2.id,
+            "assistant",
+            "Revenue forecast and logistics check",
+            None,
+            &[],
+            "done",
+        )
+        .expect("m2");
+
+        // Prefix + Cyrillic case-insensitive match
+        let cyr_hits = db
+            .search_messages_fts("логист", None, 20)
+            .expect("cyr hits");
+        assert_eq!(cyr_hits.len(), 1);
+        assert_eq!(cyr_hits[0].message_id, m1.id);
+        assert!(cyr_hits[0].snippet.contains("[["));
+
+        // Project filter + punctuation safety
+        let proj_hits = db
+            .search_messages_fts("forecast: \"logistics\" (check)", Some(&proj.id), 20)
+            .expect("project filter");
+        assert!(proj_hits.is_empty());
+        assert!(db
+            .search_messages_fts("!!! ??? \"\" ()", None, 20)
+            .expect("punctuation only")
+            .is_empty());
+
+        // Trigger sync on update
+        db.update_message(
+            &m1.id,
+            MessageWrite {
+                content: "Обновленный документ по поставкам",
+                thinking: None,
+                timeline: &[],
+                status: "done",
+            },
+        )
+        .expect("update msg");
+        assert!(db
+            .search_messages_fts("логист", None, 20)
+            .expect("old text removed")
+            .is_empty());
+        assert_eq!(
+            db.search_messages_fts("постав", None, 20)
+                .expect("new text indexed")
+                .len(),
+            1
+        );
+
+        // Trigger sync on delete_session
+        db.delete_session(&s1.id).expect("delete session");
+        assert!(db
+            .search_messages_fts("постав", None, 20)
+            .expect("deleted session cleaned")
+            .is_empty());
+    }
+
+    #[test]
+    fn fts5_backfills_messages_from_existing_database() {
+        let dir = std::env::temp_dir().join(format!("gh-fts-backfill-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("g-harness.db");
+        {
+            let db = Db::open(&path).expect("open 1");
+            let s = db
+                .insert_session(&NewSession {
+                    title: "Legacy",
+                    connection_id: "",
+                    model_id: "",
+                    thinking_level: "medium",
+                    execution_mode: "smart",
+                    mcp_ids: &[],
+                    project_id: None,
+                })
+                .expect("session");
+            db.insert_message(
+                &s.id,
+                "user",
+                "Старое сообщение для бэкфилла",
+                None,
+                &[],
+                "done",
+            )
+            .expect("msg");
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER trg_messages_fts_ai; DROP TRIGGER trg_messages_fts_ad; DROP TRIGGER trg_messages_fts_au; DROP TABLE messages_fts;")
+                .expect("simulate pre-fts db");
+        }
+
+        let reopened = Db::open(&path).expect("reopen with backfill");
+        let hits = reopened
+            .search_messages_fts("бэкфил", None, 10)
+            .expect("backfilled search");
+        assert_eq!(hits.len(), 1);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

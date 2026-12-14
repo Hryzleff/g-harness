@@ -31,6 +31,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
+import { SettingsAuditSection } from "@/components/panels/settings-audit-section";
 import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
 import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
@@ -43,23 +44,14 @@ import type {
   DlpTestResult,
   MaskingPolicy,
   PromptRecord,
+  SettingsSectionId,
   Skill,
   SmartDlpStatus,
 } from "@/lib/types";
 import { stepUiScale, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "@/lib/types";
 import { cn, formatBytes } from "@/lib/utils";
 
-type SettingsSection =
-  | "connections"
-  | "behavior"
-  | "builtin"
-  | "mcp"
-  | "skills"
-  | "prompts"
-  | "rules"
-  | "masking"
-  | "appearance"
-  | "runtime";
+type SettingsSection = SettingsSectionId;
 
 const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   connections: <Cpu className="size-4" />,
@@ -71,6 +63,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   prompts: <MessageSquareText className="size-4" />,
   rules: <ScrollText className="size-4" />,
   masking: <ShieldCheck className="size-4" />,
+  audit: <ClipboardList className="size-4" />,
   runtime: <Terminal className="size-4" />,
 };
 
@@ -132,6 +125,12 @@ function sectionMeta(
         title: t("settings.section.masking.title"),
         description: t("settings.section.masking.description"),
         icon: SECTION_ICONS.masking,
+      };
+    case "audit":
+      return {
+        title: t("settings.section.audit.title"),
+        description: t("settings.section.audit.description"),
+        icon: SECTION_ICONS.audit,
       };
     case "runtime":
       return {
@@ -218,6 +217,8 @@ export function SettingsPanel() {
   const { t } = useT();
   const open = useApp((state) => state.panel === "settings");
   const closePanel = useApp((state) => state.closePanel);
+  const section = useApp((state) => state.settingsSection);
+  const setSection = useApp((state) => state.setSettingsSection);
   const pi = useApp((state) => state.pi);
   const dbPath = useApp((state) => state.dbPath);
   const servers = useApp((state) => state.servers);
@@ -247,7 +248,6 @@ export function SettingsPanel() {
   const setUiScale = useApp((state) => state.setUiScale);
   const setUiLocale = useApp((state) => state.setUiLocale);
 
-  const [section, setSection] = useState<SettingsSection>("connections");
   const [checkingPi, setCheckingPi] = useState(false);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [head, setHead] = useState(truncateHeadLines);
@@ -378,6 +378,12 @@ export function SettingsPanel() {
                 badge={t("settings.badge.on")}
               />
               <NavItem
+                active={section === "audit"}
+                onClick={() => setSection("audit")}
+                icon={<ClipboardList className="size-3.5" />}
+                label={t("settings.section.audit.title")}
+              />
+              <NavItem
                 active={section === "runtime"}
                 onClick={() => setSection("runtime")}
                 icon={<Terminal className="size-3.5" />}
@@ -482,6 +488,7 @@ export function SettingsPanel() {
               {section === "prompts" ? <PromptsSection /> : null}
               {section === "rules" ? <RulesSection /> : null}
               {section === "masking" ? <MaskingSection /> : null}
+              {section === "audit" ? <SettingsAuditSection /> : null}
               {section === "appearance" ? (
                 <AppearanceSection
                   uiScale={uiScale}

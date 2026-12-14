@@ -473,6 +473,29 @@ export type AuditEvent = {
   createdAt: string;
 };
 
+export type SearchHit = {
+  messageId: string;
+  sessionId: string;
+  sessionTitle: string;
+  projectId?: string | null;
+  role: string;
+  snippet: string;
+  createdAt: string;
+};
+
+export type SettingsSectionId =
+  | "connections"
+  | "behavior"
+  | "builtin"
+  | "mcp"
+  | "skills"
+  | "prompts"
+  | "rules"
+  | "masking"
+  | "audit"
+  | "appearance"
+  | "runtime";
+
 export type SlashCommandSource = "Builtin" | "Global" | "Project";
 
 export type SlashCommand = {

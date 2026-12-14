@@ -826,6 +826,18 @@ pub struct AuditEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub message_id: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub project_id: Option<String>,
+    pub role: String,
+    pub snippet: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
     pub description: String,

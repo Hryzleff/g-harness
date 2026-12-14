@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 import { Toaster } from "sonner";
 import { LogoMark } from "@/components/brand/logo";
 import { ChatWorkspace } from "@/components/chat/chat-workspace";
+import { ExportChatModal } from "@/components/chat/export-chat-modal";
+import { CommandPalette } from "@/components/layout/command-palette";
 import { ContextMenuHost } from "@/components/layout/context-menu-host";
 import { TitleBar } from "@/components/layout/titlebar";
 import { McpPanel } from "@/components/panels/mcp-panel";
@@ -25,6 +27,9 @@ export default function App() {
   const newChat = useApp((state) => state.newChat);
   const openPanel = useApp((state) => state.openPanel);
   const closePanel = useApp((state) => state.closePanel);
+  const toggleCommandPalette = useApp((state) => state.toggleCommandPalette);
+  const closeCommandPalette = useApp((state) => state.closeCommandPalette);
+  const closeExportChat = useApp((state) => state.closeExportChat);
   const setUiScale = useApp((state) => state.setUiScale);
   const setViewportWidth = useApp((state) => state.setViewportWidth);
   // Hotkey presses can arrive faster than the backend commits, so the target
@@ -88,9 +93,7 @@ export default function App() {
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        const element = document.getElementById("chat-search") as HTMLInputElement | null;
-        element?.focus();
-        element?.select();
+        toggleCommandPalette();
         return;
       }
       if (mod && event.key.toLowerCase() === "n") {
@@ -126,12 +129,19 @@ export default function App() {
         }
       }
       if (event.key === "Escape") {
-        closePanel();
+        const current = useApp.getState();
+        if (current.commandPaletteOpen) {
+          closeCommandPalette();
+        } else if (current.exportChatSessionId) {
+          closeExportChat();
+        } else {
+          closePanel();
+        }
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [newChat, openPanel, closePanel, setUiScale]);
+  }, [newChat, openPanel, closePanel, toggleCommandPalette, closeCommandPalette, closeExportChat, setUiScale]);
 
   if (bootError) {
     return (
@@ -178,6 +188,8 @@ export default function App() {
         </div>
       </div>
       <ContextMenuHost />
+      <CommandPalette />
+      <ExportChatModal />
       <McpPanel />
       <TemplatesPanel />
       <SettingsPanel />

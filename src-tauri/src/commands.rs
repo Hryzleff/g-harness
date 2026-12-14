@@ -1414,8 +1414,115 @@ pub fn delete_prompt(
 pub fn list_audit_events(
     state: State<'_, AppState>,
     limit: Option<usize>,
+    kind: Option<String>,
+    query: Option<String>,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<Vec<AuditEvent>, AppError> {
-    state.db.audit_events(limit.unwrap_or(200).min(1000))
+    let capped = limit.unwrap_or(200).clamp(1, 5000);
+    state.db.audit_events_filtered(
+        kind.as_deref(),
+        query.as_deref(),
+        session_id.as_deref(),
+        project_id.as_deref(),
+        capped,
+    )
+}
+
+#[tauri::command]
+pub fn list_audit_kinds(state: State<'_, AppState>) -> Result<Vec<String>, AppError> {
+    state.db.audit_event_kinds()
+}
+
+#[tauri::command]
+pub fn export_audit_log(
+    state: State<'_, AppState>,
+    path: String,
+    format: String,
+    kind: Option<String>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<usize, AppError> {
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err(AppError::Other("Export path cannot be empty".into()));
+    }
+    let fmt = format.trim().to_lowercase();
+    if fmt != "csv" && fmt != "jsonl" {
+        return Err(AppError::Other(format!(
+            "Unsupported audit export format: {format}"
+        )));
+    }
+    let capped = limit.unwrap_or(1000).clamp(1, 5000);
+    let events =
+        state
+            .db
+            .audit_events_filtered(kind.as_deref(), query.as_deref(), None, None, capped)?;
+    let content = if fmt == "csv" {
+        crate::export::format_audit_csv(&events)
+    } else {
+        crate::export::format_audit_jsonl(&events)?
+    };
+    crate::skills::atomic_write(Path::new(trimmed_path), &content)?;
+    let count = events.len();
+    let _ = state
+        .db
+        .log_audit(None, None, "audit_exported", &format!("{fmt} ({count})"));
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn search_messages(
+    state: State<'_, AppState>,
+    query: String,
+    project_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, AppError> {
+    state
+        .db
+        .search_messages_fts(&query, project_id.as_deref(), limit.unwrap_or(20))
+}
+
+#[tauri::command]
+pub fn export_session_markdown(
+    state: State<'_, AppState>,
+    session_id: String,
+    path: String,
+    unmask: bool,
+) -> Result<usize, AppError> {
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err(AppError::Other("Export path cannot be empty".into()));
+    }
+    let session = state.db.get_session(&session_id)?;
+    let project_name = session
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|proj| proj.name);
+    let messages = state.db.messages(&session.id)?;
+    let vault = if unmask {
+        let entries = state.db.list_session_vault(&session.id)?;
+        Some(masking::SessionVault::from_entries(&session.id, &entries))
+    } else {
+        None
+    };
+    let markdown = crate::export::format_session_markdown(
+        &session,
+        project_name.as_deref(),
+        &messages,
+        vault.as_ref(),
+    );
+    crate::skills::atomic_write(Path::new(trimmed_path), &markdown)?;
+    let mode_label = if unmask { "unmasked" } else { "masked" };
+    let count = messages.len();
+    let _ = state.db.log_audit(
+        Some(&session.id),
+        session.project_id.as_deref(),
+        "session_exported",
+        &format!("{mode_label} ({count} messages)"),
+    );
+    Ok(count)
 }
 
 #[tauri::command]

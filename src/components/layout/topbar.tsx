@@ -1,4 +1,4 @@
-import { ChevronRight, Cpu, Folder, Plug, Settings, Target, X } from "lucide-react";
+import { ChevronRight, Cpu, Download, Folder, Plug, Search, Settings, Target, X } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,8 @@ export function Topbar() {
   const activeModelId = useApp((state) => state.activeModelId);
   const activeConnectionId = useApp((state) => state.activeConnectionId);
   const openPanel = useApp((state) => state.openPanel);
+  const openCommandPalette = useApp((state) => state.openCommandPalette);
+  const openExportChat = useApp((state) => state.openExportChat);
   const openProjectSettings = useApp((state) => state.openProjectSettings);
   const selectProject = useApp((state) => state.selectProject);
   const setDraft = useApp((state) => state.setDraft);
@@ -132,6 +134,28 @@ export function Topbar() {
         </Tooltip>
 
         <div className="mx-0.5 h-4 w-px bg-border" />
+        <Tooltip content={t("palette.topbarSearchTooltip")}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={openCommandPalette}
+            aria-label={t("palette.topbarSearchTooltip")}
+          >
+            <Search className="size-4" />
+          </Button>
+        </Tooltip>
+        {!projectSettingsId && session ? (
+          <Tooltip content={t("chat.export.topbarTooltip")}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => openExportChat(session.id)}
+              aria-label={t("chat.export.topbarTooltip")}
+            >
+              <Download className="size-4" />
+            </Button>
+          </Tooltip>
+        ) : null}
         <ThemeToggle />
         <Tooltip content={t("topbar.settingsAndSecurity")}>
           <Button

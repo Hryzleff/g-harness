@@ -1,6 +1,7 @@
 import {
   ClipboardPaste,
   Copy,
+  Download,
   FolderInput,
   Pencil,
   Pin,
@@ -46,6 +47,7 @@ const ITEM_ICONS: Record<string, ReactNode> = {
   "delete-chat": <Trash2 />,
   pin: <Pin />,
   unpin: <PinOff />,
+  "export-chat": <Download />,
   "move-to": <FolderInput />,
   "copy-text": <Copy />,
   "copy-selection": <Copy />,
@@ -160,6 +162,7 @@ export function ContextMenuHost() {
           setRename({ kind: "chat", id: target.sessionId, value: target.sessionTitle });
         }
         if (item.id === "pin" || item.id === "unpin") await store.togglePin(target.sessionId);
+        if (item.id === "export-chat") store.openExportChat(target.sessionId);
         if (item.id === "delete-chat") {
           setConfirm({ kind: "chat", id: target.sessionId, name: target.sessionTitle });
         }

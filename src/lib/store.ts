@@ -24,6 +24,7 @@ import type {
   PromptRecord,
   PromptTemplate,
   Session,
+  SettingsSectionId,
   SideQuestion,
   Skill,
   SlashCommand,
@@ -290,6 +291,9 @@ type AppStore = {
   search: string;
   filterMcp: string | null;
   panel: Panel;
+  settingsSection: SettingsSectionId;
+  commandPaletteOpen: boolean;
+  exportChatSessionId: string | null;
   theme: Theme;
 
   init: () => Promise<void>;
@@ -312,7 +316,14 @@ type AppStore = {
   setSearch: (value: string) => void;
   setFilterMcp: (id: string | null) => void;
   openPanel: (panel: Exclude<Panel, null>) => void;
+  openSettingsSection: (section: SettingsSectionId) => void;
+  setSettingsSection: (section: SettingsSectionId) => void;
   closePanel: () => void;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
+  openExportChat: (sessionId: string) => void;
+  closeExportChat: () => void;
   toggleTheme: () => void;
 
   createProject: (name: string, description?: string) => Promise<void>;
@@ -627,6 +638,9 @@ export const useApp = create<AppStore>()((set, get) => ({
   search: "",
   filterMcp: null,
   panel: null,
+  settingsSection: "connections",
+  commandPaletteOpen: false,
+  exportChatSessionId: null,
   theme: initialTheme(),
 
   init: async () => {
@@ -870,7 +884,15 @@ export const useApp = create<AppStore>()((set, get) => ({
   setSearch: (search) => set({ search }),
   setFilterMcp: (filterMcp) => set({ filterMcp }),
   openPanel: (panel) => set({ panel }),
+  openSettingsSection: (settingsSection) => set({ panel: "settings", settingsSection }),
+  setSettingsSection: (settingsSection) => set({ settingsSection }),
   closePanel: () => set({ panel: null }),
+  openCommandPalette: () => set({ commandPaletteOpen: true }),
+  closeCommandPalette: () => set({ commandPaletteOpen: false }),
+  toggleCommandPalette: () =>
+    set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
+  openExportChat: (exportChatSessionId) => set({ exportChatSessionId }),
+  closeExportChat: () => set({ exportChatSessionId: null }),
 
   openTask: (sessionId, taskId) => {
     const bgTasks = get().bgTasksBySession[sessionId] ?? [];

@@ -71,6 +71,7 @@ export function chatMenuItems(
       id: target.pinned ? "unpin" : "pin",
       label: target.pinned ? t("contextMenu.unpin") : t("contextMenu.pin"),
     },
+    { id: "export-chat", label: t("contextMenu.exportChat") },
   ];
   if (others.length > 0) {
     items.push({
