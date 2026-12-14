@@ -38,6 +38,8 @@ const COMPACT_TIMEOUT: Duration = Duration::from_secs(180);
 /// The per-turn state the long-lived reader task needs in order to attribute
 /// events: which assistant message is streaming, how to cancel it, and the
 /// tool/usage settings frozen when the turn started.
+type CheckpointScope = (Vec<PathBuf>, Vec<PathBuf>, HashMap<PathBuf, String>);
+
 #[derive(Clone)]
 struct TurnContext {
     /// The chat the turn serves, used only to clear state on chat deletion.
@@ -56,6 +58,8 @@ struct TurnContext {
     /// streamed text, so a settings change mid-turn cannot split a line
     /// between two different policies.
     masking: masking::MaskingPolicy,
+    /// Pre-turn file snapshot for non-readonly turns `(write_roots, deny_roots, before)`.
+    checkpoint_scope: Arc<Mutex<Option<CheckpointScope>>>,
 }
 
 /// Lock a bridge mutex, ignoring poisoning. A panic in a settle task must not
@@ -3499,6 +3503,40 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
     // Order matters: the assistant row is written and `done` is emitted before
     // the chat is released. Otherwise `send_prompt` could start the next turn as
     // soon as `busy` clears and then receive the previous turn's `done`.
+    let checkpoint_scope = turn.checkpoint_scope.lock().unwrap().take();
+    if let Some((write_roots, deny_roots, before)) = checkpoint_scope {
+        let sid = session_id.clone();
+        let mid = turn.assistant_message_id.clone();
+        let db = context.db.clone();
+        let app_handle = context.app.clone();
+        if let Ok(Ok(Some(cp))) = tokio::task::spawn_blocking(move || {
+            let files =
+                crate::checkpoints::compute_turn_changes(&before, &write_roots, &deny_roots);
+            if files.is_empty() {
+                return Ok::<_, AppError>(None);
+            }
+            let cp = crate::checkpoints::TurnCheckpoint {
+                id: format!("cp-{}", uuid::Uuid::new_v4()),
+                session_id: sid,
+                message_id: mid,
+                created_at: crate::db::now_iso(),
+                files,
+            };
+            db.insert_turn_checkpoint(&cp)?;
+            Ok(Some(cp))
+        })
+        .await
+        {
+            let _ = app_handle.emit(
+                "session-checkpoint-created",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "checkpoint": cp,
+                }),
+            );
+        }
+    }
+
     context.events.push(
         &session_id,
         PiEvent::Done {
@@ -3624,6 +3662,19 @@ impl PiBridge {
         let tail_lines = prepared.tail_lines;
         let context_window = prepared.effective_context_window;
         let masking = prepared.masking;
+        let checkpoint_scope = if prepared.sandbox_paths.execution_mode != "readonly" {
+            let write_roots = prepared.sandbox_paths.write_roots.clone();
+            let deny_roots = prepared.sandbox_paths.deny_roots.clone();
+            tokio::task::spawn_blocking(move || {
+                let before =
+                    crate::checkpoints::capture_pre_turn_snapshots(&write_roots, &deny_roots);
+                (write_roots, deny_roots, before)
+            })
+            .await
+            .ok()
+        } else {
+            None
+        };
         let runtime = ensure_runtime(&app, &db, &ctx.session_id, prepared).await?;
 
         let turn = Arc::new(TurnContext {
@@ -3636,6 +3687,7 @@ impl PiBridge {
             tail_lines,
             servers: ctx.servers.clone(),
             masking,
+            checkpoint_scope: Arc::new(Mutex::new(checkpoint_scope)),
         });
         if !self.begin_turn(turn) {
             // Another prompt claimed this process between the busy check and
@@ -5619,6 +5671,7 @@ mod tests {
             tail_lines: 120,
             servers: Vec::new(),
             masking: masking::MaskingPolicy::default(),
+            checkpoint_scope: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -5835,6 +5888,7 @@ mod tests {
             tail_lines: 0,
             servers: Vec::new(),
             masking: masking::MaskingPolicy::default(),
+            checkpoint_scope: Arc::new(Mutex::new(None)),
         })));
 
         bridge

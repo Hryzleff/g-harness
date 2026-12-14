@@ -31,6 +31,12 @@ pub const UI_LOCALE_SETTING: &str = "ui_locale";
 /// The `app_settings` key holding corporate proxy and custom CA bundle config.
 pub const PROXY_CONFIG_SETTING: &str = "proxy_config_json";
 
+/// The `app_settings` key controlling native desktop notifications (`"1"` / `"0"`).
+pub const DESKTOP_NOTIFICATIONS_SETTING: &str = "desktop_notifications";
+
+/// The `app_settings` key holding optional monthly spending alert budget in USD.
+pub const MONTHLY_BUDGET_SETTING: &str = "monthly_budget_usd";
+
 /// Validates a requested UI locale (`"en"` or `"ru"`).
 fn validate_ui_locale(locale: &str) -> Result<String, AppError> {
     match locale.trim() {
@@ -257,6 +263,118 @@ impl Db {
         Ok(clean)
     }
 
+    pub fn get_desktop_notifications(&self) -> Result<bool, AppError> {
+        Ok(self.get_setting(DESKTOP_NOTIFICATIONS_SETTING)?.as_deref() == Some("1"))
+    }
+
+    pub fn set_desktop_notifications(&self, enabled: bool) -> Result<bool, AppError> {
+        self.set_setting(
+            DESKTOP_NOTIFICATIONS_SETTING,
+            if enabled { "1" } else { "0" },
+        )?;
+        Ok(enabled)
+    }
+
+    pub fn get_monthly_budget(&self) -> Result<Option<f64>, AppError> {
+        let Some(raw) = self.get_setting(MONTHLY_BUDGET_SETTING)? else {
+            return Ok(None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let val: f64 = trimmed
+            .parse()
+            .map_err(|_| AppError::Other("Stored monthly budget is not a valid number".into()))?;
+        if !val.is_finite() || val < 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(val))
+    }
+
+    pub fn set_monthly_budget(&self, budget: Option<f64>) -> Result<Option<f64>, AppError> {
+        match budget {
+            None => {
+                self.set_setting(MONTHLY_BUDGET_SETTING, "")?;
+                Ok(None)
+            }
+            Some(val) => {
+                if !val.is_finite() || val <= 0.0 {
+                    return Err(AppError::Other(
+                        "Monthly budget must be a positive number".into(),
+                    ));
+                }
+                let rounded = (val * 100.0).round() / 100.0;
+                self.set_setting(MONTHLY_BUDGET_SETTING, &rounded.to_string())?;
+                Ok(Some(rounded))
+            }
+        }
+    }
+
+    pub fn usage_analytics(&self) -> Result<UsageAnalytics, AppError> {
+        let monthly_budget_usd = self.get_monthly_budget()?;
+        let conn = self.conn.lock().unwrap();
+        let (total_tokens, total_cost): (i64, f64) = conn.query_row(
+            "SELECT COALESCE(SUM(total_tokens), 0), COALESCE(SUM(COALESCE(total_cost, 0.0)), 0.0)
+             FROM session_usage",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        let mut model_stmt = conn.prepare(
+            "SELECT CASE WHEN TRIM(s.model_id) = '' THEN 'unknown' ELSE s.model_id END AS model_id,
+                    COALESCE(SUM(u.total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(COALESCE(u.total_cost, 0.0)), 0.0) AS total_cost,
+                    COUNT(*) AS session_count
+             FROM session_usage u
+             JOIN sessions s ON s.id = u.session_id
+             GROUP BY model_id
+             ORDER BY total_tokens DESC",
+        )?;
+        let by_model = model_stmt
+            .query_map([], |row| {
+                Ok(ModelUsageRow {
+                    model_id: row.get("model_id")?,
+                    total_tokens: row.get("total_tokens")?,
+                    total_cost: row.get("total_cost")?,
+                    session_count: row.get("session_count")?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut proj_stmt = conn.prepare(
+            "SELECT s.project_id AS project_id,
+                    COALESCE(p.name, '') AS project_name,
+                    COALESCE(SUM(u.total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(COALESCE(u.total_cost, 0.0)), 0.0) AS total_cost,
+                    COUNT(*) AS session_count
+             FROM session_usage u
+             JOIN sessions s ON s.id = u.session_id
+             LEFT JOIN projects p ON p.id = s.project_id
+             GROUP BY s.project_id
+             ORDER BY total_tokens DESC",
+        )?;
+        let by_project = proj_stmt
+            .query_map([], |row| {
+                Ok(ProjectUsageRow {
+                    project_id: row.get("project_id")?,
+                    project_name: row.get("project_name")?,
+                    total_tokens: row.get("total_tokens")?,
+                    total_cost: row.get("total_cost")?,
+                    session_count: row.get("session_count")?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(UsageAnalytics {
+            total_tokens,
+            total_cost,
+            monthly_budget_usd,
+            by_model,
+            by_project,
+        })
+    }
+
     fn migrate_encrypt_secrets(&self) -> Result<(), AppError> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -479,10 +597,19 @@ impl Db {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS turn_checkpoints (
+                id          TEXT PRIMARY KEY,
+                session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                message_id  TEXT NOT NULL,
+                files_json  TEXT NOT NULL DEFAULT '[]',
+                created_at  TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_tool_calls_message ON tool_calls(message_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(pinned DESC, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_session ON turn_checkpoints(session_id, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_side_questions_session ON side_questions(session_id, created_at);
             "#,
         )?;
@@ -820,6 +947,233 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn insert_turn_checkpoint(
+        &self,
+        cp: &crate::checkpoints::TurnCheckpoint,
+    ) -> Result<(), AppError> {
+        let files_json = serde_json::to_string(&cp.files)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO turn_checkpoints (id, session_id, message_id, files_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                cp.id,
+                cp.session_id,
+                cp.message_id,
+                files_json,
+                cp.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_session_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::checkpoints::TurnCheckpoint>, AppError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, message_id, files_json, created_at
+             FROM turn_checkpoints
+             WHERE session_id = ?1
+             ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            let files_json: String = row.get("files_json")?;
+            let files: Vec<crate::checkpoints::FileChange> =
+                serde_json::from_str(&files_json).unwrap_or_default();
+            Ok(crate::checkpoints::TurnCheckpoint {
+                id: row.get("id")?,
+                session_id: row.get("session_id")?,
+                message_id: row.get("message_id")?,
+                created_at: row.get("created_at")?,
+                files,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_turn_checkpoint(
+        &self,
+        id: &str,
+    ) -> Result<crate::checkpoints::TurnCheckpoint, AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, session_id, message_id, files_json, created_at
+             FROM turn_checkpoints
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                let files_json: String = row.get("files_json")?;
+                let files: Vec<crate::checkpoints::FileChange> =
+                    serde_json::from_str(&files_json).unwrap_or_default();
+                Ok(crate::checkpoints::TurnCheckpoint {
+                    id: row.get("id")?,
+                    session_id: row.get("session_id")?,
+                    message_id: row.get("message_id")?,
+                    created_at: row.get("created_at")?,
+                    files,
+                })
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => AppError::Other("Checkpoint not found".into()),
+            other => other.into(),
+        })
+    }
+
+    pub fn fork_session(
+        &self,
+        session_id: &str,
+        up_to_message_id: &str,
+    ) -> Result<Session, AppError> {
+        let source = self.get_session(session_id)?;
+        let messages = self.messages(session_id)?;
+        let idx = messages
+            .iter()
+            .position(|m| m.id == up_to_message_id)
+            .ok_or_else(|| {
+                AppError::Other("Target message does not belong to this session".into())
+            })?;
+        let slice = &messages[..=idx];
+
+        let new_id = format!("ses-{}", uuid::Uuid::new_v4());
+        let now = now_iso();
+        let branch_title = format!("{} (branch)", source.title);
+        let preview = slice
+            .last()
+            .map(|m| m.content.chars().take(120).collect::<String>())
+            .unwrap_or_default();
+        let mcp_json = serde_json::to_string(&source.mcp_ids)?;
+
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO sessions (id, title, connection_id, model_id, thinking_level, execution_mode, pinned, preview, mcp_ids, project_id, goal, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?11)",
+                params![
+                    new_id,
+                    branch_title,
+                    source.connection_id,
+                    source.model_id,
+                    source.thinking_level,
+                    source.execution_mode,
+                    preview,
+                    mcp_json,
+                    source.project_id,
+                    source.goal,
+                    now
+                ],
+            )?;
+            for msg in slice {
+                let new_msg_id = format!("msg-{}", uuid::Uuid::new_v4());
+                let attachments_json = serde_json::to_string(&msg.attachments)?;
+                let timeline_json = serde_json::to_string(&msg.timeline)?;
+                let steps_json = serde_json::to_string(&msg.steps)?;
+                tx.execute(
+                    "INSERT INTO messages (id, session_id, role, content, thinking, attachments, timeline_json, steps_json, status, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        new_msg_id,
+                        new_id,
+                        msg.role,
+                        msg.content,
+                        msg.thinking,
+                        attachments_json,
+                        timeline_json,
+                        steps_json,
+                        msg.status,
+                        msg.created_at
+                    ],
+                )?;
+                for tc in &msg.tool_calls {
+                    let new_tc_id = format!("tc-{}", uuid::Uuid::new_v4());
+                    let args_json = serde_json::to_string(&tc.args)?;
+                    let result_json = tc.result.as_ref().map(serde_json::to_string).transpose()?;
+                    tx.execute(
+                        "INSERT INTO tool_calls (id, message_id, server_id, server_name, tool_name, args, result, status, duration_ms, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![
+                            new_tc_id,
+                            new_msg_id,
+                            tc.server_id,
+                            tc.server_name,
+                            tc.tool_name,
+                            args_json,
+                            result_json,
+                            tc.status,
+                            tc.duration_ms,
+                            tc.created_at
+                        ],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        let source_vault = self.list_session_vault(session_id)?;
+        if !source_vault.is_empty() {
+            let cloned: Vec<crate::models::VaultEntry> = source_vault
+                .into_iter()
+                .map(|mut entry| {
+                    entry.session_id = new_id.clone();
+                    entry
+                })
+                .collect();
+            self.insert_vault_entries(&cloned)?;
+        }
+
+        self.get_session(&new_id)
+    }
+
+    pub fn truncate_session_from_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<usize, AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let target_rowid: i64 = conn
+            .query_row(
+                "SELECT rowid FROM messages WHERE session_id = ?1 AND id = ?2",
+                params![session_id, message_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    AppError::Other("Message not found in session".into())
+                }
+                other => other.into(),
+            })?;
+
+        let tx = conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1 AND rowid >= ?2",
+            params![session_id, target_rowid],
+        )?;
+        let last_preview: String = tx
+            .query_row(
+                "SELECT content FROM messages WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(|c: String| c.chars().take(120).collect())
+            .unwrap_or_default();
+        tx.execute(
+            "UPDATE sessions
+             SET pi_session_path = NULL,
+                 pi_leaf_id = NULL,
+                 first_kept_entry_id = NULL,
+                 preview = ?2,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![session_id, last_preview, now_iso()],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), AppError> {
@@ -4979,5 +5333,109 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fork_truncate_checkpoints_and_usage_analytics_work_end_to_end() {
+        let db = Db::open_in_memory().expect("db");
+        let proj = insert_profile_project(&db, "Product");
+        let s = db
+            .insert_session(&NewSession {
+                title: "Main Thread",
+                connection_id: "c1",
+                model_id: "gpt-4.1",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&proj.id),
+            })
+            .expect("session");
+        let m1 = db
+            .insert_message(&s.id, "user", "First prompt", None, &[], "done")
+            .expect("m1");
+        let m2 = db
+            .insert_message(&s.id, "assistant", "First reply", None, &[], "done")
+            .expect("m2");
+        let m3 = db
+            .insert_message(&s.id, "user", "Second prompt", None, &[], "done")
+            .expect("m3");
+        db.insert_vault_entries(&[VaultEntry {
+            session_id: s.id.clone(),
+            token: "{{CLIENT_1}}".into(),
+            original: "Acme Corp".into(),
+            category: "CLIENT".into(),
+            source: "manual".into(),
+            created_at: now_iso(),
+        }])
+        .expect("vault");
+
+        let forked = db.fork_session(&s.id, &m2.id).expect("fork");
+        assert_eq!(forked.title, "Main Thread (branch)");
+        assert_eq!(db.messages(&forked.id).expect("fork msgs").len(), 2);
+        assert_eq!(
+            db.list_session_vault(&forked.id).expect("fork vault").len(),
+            1
+        );
+
+        let removed = db
+            .truncate_session_from_message(&s.id, &m3.id)
+            .expect("truncate");
+        assert_eq!(removed, 1);
+        let remaining = db.messages(&s.id).expect("remaining");
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].id, m1.id);
+
+        let cp = crate::checkpoints::TurnCheckpoint {
+            id: "cp-1".into(),
+            session_id: s.id.clone(),
+            message_id: m2.id.clone(),
+            created_at: now_iso(),
+            files: vec![crate::checkpoints::FileChange {
+                path: "C:/proj/a.txt".into(),
+                existed_before: true,
+                before_content: Some("old".into()),
+                after_content: Some("new".into()),
+                diff: "-old\n+new".into(),
+            }],
+        };
+        db.insert_turn_checkpoint(&cp).expect("insert cp");
+        assert_eq!(
+            db.list_session_checkpoints(&s.id).expect("list cp").len(),
+            1
+        );
+        assert_eq!(
+            db.get_turn_checkpoint("cp-1").expect("get cp").message_id,
+            m2.id
+        );
+
+        assert!(!db.get_desktop_notifications().expect("notif default"));
+        assert!(db.set_desktop_notifications(true).expect("notif set"));
+        assert!(db.get_desktop_notifications().expect("notif get"));
+
+        assert_eq!(
+            db.set_monthly_budget(Some(25.5)).expect("budget"),
+            Some(25.5)
+        );
+        assert!(db.set_monthly_budget(Some(-1.0)).is_err());
+
+        db.record_usage(
+            &s.id,
+            &UsageDelta {
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                total_tokens: 150,
+                total_cost: Some(0.42),
+                context_tokens: 150,
+            },
+        )
+        .expect("usage");
+        let analytics = db.usage_analytics().expect("analytics");
+        assert_eq!(analytics.total_tokens, 150);
+        assert!((analytics.total_cost - 0.42).abs() < 1e-6);
+        assert_eq!(analytics.monthly_budget_usd, Some(25.5));
+        assert_eq!(analytics.by_model[0].model_id, "gpt-4.1");
+        assert_eq!(analytics.by_project[0].project_name, "Product");
     }
 }

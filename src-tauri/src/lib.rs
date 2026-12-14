@@ -1,6 +1,7 @@
 mod auth_store;
 mod bg_tasks;
 mod builtin;
+mod checkpoints;
 mod commands;
 mod connections;
 mod customizations;
@@ -155,6 +156,16 @@ pub fn run() {
             commands::get_security_status,
             commands::search_messages,
             commands::export_session_markdown,
+            commands::list_session_checkpoints,
+            commands::rollback_checkpoint,
+            commands::fork_session,
+            commands::truncate_session_from_message,
+            commands::batch_dlp_folder,
+            commands::get_usage_analytics,
+            commands::get_desktop_notifications,
+            commands::set_desktop_notifications,
+            commands::get_monthly_budget,
+            commands::set_monthly_budget,
             commands::set_mcp_enabled,
             commands::mcp_healthcheck,
             commands::upsert_mcp_server,

@@ -855,6 +855,35 @@ pub struct SecurityStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModelUsageRow {
+    pub model_id: String,
+    pub total_tokens: i64,
+    pub total_cost: f64,
+    pub session_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUsageRow {
+    pub project_id: Option<String>,
+    pub project_name: String,
+    pub total_tokens: i64,
+    pub total_cost: f64,
+    pub session_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAnalytics {
+    pub total_tokens: i64,
+    pub total_cost: f64,
+    pub monthly_budget_usd: Option<f64>,
+    pub by_model: Vec<ModelUsageRow>,
+    pub by_project: Vec<ProjectUsageRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
     pub description: String,

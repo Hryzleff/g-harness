@@ -31,6 +31,7 @@ import type {
   SmartDlpStatus,
   ThinkingLevel,
   ToolCall,
+  TurnCheckpoint,
   UpdateProjectInput,
   UpdatePromptInput,
   UpdateSkillInput,
@@ -230,6 +231,10 @@ type AppStore = {
   globalMaskingPolicy: MaskingPolicy;
   /** Reversible DLP placeholder mappings keyed by session id. */
   sessionVaults: Record<string, VaultEntry[]>;
+  /** Per-turn file checkpoints with unified diffs keyed by session id. */
+  checkpointsBySession: Record<string, TurnCheckpoint[]>;
+  /** Native OS desktop notifications when window is hidden. */
+  desktopNotifications: boolean;
   /** When true, chat displays raw masked tokens (`{{PERSON_1}}`) that went to the cloud. */
   showCloudView: boolean;
   /** Local ONNX GLiNER smart entities model status. */
@@ -324,6 +329,12 @@ type AppStore = {
   toggleCommandPalette: () => void;
   openExportChat: (sessionId: string) => void;
   closeExportChat: () => void;
+  refreshSessionCheckpoints: (sessionId: string) => Promise<void>;
+  rollbackCheckpoint: (sessionId: string, checkpointId: string) => Promise<void>;
+  forkSession: (sessionId: string, messageId: string) => Promise<void>;
+  editAndResendMessage: (sessionId: string, messageId: string, newContent: string) => Promise<void>;
+  regenerateAssistantMessage: (sessionId: string, assistantMessageId: string) => Promise<void>;
+  setDesktopNotifications: (enabled: boolean) => Promise<void>;
   toggleTheme: () => void;
 
   createProject: (name: string, description?: string) => Promise<void>;
@@ -459,7 +470,19 @@ type AppStore = {
 let unsubscribe: (() => void) | null = null;
 let unsubscribeVault: (() => void) | null = null;
 let unsubscribeBgTasks: (() => void) | null = null;
+let unsubscribeCheckpoints: (() => void) | null = null;
 let initializing = false;
+
+function notifyDesktop(title: string, body: string, enabled: boolean): void {
+  if (!enabled) return;
+  if (typeof document === "undefined" || !document.hidden) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    new Notification(title, { body });
+  } catch {
+    // Ignore platform notification runtime errors.
+  }
+}
 
 async function ensureSession(
   get: () => AppStore,
@@ -590,6 +613,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   maskingPolicies: {},
   globalMaskingPolicy: defaultMaskingPolicy,
   sessionVaults: {},
+  checkpointsBySession: {},
+  desktopNotifications: false,
   showCloudView: false,
   smartDlpStatus: null,
   projectsExpanded: false,
@@ -695,6 +720,10 @@ export const useApp = create<AppStore>()((set, get) => ({
       void get().refreshSlashCommands();
       void get().refreshGlobalMaskingPolicy();
       void get().refreshSmartDlpStatus();
+      void api
+        .getDesktopNotifications()
+        .then((enabled) => set({ desktopNotifications: enabled }))
+        .catch(() => {});
 
       if (!unsubscribe) {
         unsubscribe = await api.onPiEvents((payload) => handlePiEvents(payload, get, set));
@@ -704,6 +733,20 @@ export const useApp = create<AppStore>()((set, get) => ({
           set((state) => ({
             sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
           }));
+        });
+      }
+      if (!unsubscribeCheckpoints) {
+        unsubscribeCheckpoints = await api.onCheckpointCreated(({ sessionId, checkpoint }) => {
+          set((state) => {
+            const current = state.checkpointsBySession[sessionId] ?? [];
+            if (current.some((item) => item.id === checkpoint.id)) return state;
+            return {
+              checkpointsBySession: {
+                ...state.checkpointsBySession,
+                [sessionId]: [checkpoint, ...current],
+              },
+            };
+          });
         });
       }
       if (!unsubscribeBgTasks) {
@@ -751,6 +794,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
     }
     void get().refreshSessionVault(id);
+    void get().refreshSessionCheckpoints(id);
     void get().refreshBackgroundTasks(id);
     void get().refreshSlashCommands();
     // A live turn owns its transcript: SQLite only knows the settled part, and
@@ -893,6 +937,93 @@ export const useApp = create<AppStore>()((set, get) => ({
     set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
   openExportChat: (exportChatSessionId) => set({ exportChatSessionId }),
   closeExportChat: () => set({ exportChatSessionId: null }),
+
+  refreshSessionCheckpoints: async (sessionId) => {
+    try {
+      const list = await api.listSessionCheckpoints(sessionId);
+      set((state) => ({
+        checkpointsBySession: { ...state.checkpointsBySession, [sessionId]: list },
+      }));
+    } catch {
+      // Non-critical refresh.
+    }
+  },
+
+  rollbackCheckpoint: async (_sessionId, checkpointId) => {
+    try {
+      const count = await api.rollbackCheckpoint(checkpointId);
+      toast.success(t("chat.diff.rollbackSuccess", { count }));
+    } catch (error) {
+      toast.error(t("chat.diff.rollbackError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  forkSession: async (sessionId, messageId) => {
+    try {
+      const forked = await api.forkSession(sessionId, messageId);
+      const sessions = await api.listSessions();
+      set({ sessions });
+      await get().selectSession(forked.id);
+      toast.success(t("chat.message.forkedToast"));
+    } catch (error) {
+      toast.error(t("chat.message.forkError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  editAndResendMessage: async (sessionId, messageId, newContent) => {
+    const trimmed = newContent.trim();
+    if (!trimmed || get().isSessionBusy(sessionId)) return;
+    await api.truncateSessionFromMessage(sessionId, messageId);
+    await get().refreshSessionHistory(sessionId);
+    if (get().activeSessionId !== sessionId) {
+      await get().selectSession(sessionId);
+    }
+    await get().send(trimmed);
+  },
+
+  regenerateAssistantMessage: async (sessionId, assistantMessageId) => {
+    if (get().isSessionBusy(sessionId)) return;
+    const transcript =
+      get().activeSessionId === sessionId
+        ? get().messages
+        : (get().messagesBySession[sessionId] ?? []);
+    const idx = transcript.findIndex((msg) => msg.id === assistantMessageId);
+    if (idx <= 0) return;
+    let targetUserMsg: ChatMessage | undefined;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (transcript[i]?.role === "user") {
+        targetUserMsg = transcript[i];
+        break;
+      }
+    }
+    if (!targetUserMsg || !targetUserMsg.content.trim()) return;
+    await api.truncateSessionFromMessage(sessionId, targetUserMsg.id);
+    await get().refreshSessionHistory(sessionId);
+    if (get().activeSessionId !== sessionId) {
+      await get().selectSession(sessionId);
+    }
+    await get().send(targetUserMsg.content);
+  },
+
+  setDesktopNotifications: async (enabled) => {
+    if (
+      enabled &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore permission prompt errors in non-browser WebViews.
+      }
+    }
+    const saved = await api.setDesktopNotifications(enabled);
+    set({ desktopNotifications: saved });
+  },
 
   openTask: (sessionId, taskId) => {
     const bgTasks = get().bgTasksBySession[sessionId] ?? [];
@@ -2729,8 +2860,11 @@ export function handlePiEvent(
       patchStream((message) => ({ ...message, steps: event.steps }));
       break;
     case "tool_approval_request":
-      // `applyPiEvent` already stored the approval in this session's run; the
-      // prompt is scoped by `currentApproval(sessionId)` in the UI.
+      notifyDesktop(
+        t("chat.notify.approvalNeeded"),
+        event.title || event.message,
+        get().desktopNotifications,
+      );
       break;
     case "usage_updated":
       void get().refreshContextStats(sessionId);
@@ -2786,6 +2920,11 @@ export function handlePiEvent(
       // in-memory buffer cannot drift from the authoritative masked row in
       // SQLite.
       void get().refreshSessionHistory(sessionId, keepId);
+      if (!event.stopped) {
+        const title =
+          get().sessions.find((s) => s.id === sessionId)?.title ?? "G Harness";
+        notifyDesktop(t("chat.notify.turnDone"), title, get().desktopNotifications);
+      }
       break;
     }
     default:

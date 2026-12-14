@@ -496,6 +496,45 @@ export type SecurityStatus = {
   secretsEncrypted: boolean;
 };
 
+export type FileChange = {
+  path: string;
+  existedBefore: boolean;
+  beforeContent?: string | null;
+  afterContent?: string | null;
+  diff: string;
+};
+
+export type TurnCheckpoint = {
+  id: string;
+  sessionId: string;
+  messageId: string;
+  createdAt: string;
+  files: FileChange[];
+};
+
+export type ModelUsageRow = {
+  modelId: string;
+  totalTokens: number;
+  totalCost: number;
+  sessionCount: number;
+};
+
+export type ProjectUsageRow = {
+  projectId?: string | null;
+  projectName: string;
+  totalTokens: number;
+  totalCost: number;
+  sessionCount: number;
+};
+
+export type UsageAnalytics = {
+  totalTokens: number;
+  totalCost: number;
+  monthlyBudgetUsd?: number | null;
+  byModel: ModelUsageRow[];
+  byProject: ProjectUsageRow[];
+};
+
 export type SettingsSectionId =
   | "connections"
   | "behavior"

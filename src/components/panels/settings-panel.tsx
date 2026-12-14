@@ -33,6 +33,7 @@ import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
 import { SettingsAuditSection } from "@/components/panels/settings-audit-section";
 import { SettingsSecuritySection } from "@/components/panels/settings-security-section";
+import { SettingsUsageAndAlertsCard } from "@/components/panels/settings-usage-card";
 import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
 import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
@@ -954,6 +955,8 @@ function BehaviorSection({
           </Button>
         </div>
       </Card>
+
+      <SettingsUsageAndAlertsCard />
     </>
   );
 }

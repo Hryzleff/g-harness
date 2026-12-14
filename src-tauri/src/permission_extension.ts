@@ -42,8 +42,10 @@ const OFFICE_READ_TOOLS = new Set([
 ]);
 const OFFICE_WRITE_TOOLS = new Set([
   "write_xlsx",
+  "write_docx",
   "unmask_file",
   "mcp__harness_office__write_xlsx",
+  "mcp__harness_office__write_docx",
   "mcp__harness_office__unmask_file",
 ]);
 const VALID_MODES = new Set(["readonly", "manual", "smart", "auto"]);

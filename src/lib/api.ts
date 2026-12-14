@@ -45,9 +45,11 @@ import type {
   SkillScopeInput,
   SlashCommand,
   SmartDlpStatus,
+  TurnCheckpoint,
   UpdateProjectInput,
   UpdatePromptInput,
   UpdateSkillInput,
+  UsageAnalytics,
   VaultEntry,
 } from "./types";
 
@@ -449,6 +451,54 @@ export async function pickCaBundleFile(): Promise<string | null> {
   return typeof selection === "string" && selection.trim().length > 0 ? selection : null;
 }
 
+export async function listSessionCheckpoints(sessionId: string): Promise<TurnCheckpoint[]> {
+  return call<TurnCheckpoint[]>("list_session_checkpoints", { sessionId });
+}
+
+export async function rollbackCheckpoint(checkpointId: string): Promise<number> {
+  return call<number>("rollback_checkpoint", { checkpointId });
+}
+
+export async function forkSession(sessionId: string, messageId: string): Promise<Session> {
+  return call<Session>("fork_session", { sessionId, messageId });
+}
+
+export async function truncateSessionFromMessage(
+  sessionId: string,
+  messageId: string,
+): Promise<number> {
+  return call<number>("truncate_session_from_message", { sessionId, messageId });
+}
+
+export async function batchDlpFolder(options: {
+  sessionId: string;
+  folderPath: string;
+  outputDir: string;
+  mode: "mask" | "unmask";
+}): Promise<{ processedFiles: number; mode: string; outputDir: string }> {
+  return call("batch_dlp_folder", options);
+}
+
+export async function getUsageAnalytics(): Promise<UsageAnalytics> {
+  return call<UsageAnalytics>("get_usage_analytics");
+}
+
+export async function getDesktopNotifications(): Promise<boolean> {
+  return call<boolean>("get_desktop_notifications");
+}
+
+export async function setDesktopNotifications(enabled: boolean): Promise<boolean> {
+  return call<boolean>("set_desktop_notifications", { enabled });
+}
+
+export async function getMonthlyBudget(): Promise<number | null> {
+  return call<number | null>("get_monthly_budget");
+}
+
+export async function setMonthlyBudget(budget: number | null): Promise<number | null> {
+  return call<number | null>("set_monthly_budget", { budget });
+}
+
 export async function pickFolder(): Promise<string | null> {
   requireTauri();
   const selection = await openDialog({ directory: true, multiple: false });
@@ -667,6 +717,16 @@ export async function onSessionVaultUpdated(
   requireTauri();
   return listen<{ sessionId: string; entries: VaultEntry[] }>("session-vault-updated", (event) =>
     handler(event.payload),
+  );
+}
+
+export async function onCheckpointCreated(
+  handler: (payload: { sessionId: string; checkpoint: TurnCheckpoint }) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<{ sessionId: string; checkpoint: TurnCheckpoint }>(
+    "session-checkpoint-created",
+    (event) => handler(event.payload),
   );
 }
 

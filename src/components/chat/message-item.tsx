@@ -5,8 +5,11 @@ import {
   Copy,
   Eye,
   FileText,
+  GitBranch,
   Image as ImageIcon,
   Loader2,
+  Pencil,
+  RotateCcw,
   Square,
 } from "lucide-react";
 import { useState } from "react";
@@ -34,10 +37,12 @@ import { useApp } from "@/lib/store";
 import type { ChatMessage, VaultEntry } from "@/lib/types";
 import { cn, copyText, formatBytes, formatTime } from "@/lib/utils";
 import { ActivityBlock } from "./activity-block";
+import { DiffViewer } from "./diff-viewer";
 import { Markdown } from "./markdown";
 import { StepsCard } from "./steps-card";
 
 const EMPTY_VAULT: VaultEntry[] = [];
+const EMPTY_CHECKPOINTS: import("@/lib/types").TurnCheckpoint[] = [];
 
 export function MessageItem({
   message,
@@ -48,62 +53,149 @@ export function MessageItem({
   modelName: string;
   userInitials: string;
 }) {
+  if (message.role === "user") {
+    return <UserMessage message={message} userInitials={userInitials} />;
+  }
+  return <AssistantMessage message={message} modelName={modelName} />;
+}
+
+function UserMessage({
+  message,
+  userInitials,
+}: {
+  message: ChatMessage;
+  userInitials: string;
+}) {
   const { t } = useT();
   const vaultEntries = useApp(
     (state) => state.sessionVaults[message.sessionId] ?? EMPTY_VAULT,
   );
   const showCloudView = useApp((state) => state.showCloudView);
-  if (message.role === "user") {
-    const renderedContent = showCloudView
-      ? message.content
-      : unmaskWithVault(message.content, vaultEntries);
-    return (
-      <div
-        className="flex animate-rise-in justify-end gap-2.5"
-        onContextMenu={(event) => {
-          event.preventDefault();
-          openContextMenu({ kind: "message", text: renderedContent }, event);
-        }}
-      >
-        <div className="flex max-w-[78%] flex-col items-end gap-1.5">
-          {message.attachments.length > 0 ? (
-            <div className="flex flex-wrap justify-end gap-1.5">
-              {message.attachments.map((file) => (
-                <div
-                  key={file.path}
-                  className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1 text-xs text-muted-foreground"
-                  title={file.path}
-                >
-                  {isImageAttachment(file.name) ? (
-                    <ImageIcon className="size-3.5 text-muted-foreground/70" />
-                  ) : (
-                    <FileText className="size-3.5 text-muted-foreground/70" />
-                  )}
-                  <span className="max-w-[180px] truncate">{file.name}</span>
-                  {file.size ? (
-                    <span className="font-mono text-xs text-muted-foreground/50">
-                      {formatBytes(file.size)}
-                    </span>
-                  ) : null}
-                </div>
-              ))}
+  const busy = useApp((state) => state.isSessionBusy(message.sessionId));
+  const forkSession = useApp((state) => state.forkSession);
+  const editAndResendMessage = useApp((state) => state.editAndResendMessage);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.content);
+  const [submitting, setSubmitting] = useState(false);
+
+  const renderedContent = showCloudView
+    ? message.content
+    : unmaskWithVault(message.content, vaultEntries);
+
+  const handleSaveEdit = async () => {
+    const trimmed = editDraft.trim();
+    if (!trimmed || busy || submitting) return;
+    setSubmitting(true);
+    try {
+      setEditing(false);
+      await editAndResendMessage(message.sessionId, message.id, trimmed);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="group flex animate-rise-in justify-end gap-2.5"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        openContextMenu({ kind: "message", text: renderedContent }, event);
+      }}
+    >
+      <div className="flex max-w-[78%] flex-col items-end gap-1.5">
+        {message.attachments.length > 0 ? (
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {message.attachments.map((file) => (
+              <div
+                key={file.path}
+                className="flex items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1 text-xs text-muted-foreground"
+                title={file.path}
+              >
+                {isImageAttachment(file.name) ? (
+                  <ImageIcon className="size-3.5 text-muted-foreground/70" />
+                ) : (
+                  <FileText className="size-3.5 text-muted-foreground/70" />
+                )}
+                <span className="max-w-[180px] truncate">{file.name}</span>
+                {file.size ? (
+                  <span className="font-mono text-xs text-muted-foreground/50">
+                    {formatBytes(file.size)}
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {editing ? (
+          <div className="w-[min(36rem,72vw)] space-y-2 rounded-2xl rounded-br-md border border-primary/50 bg-card p-3">
+            <textarea
+              value={editDraft}
+              onChange={(event) => setEditDraft(event.target.value)}
+              rows={3}
+              className="w-full resize-y rounded-md border border-border/70 bg-background/60 px-2.5 py-2 text-sm text-foreground outline-none focus:border-ring"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setEditDraft(message.content);
+                }}
+                className="rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={!editDraft.trim() || submitting || busy}
+                onClick={() => void handleSaveEdit()}
+                className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {t("chat.message.editSave")}
+              </button>
             </div>
-          ) : null}
+          </div>
+        ) : (
           <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-secondary/60 px-3.5 py-2.5 text-[0.9375rem] leading-[1.7] text-foreground">
             {renderedContent}
           </div>
-          <span className="pr-0.5 text-xs text-muted-foreground/50">
+        )}
+        <div className="flex items-center gap-1 pr-0.5">
+          {!busy && !editing ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditDraft(message.content);
+                  setEditing(true);
+                }}
+                title={t("chat.message.edit")}
+                aria-label={t("chat.message.edit")}
+                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100"
+              >
+                <Pencil className="size-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void forkSession(message.sessionId, message.id)}
+                title={t("chat.message.fork")}
+                aria-label={t("chat.message.fork")}
+                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100"
+              >
+                <GitBranch className="size-3" />
+              </button>
+            </>
+          ) : null}
+          <span className="text-xs text-muted-foreground/50">
             {formatTime(message.createdAt)}
           </span>
         </div>
-        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
-          {userInitials || t("message.userInitialsFallback")}
-        </div>
       </div>
-    );
-  }
-
-  return <AssistantMessage message={message} modelName={modelName} />;
+      <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
+        {userInitials || t("message.userInitialsFallback")}
+      </div>
+    </div>
+  );
 }
 
 function proposalScope(kind: string, t: ReturnType<typeof useT>["t"]): string {
@@ -134,10 +226,18 @@ function proposalKindLabel(kind: string, t: ReturnType<typeof useT>["t"]): strin
 function AssistantMessage({ message, modelName }: { message: ChatMessage; modelName: string }) {
   const { t, locale } = useT();
   const [copied, setCopied] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
   const [proposalState, setProposalState] = useState<"idle" | "applying" | "error">("idle");
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Record<number, LearningSelection>>({});
   const applyProposal = useApp((state) => state.applyLearningProposal);
+  const forkSession = useApp((state) => state.forkSession);
+  const regenerateAssistantMessage = useApp((state) => state.regenerateAssistantMessage);
+  const rollbackCheckpoint = useApp((state) => state.rollbackCheckpoint);
+  const checkpoints = useApp(
+    (state) => state.checkpointsBySession[message.sessionId] ?? EMPTY_CHECKPOINTS,
+  );
+  const checkpoint = checkpoints.find((cp) => cp.messageId === message.id);
   const appliedReport = useApp((state) => state.appliedProposals[message.id]);
   const hasProject = useApp((state) =>
     Boolean(state.sessions.find((session) => session.id === message.sessionId)?.projectId),
@@ -248,15 +348,39 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
             </Badge>
           ) : null}
 
-          <button
-            type="button"
-            onClick={onCopy}
-            disabled={!content}
-            className="ml-auto flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:hidden"
-          >
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            {copied ? t("message.copied") : t("message.copy")}
-          </button>
+          <div className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+            {!streaming && !busy ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void regenerateAssistantMessage(message.sessionId, message.id)}
+                  title={t("chat.message.regenerate")}
+                  aria-label={t("chat.message.regenerate")}
+                  className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <RotateCcw className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void forkSession(message.sessionId, message.id)}
+                  title={t("chat.message.fork")}
+                  aria-label={t("chat.message.fork")}
+                  className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <GitBranch className="size-3.5" />
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              onClick={onCopy}
+              disabled={!content}
+              className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:hidden"
+            >
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copied ? t("message.copied") : t("message.copy")}
+            </button>
+          </div>
         </div>
 
         {message.steps.length > 0 ? <StepsCard steps={message.steps} /> : null}
@@ -466,6 +590,34 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
               </div>
             ) : null}
           </div>
+        ) : null}
+
+        {checkpoint && checkpoint.files.length > 0 ? (
+          <DiffViewer
+            checkpoint={checkpoint}
+            busy={rollingBack}
+            onRollback={
+              !busy
+                ? async (cpId) => {
+                    setRollingBack(true);
+                    try {
+                      await rollbackCheckpoint(message.sessionId, cpId);
+                    } finally {
+                      setRollingBack(false);
+                    }
+                  }
+                : undefined
+            }
+            labels={{
+              summary: (count) => t("chat.diff.summary", { count }),
+              created: t("chat.diff.created"),
+              deleted: t("chat.diff.deleted"),
+              modified: t("chat.diff.modified"),
+              rollback: t("chat.diff.rollback"),
+              rollbackConfirm: t("chat.diff.rollbackConfirm"),
+              rollingBack: t("chat.diff.rollingBack"),
+            }}
+          />
         ) : null}
       </div>
     </div>

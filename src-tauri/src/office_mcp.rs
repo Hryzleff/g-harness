@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::db::Db;
 use crate::error::AppError;
 use crate::masking::SessionVault;
-use crate::office_engine::{self, TableQuery, WriteSheetSpec};
+use crate::office_engine::{self, TableQuery, WriteDocxSection, WriteSheetSpec};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -227,6 +227,36 @@ fn tool_schemas() -> Vec<Value> {
                     }
                 },
                 "required": ["outputPath", "sheets"]
+            }
+        }),
+        json!({
+            "name": "write_docx",
+            "description": "Create a native .docx Word document with title, headings, paragraphs, bullet lists, tables, and automatic local restoration of reversible DLP placeholders ({{CLIENT_1}} -> real value on disk).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "outputPath": { "type": "string", "description": "Destination .docx path inside writable project/workspace roots" },
+                    "title": { "type": "string", "description": "Document title" },
+                    "sections": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "heading": { "type": "string" },
+                                "paragraphs": { "type": "array", "items": { "type": "string" } },
+                                "bullets": { "type": "array", "items": { "type": "string" } },
+                                "table": {
+                                    "type": "object",
+                                    "properties": {
+                                        "headers": { "type": "array", "items": { "type": "string" } },
+                                        "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "required": ["outputPath", "title", "sections"]
             }
         }),
         json!({
@@ -473,6 +503,21 @@ fn dispatch(
                 serde_json::from_value(args.get("sheets").cloned().unwrap_or_else(|| json!([])))
                     .map_err(|e| AppError::Other(format!("Invalid sheets specification: {e}")))?;
             office_engine::write_xlsx(&out_path, &sheets, &vault, policy.reversible)?
+        }
+        "write_docx" => {
+            let raw_out = args
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Other("Missing required argument: outputPath".into()))?;
+            let out_path = check_sandbox_path(raw_out, &sandbox, true)?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let sections: Vec<WriteDocxSection> =
+                serde_json::from_value(args.get("sections").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|e| AppError::Other(format!("Invalid sections specification: {e}")))?;
+            office_engine::write_docx(&out_path, title, &sections, &vault, policy.reversible)?
         }
         "unmask_file" => {
             let raw_in = args

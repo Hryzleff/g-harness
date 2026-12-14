@@ -1538,6 +1538,188 @@ pub fn search_messages(
 }
 
 #[tauri::command]
+pub fn list_session_checkpoints(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<crate::checkpoints::TurnCheckpoint>, AppError> {
+    state.db.list_session_checkpoints(&session_id)
+}
+
+#[tauri::command]
+pub fn rollback_checkpoint(
+    state: State<'_, AppState>,
+    checkpoint_id: String,
+) -> Result<usize, AppError> {
+    let cp = state.db.get_turn_checkpoint(&checkpoint_id)?;
+    let session = state.db.get_session(&cp.session_id)?;
+    let folders = session
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    let sandbox_paths = crate::sandbox::build(
+        &state.config_dir,
+        &state.runtime_dir,
+        &session.id,
+        &session.execution_mode,
+        &folders,
+        &[],
+        &[],
+    )?;
+    let restored = crate::checkpoints::rollback_changes(
+        &cp.files,
+        &sandbox_paths.write_roots,
+        &sandbox_paths.deny_roots,
+    )?;
+    let _ = state.db.log_audit(
+        Some(&session.id),
+        session.project_id.as_deref(),
+        "checkpoint_rolled_back",
+        &format!("{} ({restored} file(s))", cp.id),
+    );
+    Ok(restored)
+}
+
+#[tauri::command]
+pub fn fork_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<Session, AppError> {
+    let forked = state.db.fork_session(&session_id, &message_id)?;
+    let _ = state.db.log_audit(
+        Some(&forked.id),
+        forked.project_id.as_deref(),
+        "session_forked",
+        &format!("from {session_id} at {message_id}"),
+    );
+    Ok(forked)
+}
+
+#[tauri::command]
+pub fn truncate_session_from_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<usize, AppError> {
+    state.pool.drop_session(&session_id);
+    let deleted = state
+        .db
+        .truncate_session_from_message(&session_id, &message_id)?;
+    let _ = state.db.log_audit(
+        Some(&session_id),
+        None,
+        "session_truncated",
+        &format!("from {message_id} ({deleted} deleted)"),
+    );
+    Ok(deleted)
+}
+
+#[tauri::command]
+pub fn batch_dlp_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    folder_path: String,
+    output_dir: String,
+    mode: String,
+) -> Result<serde_json::Value, AppError> {
+    let session = state.db.get_session(&session_id)?;
+    let deny_roots =
+        crate::sandbox::forbidden_roots(&state.config_dir, &state.runtime_dir, &session.id);
+    let in_path = Path::new(folder_path.trim());
+    let out_path = Path::new(output_dir.trim());
+    let safe_in = crate::os_sandbox::validate_task_cwd(in_path, &[], &deny_roots)?;
+    let safe_out_parent = out_path.parent().unwrap_or(out_path);
+    if safe_out_parent.exists() {
+        let _ = crate::os_sandbox::validate_task_cwd(safe_out_parent, &[], &deny_roots)?;
+    }
+
+    let policy = state.db.project_masking(session.project_id.as_deref())?;
+    let existing = state.db.list_session_vault(&session.id)?;
+    let mut vault = masking::SessionVault::from_entries(&session.id, &existing);
+    let result = crate::office_engine::batch_dlp_folder(
+        &safe_in,
+        out_path,
+        mode.trim(),
+        &policy,
+        &mut vault,
+    )?;
+    let created = vault.take_new_entries();
+    if !created.is_empty() {
+        state.db.insert_vault_entries(&created)?;
+        let all = state.db.list_session_vault(&session.id)?;
+        let _ = tauri::Emitter::emit(
+            &app,
+            "session-vault-updated",
+            serde_json::json!({
+                "sessionId": session.id,
+                "entries": all,
+            }),
+        );
+    }
+    let _ = state.db.log_audit(
+        Some(&session.id),
+        session.project_id.as_deref(),
+        "batch_dlp_completed",
+        &format!(
+            "{}: {} file(s)",
+            mode.trim(),
+            result["processedFiles"].as_u64().unwrap_or(0)
+        ),
+    );
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn get_usage_analytics(state: State<'_, AppState>) -> Result<UsageAnalytics, AppError> {
+    state.db.usage_analytics()
+}
+
+#[tauri::command]
+pub fn get_desktop_notifications(state: State<'_, AppState>) -> Result<bool, AppError> {
+    state.db.get_desktop_notifications()
+}
+
+#[tauri::command]
+pub fn set_desktop_notifications(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, AppError> {
+    let saved = state.db.set_desktop_notifications(enabled)?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "desktop_notifications_updated",
+        if saved { "on" } else { "off" },
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn get_monthly_budget(state: State<'_, AppState>) -> Result<Option<f64>, AppError> {
+    state.db.get_monthly_budget()
+}
+
+#[tauri::command]
+pub fn set_monthly_budget(
+    state: State<'_, AppState>,
+    budget: Option<f64>,
+) -> Result<Option<f64>, AppError> {
+    let saved = state.db.set_monthly_budget(budget)?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "monthly_budget_updated",
+        &saved
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "off".into()),
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
 pub fn export_session_markdown(
     state: State<'_, AppState>,
     session_id: String,
@@ -2215,23 +2397,48 @@ async fn mask_for_session(
     let (outcome, all_entries, created_any) = tokio::task::spawn_blocking(move || {
         let existing = db_clone.list_session_vault(&sid)?;
         let mut vault = masking::SessionVault::from_entries(&sid, &existing);
+        let glossary = db_clone
+            .get_session(&sid)
+            .ok()
+            .and_then(|s| s.project_id)
+            .and_then(|pid| db_clone.project(&pid).ok())
+            .map(|p| crate::office_engine::load_project_dlp_glossary(&p.folders))
+            .unwrap_or_default();
         let mut ner_error: Option<AppError> = None;
-        let outcome = if pol.smart_entities && crate::smart_dlp::status(&cfg).installed {
+        let run_ner = pol.smart_entities && crate::smart_dlp::status(&cfg).installed;
+        let outcome = if run_ner || !glossary.is_empty() {
             masking::mask_with_vault(
                 &input,
                 &pol,
                 &mut vault,
                 Some(|slice: &str| {
-                    if ner_error.is_some() {
-                        return Vec::new();
-                    }
-                    match crate::smart_dlp::detect_entities(&cfg, slice) {
-                        Ok(spans) => spans,
-                        Err(err) => {
-                            ner_error = Some(err);
-                            Vec::new()
+                    let mut spans = Vec::new();
+                    for (term, category) in &glossary {
+                        if term.is_empty() {
+                            continue;
+                        }
+                        let mut offset = 0usize;
+                        while let Some(pos) = slice[offset..].find(term.as_str()) {
+                            let start = offset + pos;
+                            let end = start + term.len();
+                            spans.push(masking::DetectedSpan {
+                                start,
+                                end,
+                                category: category.clone(),
+                                source: "glossary",
+                            });
+                            offset = end;
                         }
                     }
+                    if run_ner && ner_error.is_none() {
+                        match crate::smart_dlp::detect_entities(&cfg, slice) {
+                            Ok(ner_spans) => spans.extend(ner_spans),
+                            Err(err) => {
+                                ner_error = Some(err);
+                            }
+                        }
+                    }
+                    spans
                 }),
             )
         } else {
