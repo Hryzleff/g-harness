@@ -19,12 +19,14 @@ mod models;
 mod oauth;
 mod office_engine;
 mod office_mcp;
+mod os_sandbox;
 mod pi_bridge;
 mod pi_pool;
 mod provider_presets;
 mod proxy_env;
 mod runtime_guard;
 mod sandbox;
+mod secret_store;
 mod security;
 mod shell_env;
 mod skills;
@@ -147,6 +149,10 @@ pub fn run() {
             commands::list_audit_events,
             commands::list_audit_kinds,
             commands::export_audit_log,
+            commands::get_proxy_config,
+            commands::set_proxy_config,
+            commands::test_proxy_connection,
+            commands::get_security_status,
             commands::search_messages,
             commands::export_session_markdown,
             commands::set_mcp_enabled,

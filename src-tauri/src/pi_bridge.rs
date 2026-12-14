@@ -501,24 +501,30 @@ fn spawn_path() -> String {
 /// The environment overlay every pi process gets: proxy settings plus a single
 /// merged `PATH`. It is an overlay, never `env_clear()`, so pi still inherits
 /// the rest of the app's environment (`HOME`, `TMPDIR`, the user's variables).
-fn spawn_overlay() -> (Vec<(String, String)>, String) {
-    let mut vars = proxy_env::child_env();
+fn spawn_overlay_with_config(cfg: &crate::models::ProxyConfig) -> (Vec<(String, String)>, String) {
+    let mut vars = proxy_env::child_env_with_config(cfg);
     // `child_env()` carries the shell env's PATH; the merged PATH below is the
     // one that must win, so dropping the duplicate keeps exactly one entry.
     vars.retain(|(key, _)| key != "PATH");
     (vars, spawn_path())
 }
 
+fn spawn_overlay() -> (Vec<(String, String)>, String) {
+    spawn_overlay_with_config(&crate::models::ProxyConfig::default())
+}
+
 /// Applies the overlay to a tokio child. Every pi this module spawns — pooled
 /// turns, warm spares, `/btw` — must start from the same environment.
-pub(crate) fn apply_spawn_env(command: &mut Command) {
-    let (vars, path) = spawn_overlay();
+pub(crate) fn apply_spawn_env_with_config(command: &mut Command, cfg: &crate::models::ProxyConfig) {
+    let (vars, path) = spawn_overlay_with_config(cfg);
     command.envs(vars).env("PATH", path);
 }
 
 /// [`spawn_overlay`] for non-tokio children (the OAuth PTY and blocking probes).
-pub(crate) fn spawn_env_pairs() -> (Vec<(String, String)>, String) {
-    spawn_overlay()
+pub(crate) fn spawn_env_pairs_with_config(
+    cfg: &crate::models::ProxyConfig,
+) -> (Vec<(String, String)>, String) {
+    spawn_overlay_with_config(cfg)
 }
 
 /// [`apply_spawn_env`] for the blocking `--version` probe.
@@ -2058,16 +2064,25 @@ fn prepare_agent_auth(agent_dir: &Path, config_dir: &Path, protocol: &str) -> Re
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_pooled_rpc_command(
     binary: &Path,
     plan: &PreparedTurn,
+) -> Result<tokio::process::Command, AppError> {
+    build_pooled_rpc_command_with_proxy(binary, plan, &crate::models::ProxyConfig::default())
+}
+
+fn build_pooled_rpc_command_with_proxy(
+    binary: &Path,
+    plan: &PreparedTurn,
+    proxy: &crate::models::ProxyConfig,
 ) -> Result<tokio::process::Command, AppError> {
     checked_pi_arg(binary.as_os_str())?;
     let mut command = pi_command(binary);
     // Same environment as `/btw` and the version probe: login-shell PATH (so
     // `node`/`npx`/`uvx` resolve for pi and the stdio MCP servers it starts)
     // plus the proxy overlay with the loopback bypass.
-    apply_spawn_env(&mut command);
+    apply_spawn_env_with_config(&mut command, proxy);
     // Hermetic: the child may only see its own agent dir, even if the app
     // inherited a user PI_CODING_AGENT_DIR.
     command.env("PI_CODING_AGENT_DIR", &plan.prepared.agent_dir);
@@ -2163,7 +2178,8 @@ async fn spawn_pi(
             &probe_agent_dir(state.db.config_dir()),
         ))
     })?;
-    let mut command = build_pooled_rpc_command(&binary, &plan)?;
+    let proxy = state.db.get_proxy_config().unwrap_or_default();
+    let mut command = build_pooled_rpc_command_with_proxy(&binary, &plan, &proxy)?;
 
     let mut child = command.spawn()?;
     let stderr = child.stderr.take();
@@ -3742,17 +3758,34 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_side_question_command(
     binary: &Path,
     prepared: &PreparedAgent,
     model_base_url: &str,
     thinking_level: &str,
 ) -> Result<tokio::process::Command, AppError> {
+    build_side_question_command_with_proxy(
+        binary,
+        prepared,
+        model_base_url,
+        thinking_level,
+        &crate::models::ProxyConfig::default(),
+    )
+}
+
+fn build_side_question_command_with_proxy(
+    binary: &Path,
+    prepared: &PreparedAgent,
+    model_base_url: &str,
+    thinking_level: &str,
+    proxy: &crate::models::ProxyConfig,
+) -> Result<tokio::process::Command, AppError> {
     checked_pi_arg(binary.as_os_str())?;
     let mut command = pi_command(binary);
     // `/btw` is a real turn from pi's point of view: same PATH, same proxy,
     // same owned agent dir.
-    apply_spawn_env(&mut command);
+    apply_spawn_env_with_config(&mut command, proxy);
     command.env("PI_CODING_AGENT_DIR", &prepared.agent_dir);
     command
         .arg("--mode")
@@ -3857,8 +3890,14 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
             &probe_agent_dir(db.config_dir()),
         ))
     })?;
-    let mut command =
-        build_side_question_command(&binary, &prepared, &model.base_url, &ctx.thinking_level)?;
+    let proxy = db.get_proxy_config().unwrap_or_default();
+    let mut command = build_side_question_command_with_proxy(
+        &binary,
+        &prepared,
+        &model.base_url,
+        &ctx.thinking_level,
+        &proxy,
+    )?;
 
     let mut child = command.spawn()?;
     let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));

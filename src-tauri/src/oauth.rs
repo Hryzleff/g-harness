@@ -283,7 +283,12 @@ fn emit(app: &AppHandle, event: OAuthEvent) {
 
 /// Starts one login. The command returns immediately; the PTY output and the
 /// final status arrive on `provider://oauth`.
-pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuthEvent, AppError> {
+pub fn start(
+    app: &AppHandle,
+    config_dir: &Path,
+    provider: &str,
+    proxy: &crate::models::ProxyConfig,
+) -> Result<OAuthEvent, AppError> {
     provider_presets::oauth_preset(provider)
         .ok_or_else(|| AppError::Other(format!("Unknown OAuth provider: {provider}")))?;
     let state = app.state::<crate::AppState>();
@@ -312,7 +317,7 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
             pixel_height: 0,
         })
         .map_err(|error| AppError::Other(format!("PTY allocation failed: {error}")))?;
-    let command = build_auth_login_command(&binary, config_dir, dir.path(), provider);
+    let command = build_auth_login_command(&binary, config_dir, dir.path(), provider, proxy);
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -399,7 +404,8 @@ pub fn start(app: &AppHandle, config_dir: &Path, provider: &str) -> Result<OAuth
         } else {
             "OAuth sign-in failed".to_string()
         };
-        let check = check_provider_auth(&config_dir, &task_provider).await;
+        let task_proxy = db.get_proxy_config().unwrap_or_default();
+        let check = check_provider_auth(&config_dir, &task_provider, &task_proxy).await;
         let ready = check
             .as_ref()
             .map(|status| status.status == "ready")
@@ -467,6 +473,7 @@ pub fn cancel(app: &AppHandle, provider: &str) -> Result<(), AppError> {
 pub async fn check_provider_auth(
     config_dir: &Path,
     provider: &str,
+    proxy: &crate::models::ProxyConfig,
 ) -> Result<OAuthStatus, AppError> {
     if provider_presets::oauth_preset(provider).is_none() {
         return Err(AppError::Other(format!(
@@ -483,7 +490,7 @@ pub async fn check_provider_auth(
             &crate::pi_bridge::probe_agent_dir(config_dir),
         ))
     })?;
-    let mut command = build_auth_check_command(&binary, dir.path(), provider);
+    let mut command = build_auth_check_command(&binary, dir.path(), provider, proxy);
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
         .await
         .map_err(|_| AppError::Other("pi auth check timed out".into()))?
@@ -545,9 +552,10 @@ fn build_auth_login_command(
     config_dir: &Path,
     agent_dir: &Path,
     provider: &str,
+    proxy: &crate::models::ProxyConfig,
 ) -> CommandBuilder {
     let mut command = pty_command(binary);
-    let (vars, path) = crate::pi_bridge::spawn_env_pairs();
+    let (vars, path) = crate::pi_bridge::spawn_env_pairs_with_config(proxy);
     for (key, value) in vars {
         command.env(key, value);
     }
@@ -566,9 +574,10 @@ fn build_auth_check_command(
     binary: &Path,
     agent_dir: &Path,
     provider: &str,
+    proxy: &crate::models::ProxyConfig,
 ) -> tokio::process::Command {
     let mut command = crate::pi_bridge::pi_command(binary);
-    crate::pi_bridge::apply_spawn_env(&mut command);
+    crate::pi_bridge::apply_spawn_env_with_config(&mut command, proxy);
     command
         .env("PI_CODING_AGENT_DIR", agent_dir)
         .env_remove("PI_OFFLINE")
@@ -700,7 +709,14 @@ mod tests {
         let config_dir = std::env::temp_dir().join("gh-oauth-cfg");
         let agent_dir = std::env::temp_dir().join("gh-oauth-agent");
 
-        let login = build_auth_login_command(&binary, &config_dir, &agent_dir, "openai-codex");
+        let default_proxy = crate::models::ProxyConfig::default();
+        let login = build_auth_login_command(
+            &binary,
+            &config_dir,
+            &agent_dir,
+            "openai-codex",
+            &default_proxy,
+        );
         assert_eq!(
             login.get_env("PI_CODING_AGENT_DIR"),
             Some(agent_dir.as_os_str())
@@ -710,7 +726,7 @@ mod tests {
             Some(config_dir.as_os_str())
         );
 
-        let check = build_auth_check_command(&binary, &agent_dir, "openai-codex");
+        let check = build_auth_check_command(&binary, &agent_dir, "openai-codex", &default_proxy);
         let check_std = check.as_std();
         let agent_env = check_std
             .get_envs()

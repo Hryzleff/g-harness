@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::models::ProxyConfig;
 use crate::shell_env;
 
 /// Loopback names every `NO_PROXY` must contain.
@@ -62,31 +63,71 @@ fn lookup(inherited: &HashMap<String, String>, upper: &str) -> Option<String> {
 /// Proxy overlay for a child process. Every key is emitted in both spellings;
 /// `NO_PROXY`/`no_proxy` are always emitted and always carry the loopback
 /// bypass.
+#[cfg(test)]
 pub fn proxy_vars(inherited: &HashMap<String, String>) -> Vec<(String, String)> {
+    proxy_vars_with_config(inherited, &ProxyConfig::default())
+}
+
+/// Proxy & CA certificate overlay for a child process, merging inherited env
+/// with explicit `ProxyConfig` overrides and mandatory loopback bypass.
+pub fn proxy_vars_with_config(
+    inherited: &HashMap<String, String>,
+    cfg: &ProxyConfig,
+) -> Vec<(String, String)> {
     let mut vars: Vec<(String, String)> = Vec::new();
 
+    let http_override = cfg.http_proxy.trim();
+    let https_override = cfg.https_proxy.trim();
+
     for key in MIRRORED_PROXY_KEYS {
-        if let Some(value) = lookup(inherited, key) {
+        let override_val = match key {
+            "HTTP_PROXY" if !http_override.is_empty() => Some(http_override.to_string()),
+            "HTTPS_PROXY" if !https_override.is_empty() => Some(https_override.to_string()),
+            _ => None,
+        };
+        if let Some(value) = override_val.or_else(|| lookup(inherited, key)) {
             vars.push((key.to_string(), value.clone()));
             vars.push((key.to_ascii_lowercase(), value));
         }
     }
 
-    let no_proxy = merge_no_proxy(lookup(inherited, "NO_PROXY").as_deref());
+    let combined_no_proxy = match (
+        lookup(inherited, "NO_PROXY"),
+        Some(cfg.no_proxy.trim()).filter(|s| !s.is_empty()),
+    ) {
+        (Some(a), Some(b)) => Some(format!("{a},{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b.to_string()),
+        (None, None) => None,
+    };
+    let no_proxy = merge_no_proxy(combined_no_proxy.as_deref());
     vars.push(("NO_PROXY".to_string(), no_proxy.clone()));
     vars.push(("no_proxy".to_string(), no_proxy));
+
+    let ca_path = cfg.ca_bundle_path.trim();
+    if !ca_path.is_empty() {
+        for var in [
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+        ] {
+            vars.push((var.to_string(), ca_path.to_string()));
+        }
+    }
 
     vars
 }
 
 /// Full environment overlay for a child process: the login-shell environment
 /// plus the proxy overlay.
-///
-/// Proxy values are taken from the shell environment when it carries them (a
-/// GUI launched from a shortcut sees none of the terminal's variables) and from
-/// the app's own environment otherwise. Anything else the child needs it
-/// inherits from this process, so the result is an overlay, not a full dump.
+#[cfg(test)]
 pub fn child_env() -> Vec<(String, String)> {
+    child_env_with_config(&ProxyConfig::default())
+}
+
+/// Full environment overlay for a child process with explicit `ProxyConfig`.
+pub fn child_env_with_config(cfg: &ProxyConfig) -> Vec<(String, String)> {
     let shell = shell_env::spawn_env();
 
     let mut source: HashMap<String, String> = std::env::vars_os()
@@ -102,8 +143,20 @@ pub fn child_env() -> Vec<(String, String)> {
         .into_iter()
         .filter(|(key, _)| !is_proxy_key(key))
         .collect();
-    env.extend(proxy_vars(&source));
+    env.extend(proxy_vars_with_config(&source, cfg));
     env
+}
+
+/// Applies proxy & custom CA bundle env/flags to an async `curl` command.
+pub fn apply_proxy_to_curl_async(command: &mut tokio::process::Command, cfg: &ProxyConfig) {
+    let vars = proxy_vars_with_config(&HashMap::new(), cfg);
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+    let ca_path = cfg.ca_bundle_path.trim();
+    if !ca_path.is_empty() {
+        command.arg("--cacert").arg(ca_path);
+    }
 }
 
 #[cfg(test)]
@@ -189,5 +242,36 @@ mod tests {
             .expect("NO_PROXY");
         assert!(no_proxy.split(',').any(|entry| entry == "127.0.0.1"));
         assert!(!no_proxy.ends_with(','));
+    }
+
+    #[test]
+    fn proxy_vars_with_config_overrides_proxy_merges_no_proxy_and_sets_ca_vars() {
+        let mut inherited = HashMap::new();
+        inherited.insert("HTTPS_PROXY".to_string(), "http://old:3128".to_string());
+        inherited.insert("NO_PROXY".to_string(), "legacy.local".to_string());
+
+        let cfg = ProxyConfig {
+            http_proxy: "http://corp-http:8080".into(),
+            https_proxy: "http://corp-https:8443".into(),
+            no_proxy: ".corp.internal".into(),
+            ca_bundle_path: "C:/certs/corp-root.pem".into(),
+        };
+        let vars = proxy_vars_with_config(&inherited, &cfg);
+        let get = |name: &str| {
+            vars.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("HTTP_PROXY"), Some("http://corp-http:8080"));
+        assert_eq!(get("http_proxy"), Some("http://corp-http:8080"));
+        assert_eq!(get("HTTPS_PROXY"), Some("http://corp-https:8443"));
+        let np = get("NO_PROXY").unwrap();
+        assert!(np.contains("legacy.local"));
+        assert!(np.contains(".corp.internal"));
+        assert!(np.contains("127.0.0.1"));
+        assert_eq!(get("NODE_EXTRA_CA_CERTS"), Some("C:/certs/corp-root.pem"));
+        assert_eq!(get("SSL_CERT_FILE"), Some("C:/certs/corp-root.pem"));
+        assert_eq!(get("REQUESTS_CA_BUNDLE"), Some("C:/certs/corp-root.pem"));
+        assert_eq!(get("CURL_CA_BUNDLE"), Some("C:/certs/corp-root.pem"));
     }
 }

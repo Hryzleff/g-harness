@@ -70,6 +70,7 @@ fn parse_tokens(value: &str) -> Option<u64> {
 pub async fn list_models(
     config_dir: &Path,
     connection: &ModelConnection,
+    proxy: &crate::models::ProxyConfig,
 ) -> Result<Vec<PiCatalogModel>, AppError> {
     let preset = provider_presets::api_preset(&connection.provider)
         .or_else(|| provider_presets::oauth_preset(&connection.provider))
@@ -94,7 +95,7 @@ pub async fn list_models(
     }
 
     let mut command = crate::pi_bridge::pi_command(&binary);
-    crate::pi_bridge::apply_spawn_env(&mut command);
+    crate::pi_bridge::apply_spawn_env_with_config(&mut command, proxy);
     command
         .env("PI_CODING_AGENT_DIR", &agent_dir)
         .env_remove("PI_OFFLINE");
@@ -147,14 +148,16 @@ pub async fn discover_and_save(
     connection_id: &str,
 ) -> Result<Vec<PiCatalogModel>, AppError> {
     let connection = db.model_connection_with_key(connection_id)?;
+    let proxy = db.get_proxy_config().unwrap_or_default();
     let mut models = if provider_presets::is_native_protocol(&connection.protocol) {
-        list_models(config_dir, &connection).await?
+        list_models(config_dir, &connection, &proxy).await?
     } else {
-        crate::connections::fetch_model_catalog(
+        crate::connections::fetch_model_catalog_with_proxy(
             &connection.base_url,
             &connection.api_key,
             &connection.protocol,
             &connection.provider,
+            Some(&proxy),
         )
         .await?
         .into_iter()

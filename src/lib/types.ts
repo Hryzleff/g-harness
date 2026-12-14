@@ -483,6 +483,19 @@ export type SearchHit = {
   createdAt: string;
 };
 
+export type ProxyConfig = {
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+  caBundlePath: string;
+};
+
+export type SecurityStatus = {
+  encryptionBackend: string;
+  osConfinement: string;
+  secretsEncrypted: boolean;
+};
+
 export type SettingsSectionId =
   | "connections"
   | "behavior"
@@ -493,6 +506,7 @@ export type SettingsSectionId =
   | "rules"
   | "masking"
   | "audit"
+  | "network"
   | "appearance"
   | "runtime";
 

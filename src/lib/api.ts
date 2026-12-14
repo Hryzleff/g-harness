@@ -33,8 +33,10 @@ import type {
   Project,
   ProjectContextBreakdown,
   PromptRecord,
+  ProxyConfig,
   SavePresidioEndpointRequest,
   SearchHit,
+  SecurityStatus,
   SendPromptResult,
   Session,
   SessionMessages,
@@ -417,6 +419,32 @@ export async function pickSaveFile(
   const selection = await saveDialog({
     defaultPath,
     filters: [{ name: filterName, extensions }],
+  });
+  return typeof selection === "string" && selection.trim().length > 0 ? selection : null;
+}
+
+export async function getProxyConfig(): Promise<ProxyConfig> {
+  return call<ProxyConfig>("get_proxy_config");
+}
+
+export async function setProxyConfig(config: ProxyConfig): Promise<ProxyConfig> {
+  return call<ProxyConfig>("set_proxy_config", { config });
+}
+
+export async function testProxyConnection(url?: string): Promise<string> {
+  return call<string>("test_proxy_connection", { url: url?.trim() || undefined });
+}
+
+export async function getSecurityStatus(): Promise<SecurityStatus> {
+  return call<SecurityStatus>("get_security_status");
+}
+
+export async function pickCaBundleFile(): Promise<string | null> {
+  requireTauri();
+  const selection = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer"] }],
   });
   return typeof selection === "string" && selection.trim().length > 0 ? selection : null;
 }

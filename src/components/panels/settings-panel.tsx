@@ -32,6 +32,7 @@ import { Switch } from "@/components/ui/switch";
 import { McpServersManager } from "@/components/panels/mcp-servers-manager";
 import { ModelConnectionsEditor } from "@/components/panels/model-connections-editor";
 import { SettingsAuditSection } from "@/components/panels/settings-audit-section";
+import { SettingsSecuritySection } from "@/components/panels/settings-security-section";
 import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
 import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
@@ -64,6 +65,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   rules: <ScrollText className="size-4" />,
   masking: <ShieldCheck className="size-4" />,
   audit: <ClipboardList className="size-4" />,
+  network: <Globe className="size-4" />,
   runtime: <Terminal className="size-4" />,
 };
 
@@ -131,6 +133,12 @@ function sectionMeta(
         title: t("settings.section.audit.title"),
         description: t("settings.section.audit.description"),
         icon: SECTION_ICONS.audit,
+      };
+    case "network":
+      return {
+        title: t("settings.section.network.title"),
+        description: t("settings.section.network.description"),
+        icon: SECTION_ICONS.network,
       };
     case "runtime":
       return {
@@ -384,6 +392,12 @@ export function SettingsPanel() {
                 label={t("settings.section.audit.title")}
               />
               <NavItem
+                active={section === "network"}
+                onClick={() => setSection("network")}
+                icon={<Globe className="size-3.5" />}
+                label={t("settings.section.network.title")}
+              />
+              <NavItem
                 active={section === "runtime"}
                 onClick={() => setSection("runtime")}
                 icon={<Terminal className="size-3.5" />}
@@ -489,6 +503,7 @@ export function SettingsPanel() {
               {section === "rules" ? <RulesSection /> : null}
               {section === "masking" ? <MaskingSection /> : null}
               {section === "audit" ? <SettingsAuditSection /> : null}
+              {section === "network" ? <SettingsSecuritySection /> : null}
               {section === "appearance" ? (
                 <AppearanceSection
                   uiScale={uiScale}

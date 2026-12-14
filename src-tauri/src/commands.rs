@@ -1411,6 +1411,60 @@ pub fn delete_prompt(
 }
 
 #[tauri::command]
+pub fn get_proxy_config(state: State<'_, AppState>) -> Result<ProxyConfig, AppError> {
+    state.db.get_proxy_config()
+}
+
+#[tauri::command]
+pub fn set_proxy_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: ProxyConfig,
+) -> Result<ProxyConfig, AppError> {
+    let saved = state.db.set_proxy_config(&config)?;
+    invalidate_then_audit(
+        || invalidate_project_context(&app, &state, None),
+        || {
+            state.db.log_audit(
+                None,
+                None,
+                "proxy_config_updated",
+                &format!(
+                    "http={}, https={}, ca={}",
+                    !saved.http_proxy.is_empty(),
+                    !saved.https_proxy.is_empty(),
+                    !saved.ca_bundle_path.is_empty()
+                ),
+            )
+        },
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn test_proxy_connection(
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Result<String, AppError> {
+    let proxy = state.db.get_proxy_config()?;
+    let target = url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://api.openai.com");
+    crate::connections::test_proxy_connection(target, &proxy).await
+}
+
+#[tauri::command]
+pub fn get_security_status(state: State<'_, AppState>) -> Result<SecurityStatus, AppError> {
+    Ok(SecurityStatus {
+        encryption_backend: state.db.encryption_backend().to_string(),
+        os_confinement: crate::os_sandbox::confinement_label().to_string(),
+        secrets_encrypted: true,
+    })
+}
+
+#[tauri::command]
 pub fn list_audit_events(
     state: State<'_, AppState>,
     limit: Option<usize>,
@@ -1954,7 +2008,9 @@ pub async fn fetch_remote_models(
     } else {
         api_key
     };
-    crate::connections::fetch_remote_models(&base_url, &key, &protocol).await
+    let proxy = state.db.get_proxy_config().unwrap_or_default();
+    crate::connections::fetch_remote_models_with_proxy(&base_url, &key, &protocol, Some(&proxy))
+        .await
 }
 
 #[tauri::command]
@@ -1962,8 +2018,10 @@ pub fn start_provider_oauth(
     app: AppHandle,
     provider: String,
 ) -> Result<crate::oauth::OAuthEvent, AppError> {
-    let config_dir = app.state::<AppState>().db.config_dir().to_path_buf();
-    crate::oauth::start(&app, &config_dir, &provider)
+    let state = app.state::<AppState>();
+    let config_dir = state.db.config_dir().to_path_buf();
+    let proxy = state.db.get_proxy_config().unwrap_or_default();
+    crate::oauth::start(&app, &config_dir, &provider, &proxy)
 }
 
 #[tauri::command]
@@ -1985,7 +2043,8 @@ pub async fn check_provider_auth(
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<crate::oauth::OAuthStatus, AppError> {
-    crate::oauth::check_provider_auth(state.db.config_dir(), &provider).await
+    let proxy = state.db.get_proxy_config().unwrap_or_default();
+    crate::oauth::check_provider_auth(state.db.config_dir(), &provider, &proxy).await
 }
 
 #[tauri::command]
@@ -2018,7 +2077,15 @@ pub async fn fetch_remote_model_catalog(
     } else {
         api_key
     };
-    crate::connections::fetch_model_catalog(&base_url, &key, &protocol, &provider).await
+    let proxy = state.db.get_proxy_config().unwrap_or_default();
+    crate::connections::fetch_model_catalog_with_proxy(
+        &base_url,
+        &key,
+        &protocol,
+        &provider,
+        Some(&proxy),
+    )
+    .await
 }
 
 /// `/learn [focus]` is a builtin prompt, not a user prompt template.

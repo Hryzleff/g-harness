@@ -87,6 +87,7 @@ struct BgTaskRecord {
     task: BgTask,
     order: u64,
     kill_tx: Option<oneshot::Sender<()>>,
+    job: Option<Arc<crate::os_sandbox::ProcessJob>>,
 }
 
 pub type EventSink = Arc<dyn Fn(BgTaskEvent) + Send + Sync>;
@@ -337,20 +338,44 @@ impl BgTaskManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        for (key, value) in shell_env::spawn_env() {
+        for key in crate::os_sandbox::STRIPPED_TASK_ENV_VARS {
+            cmd.env_remove(key);
+        }
+        let clean_env =
+            crate::os_sandbox::sanitize_task_env(shell_env::spawn_env().into_iter().collect());
+        for (key, value) in clean_env {
             cmd.env(key, value);
         }
         if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
-            let path = Path::new(dir);
-            if path.is_dir() {
-                cmd.current_dir(path);
-            }
+            let config_dir = self.db.config_dir();
+            let deny_roots = vec![
+                config_dir.join("dlp"),
+                config_dir.join("g-harness.db"),
+                config_dir
+                    .join("runtime")
+                    .join("pi")
+                    .join(session_id)
+                    .join("agent"),
+                config_dir
+                    .join("runtime")
+                    .join("pi")
+                    .join(session_id)
+                    .join("sessions"),
+            ];
+            let safe_dir = crate::os_sandbox::validate_task_cwd(Path::new(dir), &[], &deny_roots)?;
+            cmd.current_dir(safe_dir);
         }
 
         let mut child = cmd
             .spawn()
             .map_err(|err| AppError::Other(format!("Failed to start background task: {err}")))?;
         let pid = child.id();
+        let job = crate::os_sandbox::ProcessJob::new().ok().map(|j| {
+            if let Some(p) = pid {
+                let _ = j.assign_pid(p);
+            }
+            Arc::new(j)
+        });
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -383,6 +408,7 @@ impl BgTaskManager {
                     task: task.clone(),
                     order,
                     kill_tx: Some(kill_tx),
+                    job,
                 },
             );
         }
@@ -501,6 +527,7 @@ impl BgTaskManager {
                 record.task.duration_ms = Some(duration_ms);
                 record.task.exit_code = exit_code;
                 record.kill_tx = None;
+                record.job = None;
             }
         }
 
@@ -566,18 +593,22 @@ impl BgTaskManager {
 
     /// Requests termination of a running background task belonging to `session_id`.
     pub fn kill_task(&self, session_id: &str, task_id: &str) -> Result<BgTask, AppError> {
-        let (task, kill_tx, pid) = {
+        let (task, kill_tx, pid, job) = {
             let mut map = self.tasks.lock().unwrap();
             let record = map
                 .get_mut(task_id)
                 .filter(|rec| rec.task.session_id == session_id)
                 .ok_or_else(|| AppError::Other(format!("Background task not found: {task_id}")))?;
             let tx = record.kill_tx.take();
-            (record.task.clone(), tx, record.task.pid)
+            let job = record.job.take();
+            (record.task.clone(), tx, record.task.pid, job)
         };
         if let Some(tx) = kill_tx {
             let _ = tx.send(());
         } else if task.status == BgTaskStatus::Running {
+            if let Some(job) = job.as_ref() {
+                job.terminate();
+            }
             if let Some(pid) = pid {
                 kill_process_tree_sync(pid);
             }
@@ -587,7 +618,7 @@ impl BgTaskManager {
 
     /// Stops and removes all background tasks owned by `session_id`.
     pub fn kill_session(&self, session_id: &str) {
-        let doomed: Vec<(Option<oneshot::Sender<()>>, Option<u32>, BgTaskStatus)> = {
+        let doomed: Vec<_> = {
             let mut map = self.tasks.lock().unwrap();
             let ids: Vec<String> = map
                 .values()
@@ -596,14 +627,17 @@ impl BgTaskManager {
                 .collect();
             ids.into_iter()
                 .filter_map(|id| map.remove(&id))
-                .map(|rec| (rec.kill_tx, rec.task.pid, rec.task.status))
+                .map(|rec| (rec.kill_tx, rec.task.pid, rec.task.status, rec.job))
                 .collect()
         };
-        for (tx, pid, status) in doomed {
+        for (tx, pid, status, job) in doomed {
             if let Some(tx) = tx {
                 let _ = tx.send(());
             }
             if status == BgTaskStatus::Running {
+                if let Some(job) = job.as_ref() {
+                    job.terminate();
+                }
                 if let Some(pid) = pid {
                     kill_process_tree_sync(pid);
                 }
@@ -613,17 +647,20 @@ impl BgTaskManager {
 
     /// Synchronously stops every running background task on app exit.
     pub fn kill_all(&self) {
-        let doomed: Vec<(Option<oneshot::Sender<()>>, Option<u32>, BgTaskStatus)> = {
+        let doomed: Vec<_> = {
             let mut map = self.tasks.lock().unwrap();
             map.drain()
-                .map(|(_, rec)| (rec.kill_tx, rec.task.pid, rec.task.status))
+                .map(|(_, rec)| (rec.kill_tx, rec.task.pid, rec.task.status, rec.job))
                 .collect()
         };
-        for (tx, pid, status) in doomed {
+        for (tx, pid, status, job) in doomed {
             if let Some(tx) = tx {
                 let _ = tx.send(());
             }
             if status == BgTaskStatus::Running {
+                if let Some(job) = job.as_ref() {
+                    job.terminate();
+                }
                 if let Some(pid) = pid {
                     kill_process_tree_sync(pid);
                 }
@@ -888,5 +925,51 @@ mod tests {
             assert!(Instant::now() < deadline, "killed task did not exit");
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn task_strips_secrets_and_rejects_config_dir_cwd() {
+        let db = test_db();
+        let config_dir = db.config_dir().to_path_buf();
+        let (manager, _listener) = BgTaskManager::bind(db, Arc::new(|_| {})).unwrap();
+
+        let err = manager
+            .start_task(
+                "sess-deny",
+                "echo should-fail",
+                None,
+                Some(&config_dir.display().to_string()),
+            )
+            .expect_err("cwd containing g-harness.db must be denied");
+        assert!(matches!(err, AppError::Denied(_)), "{err}");
+
+        std::env::set_var("OPENAI_API_KEY", "sk-canary-bg-strip");
+        std::env::set_var("G_HARNESS_BG_TOKEN", "bg-canary-token");
+
+        #[cfg(windows)]
+        let cmd = "echo KEY=%OPENAI_API_KEY% TOK=%G_HARNESS_BG_TOKEN%";
+        #[cfg(not(windows))]
+        let cmd = "echo KEY=$OPENAI_API_KEY TOK=$G_HARNESS_BG_TOKEN";
+
+        let _task = manager
+            .start_task("sess-env", cmd, Some("Env check"), None)
+            .unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let list = manager.list_for_session("sess-env");
+            if list
+                .first()
+                .is_some_and(|t| t.status != BgTaskStatus::Running)
+            {
+                let out = &list[0].output;
+                assert!(!out.contains("sk-canary-bg-strip"), "output: {out}");
+                assert!(!out.contains("bg-canary-token"), "output: {out}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "env task did not finish");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("G_HARNESS_BG_TOKEN");
     }
 }

@@ -6,7 +6,7 @@ use tokio::process::Command;
 use url::Url;
 
 use crate::error::AppError;
-use crate::models::{ModelMetadata, API_PROTOCOLS};
+use crate::models::{ModelMetadata, ProxyConfig, API_PROTOCOLS};
 
 /// One model from a provider catalog, with whatever metadata the endpoint
 /// actually exposed. `metadata` may be empty; it is never fabricated.
@@ -19,12 +19,23 @@ pub struct RemoteModel {
 
 /// Loads model IDs from `/models` through the platform `curl` binary.
 /// This keeps TLS out of the app build while still supporting real HTTPS endpoints.
+#[cfg(test)]
 pub async fn fetch_remote_models(
     base_url: &str,
     api_key: &str,
     protocol: &str,
 ) -> Result<Vec<String>, AppError> {
-    let catalog = fetch_model_catalog(base_url, api_key, protocol, "custom").await?;
+    fetch_remote_models_with_proxy(base_url, api_key, protocol, None).await
+}
+
+pub async fn fetch_remote_models_with_proxy(
+    base_url: &str,
+    api_key: &str,
+    protocol: &str,
+    proxy: Option<&ProxyConfig>,
+) -> Result<Vec<String>, AppError> {
+    let catalog =
+        fetch_model_catalog_with_proxy(base_url, api_key, protocol, "custom", proxy).await?;
     let mut ids: Vec<String> = catalog.into_iter().map(|model| model.id).collect();
     ids.sort();
     ids.dedup();
@@ -39,6 +50,16 @@ pub async fn fetch_model_catalog(
     protocol: &str,
     provider: &str,
 ) -> Result<Vec<RemoteModel>, AppError> {
+    fetch_model_catalog_with_proxy(base_url, api_key, protocol, provider, None).await
+}
+
+pub async fn fetch_model_catalog_with_proxy(
+    base_url: &str,
+    api_key: &str,
+    protocol: &str,
+    provider: &str,
+    proxy: Option<&ProxyConfig>,
+) -> Result<Vec<RemoteModel>, AppError> {
     if !API_PROTOCOLS.contains(&protocol) {
         return Err(AppError::Other(format!("Unknown protocol: {protocol}")));
     }
@@ -49,7 +70,7 @@ pub async fn fetch_model_catalog(
         ));
     }
     let (url, headers) = catalog_request(base, api_key, protocol)?;
-    let value = curl_json(&url, &headers, 20, None).await?;
+    let value = curl_json(&url, &headers, 20, None, proxy).await?;
     let mut models: Vec<RemoteModel> = extract_items(&value)
         .into_iter()
         .filter_map(|item| {
@@ -87,7 +108,7 @@ pub async fn fetch_model_metadata(
     if provider == "ollama" || provider == "ollama-cloud" {
         let url = ollama_show_url(base_url)?;
         let body = serde_json::json!({ "model": model_id }).to_string();
-        let value = curl_json(&url, &show_headers, 5, Some(&body)).await?;
+        let value = curl_json(&url, &show_headers, 5, Some(&body), None).await?;
         return Ok(parse_ollama_show(&value));
     }
     let catalog = fetch_model_catalog(base_url, api_key, protocol, provider).await?;
@@ -106,7 +127,7 @@ pub async fn fetch_model_metadata(
     if metadata.context_window.is_none() && protocol == "openai-completions" {
         if let Ok(url) = ollama_show_url(base_url) {
             let body = serde_json::json!({ "model": model_id }).to_string();
-            if let Ok(value) = curl_json(&url, &show_headers, 5, Some(&body)).await {
+            if let Ok(value) = curl_json(&url, &show_headers, 5, Some(&body), None).await {
                 let shown = parse_ollama_show(&value);
                 if shown.context_window.is_some() {
                     return Ok(shown);
@@ -209,10 +230,14 @@ async fn curl_json(
     headers: &[String],
     timeout_secs: u64,
     body: Option<&str>,
+    proxy: Option<&ProxyConfig>,
 ) -> Result<Value, AppError> {
     let curl = crate::mcp_registry::find_in_path("curl")
         .ok_or_else(|| AppError::Other("curl is required to fetch model metadata".into()))?;
     let mut command = Command::new(curl);
+    if let Some(cfg) = proxy {
+        crate::proxy_env::apply_proxy_to_curl_async(&mut command, cfg);
+    }
     command
         .arg("-sS")
         .arg("--max-time")
@@ -268,6 +293,49 @@ async fn curl_json(
     }
     serde_json::from_str(body.trim())
         .map_err(|_| AppError::Other("Model metadata endpoint returned invalid JSON".into()))
+}
+
+/// Tests HTTP(S) reachability using the saved corporate proxy and custom CA bundle.
+pub async fn test_proxy_connection(url: &str, proxy: &ProxyConfig) -> Result<String, AppError> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(AppError::Other(
+            "Test URL must start with http:// or https://".into(),
+        ));
+    }
+    let parsed =
+        Url::parse(trimmed).map_err(|err| AppError::Other(format!("Invalid test URL: {err}")))?;
+    let curl = crate::mcp_registry::find_in_path("curl")
+        .ok_or_else(|| AppError::Other("curl is required to test proxy connectivity".into()))?;
+
+    let started = std::time::Instant::now();
+    let mut command = Command::new(curl);
+    crate::proxy_env::apply_proxy_to_curl_async(&mut command, proxy);
+    command
+        .args(["-sS", "-I", "--max-time", "8", parsed.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output()
+        .await
+        .map_err(|err| AppError::Other(format!("Connection test failed: {err}")))?;
+    let elapsed_ms = started.elapsed().as_millis();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(AppError::Other(if stderr.is_empty() {
+            format!("curl exited with {}", output.status)
+        } else {
+            stderr
+        }));
+    }
+    let status_line = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("HTTP OK")
+        .trim()
+        .to_string();
+    Ok(format!("{status_line} ({elapsed_ms} ms)"))
 }
 
 /// Maps every provider shape the epic names onto one honest struct. Missing

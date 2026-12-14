@@ -18,14 +18,31 @@ pub fn managed_auth_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn read_managed(config_dir: &Path) -> Result<BTreeMap<String, Value>, AppError> {
-    read_map(&managed_auth_path(config_dir))
+    let path = managed_auth_path(config_dir);
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let text = std::fs::read_to_string(&path)?;
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let plaintext = if crate::secret_store::SecretCipher::is_encrypted(text.trim()) {
+        let cipher = crate::secret_store::SecretCipher::for_config_dir(config_dir)?;
+        cipher.decrypt(text.trim())?
+    } else {
+        text
+    };
+    parse_map_str(&plaintext)
 }
 
 pub fn write_managed_atomic(
     config_dir: &Path,
     data: &BTreeMap<String, Value>,
 ) -> Result<(), AppError> {
-    write_map(&managed_auth_path(config_dir), data)
+    let cipher = crate::secret_store::SecretCipher::for_config_dir(config_dir)?;
+    let json = serde_json::to_string_pretty(data)?;
+    let encrypted = cipher.encrypt(&json)?;
+    write_raw_atomic(&managed_auth_path(config_dir), &encrypted)
 }
 
 /// Copies the managed file into a private agent directory. Returns false when
@@ -35,8 +52,8 @@ pub fn copy_managed_to(agent_dir: &Path, config_dir: &Path) -> Result<bool, AppE
     if !source.is_file() {
         return Ok(false);
     }
-    std::fs::create_dir_all(agent_dir)?;
-    std::fs::copy(&source, agent_dir.join("auth.json"))?;
+    let managed = read_managed(config_dir)?;
+    write_map(&agent_dir.join("auth.json"), &managed)?;
     Ok(true)
 }
 
@@ -77,10 +94,14 @@ fn read_map(path: &Path) -> Result<BTreeMap<String, Value>, AppError> {
         return Ok(BTreeMap::new());
     }
     let text = std::fs::read_to_string(path)?;
+    parse_map_str(&text)
+}
+
+fn parse_map_str(text: &str) -> Result<BTreeMap<String, Value>, AppError> {
     if text.trim().is_empty() {
         return Ok(BTreeMap::new());
     }
-    let value: Value = serde_json::from_str(&text)
+    let value: Value = serde_json::from_str(text)
         .map_err(|_| AppError::Other("auth.json is not valid JSON".into()))?;
     let object = value
         .as_object()
@@ -92,10 +113,14 @@ fn read_map(path: &Path) -> Result<BTreeMap<String, Value>, AppError> {
 }
 
 fn write_map(path: &Path, data: &BTreeMap<String, Value>) -> Result<(), AppError> {
+    let encoded = serde_json::to_string_pretty(data)?;
+    write_raw_atomic(path, &encoded)
+}
+
+fn write_raw_atomic(path: &Path, encoded: &str) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let encoded = serde_json::to_string_pretty(data)?;
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, encoded)?;
     #[cfg(unix)]
@@ -224,6 +249,26 @@ mod tests {
         // back to any global/home auth.json.
         assert!(!copy_managed_to(&agent, &config).unwrap());
         assert!(!agent.join("auth.json").exists());
+        let _ = std::fs::remove_dir_all(config);
+        let _ = std::fs::remove_dir_all(agent);
+    }
+
+    #[test]
+    fn managed_auth_file_is_encrypted_at_rest_and_agent_copy_is_plaintext() {
+        let config = temp_dir("gh-auth-encrypted");
+        let agent = temp_dir("gh-auth-encrypted-agent");
+        let mut data = BTreeMap::new();
+        data.insert("openai".to_string(), credential("sk-top-secret-999"));
+        write_managed_atomic(&config, &data).unwrap();
+
+        let disk = std::fs::read_to_string(managed_auth_path(&config)).unwrap();
+        assert!(disk.starts_with(crate::secret_store::ENC_PREFIX));
+        assert!(!disk.contains("sk-top-secret-999"));
+
+        assert!(copy_managed_to(&agent, &config).unwrap());
+        let agent_disk = std::fs::read_to_string(agent.join("auth.json")).unwrap();
+        assert!(agent_disk.contains("sk-top-secret-999"));
+
         let _ = std::fs::remove_dir_all(config);
         let _ = std::fs::remove_dir_all(agent);
     }

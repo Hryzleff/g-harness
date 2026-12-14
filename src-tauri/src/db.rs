@@ -28,6 +28,9 @@ pub const UI_SCALE_SETTING: &str = "ui_scale";
 /// The `app_settings` key holding the UI language (`"en"` or `"ru"`).
 pub const UI_LOCALE_SETTING: &str = "ui_locale";
 
+/// The `app_settings` key holding corporate proxy and custom CA bundle config.
+pub const PROXY_CONFIG_SETTING: &str = "proxy_config_json";
+
 /// Validates a requested UI locale (`"en"` or `"ru"`).
 fn validate_ui_locale(locale: &str) -> Result<String, AppError> {
     match locale.trim() {
@@ -37,6 +40,40 @@ fn validate_ui_locale(locale: &str) -> Result<String, AppError> {
             "ui_locale must be 'en' or 'ru', got '{other}'"
         ))),
     }
+}
+
+fn validate_proxy_url(label: &str, raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://"))
+    {
+        return Err(AppError::Other(format!(
+            "{label} must start with http://, https://, or socks5://"
+        )));
+    }
+    url::Url::parse(trimmed)
+        .map_err(|err| AppError::Other(format!("{label} is invalid: {err}")))?;
+    Ok(trimmed.to_string())
+}
+
+fn validate_ca_bundle_path(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let path = Path::new(trimmed);
+    if !path.is_file() {
+        return Err(AppError::Other(format!(
+            "CA bundle file does not exist: {trimmed}"
+        )));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Supported UI scale range and step, mirrored by the frontend.
@@ -122,6 +159,7 @@ pub struct Db {
     /// on the handle means every read takes the same directory instead of
     /// re-deriving home or environment fallbacks at each call site.
     config_dir: PathBuf,
+    cipher: crate::secret_store::SecretCipher,
 }
 
 pub struct NewSession<'a> {
@@ -139,34 +177,41 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let config_dir = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let cipher = crate::secret_store::SecretCipher::for_config_dir(&config_dir)?;
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let db = Self {
             conn: Mutex::new(conn),
-            config_dir: path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf(),
+            config_dir,
+            cipher,
         };
         db.init()?;
         db.seed()?;
         db.run_hermetic_isolation_v1()?;
+        db.migrate_encrypt_secrets()?;
         Ok(db)
     }
 
     /// Lightweight connection for auxiliary MCP worker processes (`--mcp-office`).
     /// Never runs startup migrations or marks active streaming turns as interrupted.
     pub fn open_worker(path: &Path) -> Result<Self, AppError> {
+        let config_dir = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let cipher = crate::secret_store::SecretCipher::for_config_dir(&config_dir)?;
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Self {
             conn: Mutex::new(conn),
-            config_dir: path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf(),
+            config_dir,
+            cipher,
         })
     }
 
@@ -177,11 +222,79 @@ impl Db {
             conn: Mutex::new(conn),
             config_dir: std::env::temp_dir()
                 .join(format!("g-harness-mem-{}", uuid::Uuid::new_v4())),
+            cipher: crate::secret_store::SecretCipher::ephemeral(),
         };
         db.init()?;
         db.seed()?;
         db.run_hermetic_isolation_v1()?;
         Ok(db)
+    }
+
+    pub fn encryption_backend(&self) -> &'static str {
+        self.cipher.backend().as_str()
+    }
+
+    pub fn get_proxy_config(&self) -> Result<ProxyConfig, AppError> {
+        let Some(raw) = self.get_setting(PROXY_CONFIG_SETTING)? else {
+            return Ok(ProxyConfig::default());
+        };
+        if raw.trim().is_empty() {
+            return Ok(ProxyConfig::default());
+        }
+        serde_json::from_str(&raw)
+            .map_err(|err| AppError::Other(format!("Stored proxy config is invalid JSON: {err}")))
+    }
+
+    pub fn set_proxy_config(&self, input: &ProxyConfig) -> Result<ProxyConfig, AppError> {
+        let clean = ProxyConfig {
+            http_proxy: validate_proxy_url("HTTP proxy", &input.http_proxy)?,
+            https_proxy: validate_proxy_url("HTTPS proxy", &input.https_proxy)?,
+            no_proxy: input.no_proxy.trim().to_string(),
+            ca_bundle_path: validate_ca_bundle_path(&input.ca_bundle_path)?,
+        };
+        let encoded = serde_json::to_string(&clean)?;
+        self.set_setting(PROXY_CONFIG_SETTING, &encoded)?;
+        Ok(clean)
+    }
+
+    fn migrate_encrypt_secrets(&self) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let keys: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, api_key FROM model_connections
+                 WHERE api_key != '' AND api_key NOT LIKE 'enc:v1:%'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, plain) in keys {
+            let encrypted = self.cipher.encrypt(&plain)?;
+            tx.execute(
+                "UPDATE model_connections SET api_key = ?1 WHERE id = ?2",
+                params![encrypted, id],
+            )?;
+        }
+
+        let vault_rows: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT session_id, token, original FROM session_vault
+                 WHERE original != '' AND original NOT LIKE 'enc:v1:%'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (session_id, token, plain) in vault_rows {
+            let encrypted = self.cipher.encrypt(&plain)?;
+            tx.execute(
+                "UPDATE session_vault SET original = ?1 WHERE session_id = ?2 AND token = ?3",
+                params![encrypted, session_id, token],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -1072,15 +1185,15 @@ impl Db {
         &self,
         session_id: &str,
     ) -> Result<Vec<crate::models::VaultEntry>, AppError> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT session_id, token, original, category, source, created_at
-             FROM session_vault
-             WHERE session_id = ?1
-             ORDER BY created_at ASC, rowid ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![session_id], |row| {
+        let raw_rows = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT session_id, token, original, category, source, created_at
+                 FROM session_vault
+                 WHERE session_id = ?1
+                 ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
                 Ok(crate::models::VaultEntry {
                     session_id: row.get(0)?,
                     token: row.get(1)?,
@@ -1089,9 +1202,15 @@ impl Db {
                     source: row.get(4)?,
                     created_at: row.get(5)?,
                 })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut entries = Vec::with_capacity(raw_rows.len());
+        for mut entry in raw_rows {
+            entry.original = self.cipher.decrypt(&entry.original)?;
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
     pub fn insert_vault_entries(
@@ -1102,16 +1221,38 @@ impl Db {
             return Ok(());
         }
         let conn = self.conn.lock().unwrap();
+        let mut known_originals: HashMap<String, HashSet<String>> = HashMap::new();
+        for entry in entries {
+            if known_originals.contains_key(&entry.session_id) {
+                continue;
+            }
+            let mut stmt =
+                conn.prepare("SELECT original FROM session_vault WHERE session_id = ?1")?;
+            let stored = stmt
+                .query_map(params![entry.session_id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut set = HashSet::new();
+            for raw in stored {
+                set.insert(self.cipher.decrypt(&raw)?);
+            }
+            known_originals.insert(entry.session_id.clone(), set);
+        }
+
         let mut stmt = conn.prepare(
             "INSERT OR IGNORE INTO session_vault
                 (session_id, token, original, category, source, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         for entry in entries {
+            let set = known_originals.entry(entry.session_id.clone()).or_default();
+            if !set.insert(entry.original.clone()) {
+                continue;
+            }
+            let encrypted = self.cipher.encrypt(&entry.original)?;
             stmt.execute(params![
                 entry.session_id,
                 entry.token,
-                entry.original,
+                encrypted,
                 entry.category,
                 entry.source,
                 entry.created_at
@@ -2307,13 +2448,32 @@ impl Db {
     }
 
     pub fn model_connections(&self) -> Result<Vec<ModelConnection>, AppError> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, model_metadata_json, created_at, updated_at
-             FROM model_connections ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map([], row_to_model_connection)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let raw_rows = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id, name, provider, protocol, base_url, api_key, models_json, default_model_id, context_window, model_metadata_json, created_at, updated_at
+                 FROM model_connections ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let raw_key: String = row.get("api_key")?;
+                let conn_row = row_to_model_connection(row)?;
+                Ok((conn_row, raw_key))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut connections = Vec::with_capacity(raw_rows.len());
+        for (mut item, stored_key) in raw_rows {
+            let plain = self.cipher.decrypt(&stored_key)?;
+            item.api_key = if plain.is_empty() {
+                String::new()
+            } else {
+                security::mask_secret(&plain)
+            };
+            item.api_key_set = !plain.is_empty();
+            connections.push(item);
+        }
+        Ok(connections)
     }
 
     pub fn model_connection(&self, id: &str) -> Result<ModelConnection, AppError> {
@@ -2457,7 +2617,18 @@ impl Db {
                 ));
             }
         }
-        let api_key = supplied_key.map(str::to_string).unwrap_or(existing_key);
+        let api_key = match supplied_key {
+            Some(key) => self.cipher.encrypt(key)?,
+            None => {
+                if !existing_key.is_empty()
+                    && !crate::secret_store::SecretCipher::is_encrypted(&existing_key)
+                {
+                    self.cipher.encrypt(&existing_key)?
+                } else {
+                    existing_key
+                }
+            }
+        };
         let models_json = serde_json::to_string(&models)?;
         let mut metadata: BTreeMap<String, ModelMetadata> =
             serde_json::from_str(&existing_metadata).unwrap_or_default();
@@ -2558,15 +2729,17 @@ impl Db {
     }
 
     pub fn raw_api_key(&self, id: &str) -> Result<String, AppError> {
-        let conn = self.conn.lock().unwrap();
-        Ok(conn
-            .query_row(
+        let stored: String = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
                 "SELECT api_key FROM model_connections WHERE id = ?1",
                 params![id],
                 |row| row.get(0),
             )
             .optional()?
-            .unwrap_or_default())
+            .unwrap_or_default()
+        };
+        self.cipher.decrypt(&stored)
     }
 }
 
@@ -4635,6 +4808,176 @@ mod tests {
             .expect("backfilled search");
         assert_eq!(hits.len(), 1);
         drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn api_keys_and_vault_originals_are_encrypted_at_rest_and_migrated_on_open() {
+        let dir = std::env::temp_dir().join(format!("gh-enc-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("g-harness.db");
+
+        let conn_id;
+        let sess_id;
+        {
+            let db = Db::open(&path).expect("open 1");
+            let conn = db
+                .upsert_model_connection(&ModelConnectionInput {
+                    id: None,
+                    name: "OpenAI".into(),
+                    provider: "openai".into(),
+                    protocol: "openai-responses".into(),
+                    base_url: "https://api.openai.com/v1".into(),
+                    api_key: Some("sk-plain-value-9876".into()),
+                    models: vec!["gpt-4.1".into()],
+                    default_model_id: Some("gpt-4.1".into()),
+                    context_window: None,
+                })
+                .expect("upsert");
+            assert_eq!(conn.api_key, "sk-…9876");
+            conn_id = conn.id.clone();
+
+            let s = db
+                .insert_session(&NewSession {
+                    title: "Vault enc",
+                    connection_id: &conn_id,
+                    model_id: "gpt-4.1",
+                    thinking_level: "medium",
+                    execution_mode: "smart",
+                    mcp_ids: &[],
+                    project_id: None,
+                })
+                .expect("session");
+            sess_id = s.id.clone();
+            db.insert_vault_entries(&[VaultEntry {
+                session_id: sess_id.clone(),
+                token: "{{CLIENT_1}}".into(),
+                original: "ООО Секретный Клиент".into(),
+                category: "CLIENT".into(),
+                source: "manual".into(),
+                created_at: now_iso(),
+            }])
+            .expect("insert vault");
+
+            // Duplicate plaintext must still be deduplicated even with random nonces.
+            db.insert_vault_entries(&[VaultEntry {
+                session_id: sess_id.clone(),
+                token: "{{CLIENT_2}}".into(),
+                original: "ООО Секретный Клиент".into(),
+                category: "CLIENT".into(),
+                source: "manual".into(),
+                created_at: now_iso(),
+            }])
+            .expect("dedupe vault");
+            assert_eq!(db.list_session_vault(&sess_id).expect("vault").len(), 1);
+
+            // Simulate a legacy plaintext row before migration.
+            let raw_conn = db.conn.lock().unwrap();
+            let stored_key: String = raw_conn
+                .query_row(
+                    "SELECT api_key FROM model_connections WHERE id = ?1",
+                    params![conn_id],
+                    |row| row.get(0),
+                )
+                .expect("raw stored key");
+            assert!(stored_key.starts_with(crate::secret_store::ENC_PREFIX));
+            assert!(!stored_key.contains("sk-plain-value-9876"));
+
+            let stored_orig: String = raw_conn
+                .query_row(
+                    "SELECT original FROM session_vault WHERE session_id = ?1",
+                    params![sess_id],
+                    |row| row.get(0),
+                )
+                .expect("raw stored orig");
+            assert!(stored_orig.starts_with(crate::secret_store::ENC_PREFIX));
+            assert!(!stored_orig.contains("ООО Секретный Клиент"));
+
+            raw_conn
+                .execute(
+                    "UPDATE model_connections SET api_key = 'sk-legacy-plain-1111' WHERE id = ?1",
+                    params![conn_id],
+                )
+                .expect("legacy key");
+            raw_conn
+                .execute(
+                    "UPDATE session_vault SET original = 'Legacy Secret Co' WHERE session_id = ?1",
+                    params![sess_id],
+                )
+                .expect("legacy vault");
+        }
+
+        let reopened = Db::open(&path).expect("reopen migrates plaintext");
+        assert_eq!(
+            reopened.raw_api_key(&conn_id).expect("raw"),
+            "sk-legacy-plain-1111"
+        );
+        let vault = reopened.list_session_vault(&sess_id).expect("vault");
+        assert_eq!(vault[0].original, "Legacy Secret Co");
+
+        let raw_conn = reopened.conn.lock().unwrap();
+        let migrated_key: String = raw_conn
+            .query_row(
+                "SELECT api_key FROM model_connections WHERE id = ?1",
+                params![conn_id],
+                |row| row.get(0),
+            )
+            .expect("migrated key");
+        assert!(migrated_key.starts_with(crate::secret_store::ENC_PREFIX));
+        let migrated_orig: String = raw_conn
+            .query_row(
+                "SELECT original FROM session_vault WHERE session_id = ?1",
+                params![sess_id],
+                |row| row.get(0),
+            )
+            .expect("migrated orig");
+        assert!(migrated_orig.starts_with(crate::secret_store::ENC_PREFIX));
+
+        drop(raw_conn);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn proxy_config_validates_urls_and_ca_bundle_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("gh-proxy-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let ca = dir.join("corp-ca.pem");
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----\n",
+        )
+        .expect("ca");
+
+        let db = Db::open(&dir.join("g-harness.db")).expect("open");
+        assert_eq!(
+            db.get_proxy_config().expect("default"),
+            ProxyConfig::default()
+        );
+
+        let bad_url = db.set_proxy_config(&ProxyConfig {
+            http_proxy: "ftp://bad-proxy:8080".into(),
+            ..ProxyConfig::default()
+        });
+        assert!(bad_url.is_err());
+
+        let bad_ca = db.set_proxy_config(&ProxyConfig {
+            ca_bundle_path: dir.join("missing.pem").display().to_string(),
+            ..ProxyConfig::default()
+        });
+        assert!(bad_ca.is_err());
+
+        let saved = db
+            .set_proxy_config(&ProxyConfig {
+                http_proxy: "http://proxy.corp:8080".into(),
+                https_proxy: "http://proxy.corp:8443".into(),
+                no_proxy: ".corp.local, 10.0.0.0/8".into(),
+                ca_bundle_path: ca.display().to_string(),
+            })
+            .expect("save valid proxy");
+        assert_eq!(db.get_proxy_config().expect("reload"), saved);
+
+        drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
