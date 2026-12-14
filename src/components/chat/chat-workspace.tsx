@@ -45,10 +45,13 @@ export function ChatWorkspace() {
   );
   const uiScale = useApp((state) => state.uiScale);
   const approveTool = useApp((state) => state.approveTool);
-  const tasks = useApp((state) =>
-    state.activeSessionId ? (state.tasksBySession[state.activeSessionId] ?? NO_TASKS) : NO_TASKS,
+  const bgTasks = useApp((state) =>
+    state.activeSessionId
+      ? (state.bgTasksBySession[state.activeSessionId] ?? NO_TASKS)
+      : NO_TASKS,
   );
   const openTask = useApp((state) => state.openTask);
+  const killBackgroundTask = useApp((state) => state.killBackgroundTask);
 
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -275,12 +278,19 @@ export function ChatWorkspace() {
               </div>
             ) : null}
 
-            <ComposerTasksPill
-              tasks={tasks}
-              onOpen={(taskId) => {
-                if (activeSessionId) openTask(activeSessionId, taskId);
-              }}
-            />
+            {bgTasks.length > 0 ? (
+              <div className="mx-auto w-full max-w-[58rem] px-6">
+                <ComposerTasksPill
+                  tasks={bgTasks}
+                  onOpen={(taskId) => {
+                    if (activeSessionId) openTask(activeSessionId, taskId);
+                  }}
+                  onKill={(taskId) => {
+                    if (activeSessionId) void killBackgroundTask(activeSessionId, taskId);
+                  }}
+                />
+              </div>
+            ) : null}
             <Composer />
           </div>
           <TaskOutputDrawer />

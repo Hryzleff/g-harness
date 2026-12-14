@@ -1,14 +1,19 @@
 import type { ExtensionAPI, UpdateStepsInput } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 
 // G Harness permission contour. The Rust bridge owns the allowlists and the
 // execution mode; this extension enforces them before pi executes a tool.
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
-const BASH_TOOLS = new Set(["bash"]);
+const RUN_BG_TASK_TOOL = "run_background_task";
+const MANAGE_BG_TASK_TOOL = "manage_background_task";
+const BASH_TOOLS = new Set(["bash", RUN_BG_TASK_TOOL]);
 const CODEMODE_TOOL = "codemode";
+const BG_PORT_ENV = "G_HARNESS_BG_PORT";
+const BG_TOKEN_ENV = "G_HARNESS_BG_TOKEN";
 // The checklist tool. It only reports progress to the host, so it is allowed in
 // every mode before any sandbox or approval rule runs.
 const UPDATE_STEPS_TOOL = "update_steps";
@@ -51,6 +56,7 @@ type SandboxConfig = {
   readRoots: string[];
   allowedFiles: string[];
   denyRoots: string[];
+  sessionId: string;
 };
 
 type ChecklistStep = { title: string; status: string };
@@ -96,8 +102,9 @@ function readSandbox(): SandboxConfig | null {
     const readRoots = stringList(parsed.readRoots);
     const allowedFiles = stringList(parsed.allowedFiles);
     const denyRoots = stringList(parsed.denyRoots);
+    const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : "";
     if (!executionMode || !writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
-    return { executionMode, writeRoots, readRoots, allowedFiles, denyRoots };
+    return { executionMode, writeRoots, readRoots, allowedFiles, denyRoots, sessionId };
   } catch {
     return null;
   }
@@ -191,6 +198,59 @@ function toolPathInputs(toolName: string, input: Record<string, unknown>): strin
 
 function blocked(reason: string) {
   return { block: true, reason };
+}
+
+function callBgIpc(payload: Record<string, unknown>): Promise<unknown> {
+  const rawPort = process.env[BG_PORT_ENV];
+  const token = process.env[BG_TOKEN_ENV];
+  const port = rawPort ? Number.parseInt(rawPort, 10) : NaN;
+  if (!Number.isFinite(port) || port <= 0 || !token) {
+    return Promise.reject(new Error("Background task service is not configured for this session"));
+  }
+  const sandbox = readSandbox();
+  const sessionId = sandbox?.sessionId?.trim();
+  if (!sessionId) {
+    return Promise.reject(new Error("Background task service could not determine sessionId"));
+  }
+
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    let buffer = "";
+    let settled = false;
+    const finish = (err: Error | null, data?: unknown) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(data);
+    };
+
+    socket.setTimeout(10_000, () => {
+      finish(new Error("Background task IPC timed out"));
+    });
+    socket.on("error", (err) => finish(err));
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({ token, sessionId, ...payload })}\n`);
+    });
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      const line = buffer.slice(0, newline).trim();
+      try {
+        const parsed = JSON.parse(line) as { ok?: boolean; data?: unknown; error?: string };
+        if (parsed.ok) finish(null, parsed.data);
+        else finish(new Error(parsed.error || "Background task request failed"));
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    socket.on("end", () => {
+      if (!settled) {
+        finish(new Error("Background task IPC closed before replying"));
+      }
+    });
+  });
 }
 
 function preview(toolName: string, input: Record<string, unknown>): string {
@@ -316,6 +376,90 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerTool<{ command: string; title?: string }>({
+    name: RUN_BG_TASK_TOOL,
+    label: "Run background task",
+    description:
+      "Start a long-running command in the background (dev server, file watcher, daemon, tunnel) and return immediately with its taskId. Use bash for normal short commands; use run_background_task only for processes that should keep running in the background.",
+    promptSnippet: "Start a long-running background process (dev server, watcher, daemon)",
+    promptGuidelines: [
+      "Use run_background_task only for long-running background processes (dev servers, watchers, daemons), not for regular short shell commands.",
+      "Always provide a short 2-5 word title describing the background task.",
+      "Use manage_background_task to inspect output/status or stop a background task when no longer needed.",
+    ],
+    parameters: Type.Object({
+      command: Type.String({
+        description: "Shell command to execute in the background",
+      }),
+      title: Type.Optional(
+        Type.String({
+          description: "Short 2-5 word human-readable title (e.g. 'Dev server', 'Test watcher')",
+        }),
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const data = (await callBgIpc({
+        action: "start",
+        command: params.command,
+        title: params.title,
+        cwd: process.cwd(),
+      })) as { id: string; title: string; pid?: number; status: string };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Background task started: id=${data.id}, title="${data.title}", status=${data.status}${data.pid ? `, pid=${data.pid}` : ""}`,
+          },
+        ],
+        details: data,
+      };
+    },
+  });
+
+  pi.registerTool<{
+    action: "list" | "status" | "kill";
+    task_id?: string;
+    tail_lines?: number;
+  }>({
+    name: MANAGE_BG_TASK_TOOL,
+    label: "Manage background task",
+    description:
+      "List background tasks of this chat, read recent masked output and status of a task, or kill a running background task.",
+    promptSnippet: "List, inspect, or stop background tasks of this chat",
+    parameters: Type.Object({
+      action: Type.Union(
+        [Type.Literal("list"), Type.Literal("status"), Type.Literal("kill")],
+        { description: "Operation to perform on background tasks" },
+      ),
+      task_id: Type.Optional(
+        Type.String({
+          description: "Background task id (required for status and kill)",
+        }),
+      ),
+      tail_lines: Type.Optional(
+        Type.Number({
+          description: "Number of recent output lines to return for status (default 80)",
+        }),
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const data = await callBgIpc({
+        action: params.action,
+        taskId: params.task_id,
+        tailLines: params.tail_lines,
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(data, null, 2),
+          },
+        ],
+        details: data,
+      };
+    },
+  });
+
   function checkPaths(
     toolName: string,
     input: Record<string, unknown>,
@@ -393,7 +537,12 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
-    if (WRITE_TOOLS.has(toolName) || BASH_TOOLS.has(toolName) || isOfficeWriteTool(toolName)) {
+    if (
+      WRITE_TOOLS.has(toolName) ||
+      BASH_TOOLS.has(toolName) ||
+      toolName === MANAGE_BG_TASK_TOOL ||
+      isOfficeWriteTool(toolName)
+    ) {
       if (mode === "readonly") {
         return blocked(`Readonly mode blocks ${toolName}`);
       }
@@ -404,7 +553,9 @@ export default function (pi: ExtensionAPI) {
     const isRead = READ_TOOLS.has(toolName) || isOfficeReadTool(toolName);
     const memory = isMemoryTool(toolName);
 
-    if (mode === "smart" && (isRead || memory)) return undefined;
+    if (mode === "smart" && (isRead || memory || toolName === MANAGE_BG_TASK_TOOL)) {
+      return undefined;
+    }
     if (mode === "readonly") {
       if (isRead || memory) return undefined;
       if (isExternalMcp(toolName)) {

@@ -530,6 +530,7 @@ pub fn delete_session(
         "the chat was deleted",
     );
     state.bridge.clear(&session_id);
+    state.bg_tasks.kill_session(&session_id);
     state.pool.drop_session(&session_id);
 
     state.db.delete_session(&session_id)?;
@@ -1655,22 +1656,25 @@ pub fn get_smart_dlp_status(
 pub async fn install_smart_dlp_model(
     app: AppHandle,
     state: State<'_, AppState>,
+    model_id: Option<String>,
 ) -> Result<crate::models::SmartDlpStatus, AppError> {
     let config_dir = state.config_dir.clone();
     let app_handle = app.clone();
-    let status = crate::smart_dlp::install_model(&config_dir, move |stage, percent| {
-        let _ = tauri::Emitter::emit(
-            &app_handle,
-            "dlp-download-progress",
-            serde_json::json!({ "stage": stage, "percent": percent }),
-        );
-    })
-    .await?;
+    let status =
+        crate::smart_dlp::install_model(&config_dir, model_id.as_deref(), move |stage, percent| {
+            let _ = tauri::Emitter::emit(
+                &app_handle,
+                "dlp-download-progress",
+                serde_json::json!({ "stage": stage, "percent": percent }),
+            );
+        })
+        .await?;
     let _ = state.db.log_audit(
         None,
         None,
         "smart_dlp_installed",
         &serde_json::json!({
+            "modelId": status.active_model_id,
             "model": status.model_name,
             "diskBytes": status.disk_bytes,
         })
@@ -1680,12 +1684,88 @@ pub async fn install_smart_dlp_model(
 }
 
 #[tauri::command]
+pub fn select_smart_dlp_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    let status = crate::smart_dlp::select_model(&state.config_dir, &model_id)?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "smart_dlp_selected",
+        &serde_json::json!({ "modelId": status.active_model_id }).to_string(),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
 pub fn remove_smart_dlp_model(
     state: State<'_, AppState>,
+    model_id: Option<String>,
 ) -> Result<crate::models::SmartDlpStatus, AppError> {
-    let status = crate::smart_dlp::remove_model(&state.config_dir)?;
-    let _ = state.db.log_audit(None, None, "smart_dlp_removed", "{}");
+    let status = crate::smart_dlp::remove_model(&state.config_dir, model_id.as_deref())?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "smart_dlp_removed",
+        &serde_json::json!({ "modelId": model_id }).to_string(),
+    );
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn import_local_smart_dlp_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: crate::models::ImportLocalDlpRequest,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    let config_dir = state.config_dir.clone();
+    let app_handle = app.clone();
+    let status =
+        crate::smart_dlp::import_local_model(&config_dir, request, move |stage, percent| {
+            let _ = tauri::Emitter::emit(
+                &app_handle,
+                "dlp-download-progress",
+                serde_json::json!({ "stage": stage, "percent": percent }),
+            );
+        })
+        .await?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "smart_dlp_imported_local",
+        &serde_json::json!({ "modelId": status.active_model_id }).to_string(),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn save_presidio_smart_dlp_endpoint(
+    state: State<'_, AppState>,
+    request: crate::models::SavePresidioEndpointRequest,
+) -> Result<crate::models::SmartDlpStatus, AppError> {
+    let status = crate::smart_dlp::save_presidio_endpoint(&state.config_dir, request)?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "smart_dlp_saved_presidio",
+        &serde_json::json!({ "modelId": status.active_model_id }).to_string(),
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn test_smart_dlp_model(
+    state: State<'_, AppState>,
+    model_id: Option<String>,
+    sample_text: String,
+) -> Result<crate::models::DlpTestResult, AppError> {
+    let config_dir = state.config_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::smart_dlp::test_model(&config_dir, model_id.as_deref(), &sample_text)
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("Smart DLP test task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1921,6 +2001,23 @@ pub fn list_side_questions(
     session_id: String,
 ) -> Result<Vec<SideQuestion>, AppError> {
     state.db.side_questions(&session_id)
+}
+
+#[tauri::command]
+pub fn list_background_tasks(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Vec<crate::bg_tasks::BgTask> {
+    state.bg_tasks.list_for_session(&session_id)
+}
+
+#[tauri::command]
+pub fn kill_background_task(
+    state: State<'_, AppState>,
+    session_id: String,
+    task_id: String,
+) -> Result<crate::bg_tasks::BgTask, AppError> {
+    state.bg_tasks.kill_task(&session_id, &task_id)
 }
 
 /// `/btw` answers from project context without touching the main history.
@@ -3105,10 +3202,14 @@ mod tests {
 
     fn test_state(db: Db) -> AppState {
         let config_dir = db.config_dir().to_path_buf();
+        let db = Arc::new(db);
+        let (bg_tasks, _listener) =
+            crate::bg_tasks::BgTaskManager::bind(db.clone(), Arc::new(|_| {})).unwrap();
         AppState {
-            db: Arc::new(db),
+            db,
             bridge: Arc::new(PiBridge::default()),
             pool: Arc::new(pi_pool::PiPool::new()),
+            bg_tasks,
             oauth: Arc::new(crate::oauth::OAuthManager::default()),
             config_dir: config_dir.clone(),
             runtime_dir: config_dir,

@@ -374,7 +374,13 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
         tools.push("ls");
     }
     if mode != "readonly" {
-        tools.extend(["edit", "write", "bash"]);
+        tools.extend([
+            "edit",
+            "write",
+            "bash",
+            RUN_BG_TASK_TOOL,
+            MANAGE_BG_TASK_TOOL,
+        ]);
     }
     // The codemode extension is loaded explicitly (see `apply_extension_args`)
     // and activated here. In readonly its nested write/edit/bash calls are not
@@ -1184,7 +1190,8 @@ fn prepare_turn_for(
         std::fs::create_dir_all(parent)?;
     }
     sandbox_paths.write_file(&sandbox_file)?;
-    let sandbox_env = sandbox_paths.env_pairs(&sandbox_file);
+    let mut sandbox_env = sandbox_paths.env_pairs(&sandbox_file);
+    sandbox_env.extend(state.bg_tasks.env_pairs());
     let db_path = state.config_dir.join("g-harness.db");
     let reserve_tokens = compaction_reserve_tokens(
         &prepared.agent_dir,
@@ -4219,6 +4226,8 @@ fn masked_tool_output(
 /// `permission_extension.ts` and is the only tool that never reaches the file
 /// sandbox.
 pub const UPDATE_STEPS_TOOL: &str = "update_steps";
+pub const RUN_BG_TASK_TOOL: &str = "run_background_task";
+pub const MANAGE_BG_TASK_TOOL: &str = "manage_background_task";
 
 /// Whether a call is the harness UI tool rather than an action the transcript
 /// must show. The built-in server id matters: an MCP server with a tool of the
@@ -6565,7 +6574,9 @@ mod tests {
         for mode in ["manual", "smart", "auto"] {
             assert_eq!(
                 tools_for_mode(mode, &all).unwrap(),
-                format!("{FULL_TOOLS},codemode,mcp__*,{UPDATE_STEPS_TOOL}"),
+                format!(
+                    "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},codemode,mcp__*,{UPDATE_STEPS_TOOL}"
+                ),
                 "{mode}"
             );
         }
@@ -6581,7 +6592,9 @@ mod tests {
         no_codemode.set_enabled(builtin::CODEMODE, false);
         assert_eq!(
             tools_for_mode("smart", &no_codemode).unwrap(),
-            format!("{FULL_TOOLS},mcp__*,{UPDATE_STEPS_TOOL}")
+            format!(
+                "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},mcp__*,{UPDATE_STEPS_TOOL}"
+            )
         );
         for tool in ["edit", "write", "bash"] {
             assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));

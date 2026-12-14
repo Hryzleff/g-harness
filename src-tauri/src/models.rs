@@ -908,17 +908,116 @@ pub struct VaultEntry {
     pub created_at: String,
 }
 
-/// Availability of the optional local ONNX NER engine (`gliner_multi_pii-v1-q8w`).
+/// Engine family used by a Smart DLP model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DlpModelKind {
+    GlinerSpan,
+    TokenClassification,
+    PresidioHttp,
+}
+
+/// Where a Smart DLP model came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DlpModelSource {
+    Preset,
+    Local,
+    Http,
+}
+
+/// Summary of one available, installed, or custom BYOM DLP model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlpModelInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: DlpModelKind,
+    pub source: DlpModelSource,
+    pub installed: bool,
+    pub active: bool,
+    pub disk_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_size_mb: Option<u32>,
+    pub languages: Vec<String>,
+    pub threshold: f32,
+    pub labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    pub is_network: bool,
+}
+
+/// Availability and catalog state of the Smart DLP engine (presets + BYOM).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartDlpStatus {
     pub installed: bool,
     pub loaded: bool,
     pub model_name: String,
+    pub active_model_id: String,
     pub disk_bytes: u64,
     pub supported_platform: bool,
+    pub models: Vec<DlpModelInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// One detected span returned by a dry-run DLP model test.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlpTestSpan {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub category: String,
+}
+
+/// Dry-run output from `test_smart_dlp_model`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlpTestResult {
+    pub model_id: String,
+    pub masked_text: String,
+    pub spans: Vec<DlpTestSpan>,
+    pub elapsed_ms: u64,
+}
+
+/// Payload for importing a local HF/Optimum ONNX model folder (BYOM).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportLocalDlpRequest {
+    pub source_dir: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<DlpModelKind>,
+    #[serde(default)]
+    pub threshold: Option<f32>,
+    #[serde(default)]
+    pub labels: Option<BTreeMap<String, String>>,
+}
+
+/// Payload for registering a corporate Presidio-compatible HTTP `/analyze` endpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavePresidioEndpointRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub auth_header: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub threshold: Option<f32>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub labels: Option<BTreeMap<String, String>>,
 }
 
 #[cfg(test)]

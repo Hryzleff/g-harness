@@ -1,5 +1,5 @@
 import { commandOf, firstLine, toolSummary } from "./tool-summary";
-import type { ToolCall } from "./types";
+import type { BackgroundTask, ToolCall } from "./types";
 
 export type SessionTaskStatus = "running" | "done" | "error";
 
@@ -21,7 +21,27 @@ export type SessionTask = {
   /** Epoch milliseconds; the drawer needs it for the running duration. */
   startedAt: number;
   durationMs?: number;
+  /** True for real background processes owned by the Rust host. */
+  isBackground?: boolean;
+  exitCode?: number | null;
+  pid?: number | null;
 };
+
+export function sessionTaskFromBackground(bg: BackgroundTask): SessionTask {
+  return {
+    id: bg.id,
+    title: bg.title,
+    command: bg.command,
+    toolName: "background",
+    status: bg.status,
+    output: bg.output,
+    startedAt: bg.startedAt,
+    durationMs: bg.durationMs ?? undefined,
+    isBackground: true,
+    exitCode: bg.exitCode ?? null,
+    pid: bg.pid ?? null,
+  };
+}
 
 /**
  * Live output is capped: a chatty build must not grow the store without a

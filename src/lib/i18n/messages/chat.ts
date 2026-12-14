@@ -238,11 +238,13 @@ export const chatMessages = defineMessages({
     "steps.status.skipped": "Skipped",
     "steps.status.pending": "Pending",
 
-    // Tasks pill & output drawer
-    "tasks.pill.count": "Tasks ({count})",
-    "tasks.pill.aria": "Chat tasks: {label}",
+    // Background tasks pill & output drawer
+    "tasks.pill.count": "Background tasks ({count})",
+    "tasks.pill.aria": "Background tasks: {label}",
     "tasks.pill.failed": "{count} failed",
-    "tasks.pill.header": "Chat tasks",
+    "tasks.pill.header": "Background Tasks",
+    "tasks.stop": "Stop",
+    "tasks.stopAria": "Stop {title}",
     "tasks.status.running": "Running",
     "tasks.status.error": "Error",
     "tasks.status.done": "Done",
@@ -525,11 +527,13 @@ export const chatMessages = defineMessages({
     "steps.status.skipped": "Пропущен",
     "steps.status.pending": "Ожидает",
 
-    // Tasks pill & output drawer
-    "tasks.pill.count": "Задачи ({count})",
-    "tasks.pill.aria": "Задачи чата: {label}",
+    // Background tasks pill & output drawer
+    "tasks.pill.count": "Фоновые задачи ({count})",
+    "tasks.pill.aria": "Фоновые задачи: {label}",
     "tasks.pill.failed": "{count} с ошибкой",
-    "tasks.pill.header": "Задачи чата",
+    "tasks.pill.header": "Фоновые задачи",
+    "tasks.stop": "Остановить",
+    "tasks.stopAria": "Остановить {title}",
     "tasks.status.running": "Выполняется",
     "tasks.status.error": "Ошибка",
     "tasks.status.done": "Готово",

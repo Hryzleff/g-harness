@@ -1,4 +1,4 @@
-import { ChevronUp, Loader2, Terminal } from "lucide-react";
+import { ChevronUp, Loader2, Square, Terminal } from "lucide-react";
 import { useState } from "react";
 import {
   DropdownMenu,
@@ -19,16 +19,18 @@ function statusDot(task: SessionTask) {
 }
 
 /**
- * The command tracker above the composer: one compact pill that says how many
- * commands the chat ran, and a popover that opens any of them in the output
- * drawer.
+ * Background tasks tracker aligned with the left edge of the composer:
+ * shows only real background processes owned by the Rust host, never
+ * synchronous foreground `bash` / `codemode` commands.
  */
 export function ComposerTasksPill({
   tasks,
   onOpen,
+  onKill,
 }: {
   tasks: SessionTask[];
   onOpen: (taskId: string) => void;
+  onKill?: (taskId: string) => void;
 }) {
   const { t, locale } = useT();
   const [open, setOpen] = useState(false);
@@ -42,11 +44,12 @@ export function ComposerTasksPill({
       : t("tasks.pill.count", { count: tasks.length });
 
   return (
-    <div className="flex items-center px-1 pb-1.5">
+    <div className="flex items-center pt-1.5">
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
+            data-testid="bg-tasks-pill"
             className="flex h-7 items-center gap-1.5 rounded-full border border-border/80 bg-background/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground"
             aria-label={t("tasks.pill.aria", { label })}
           >
@@ -64,7 +67,7 @@ export function ComposerTasksPill({
             <ChevronUp className="size-3 text-muted-foreground/50" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-[360px]">
+        <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-[22.5rem]">
           <DropdownMenuLabel>{t("tasks.pill.header")}</DropdownMenuLabel>
           {tasks.map((task) => (
             <DropdownMenuItem
@@ -76,7 +79,7 @@ export function ComposerTasksPill({
                 {statusDot(task)}
               </span>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-xs text-foreground/80"
+                className="min-w-0 flex-1 truncate text-xs text-foreground/90"
                 title={task.command}
               >
                 {task.title}
@@ -85,6 +88,21 @@ export function ComposerTasksPill({
                 <span className="shrink-0 font-mono text-xs text-muted-foreground/50">
                   {formatDuration(task.durationMs, locale)}
                 </span>
+              ) : null}
+              {task.status === "running" && onKill ? (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onKill(task.id);
+                  }}
+                  aria-label={t("tasks.stopAria", { title: task.title })}
+                  title={t("tasks.stop")}
+                  className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+                >
+                  <Square className="size-3 fill-current" />
+                </button>
               ) : null}
             </DropdownMenuItem>
           ))}

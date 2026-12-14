@@ -51,10 +51,12 @@ import { isTaskTool } from "./activity";
 import {
   appendTaskOutput,
   resultTextOf,
+  sessionTaskFromBackground,
   settleTask,
   taskOf,
   type SessionTask,
 } from "./tasks";
+import type { BgTaskEvent } from "./types";
 import { composerDefaultsForProject } from "./project-defaults";
 import {
   SIDEBAR_DEFAULT_WIDTH,
@@ -273,6 +275,8 @@ type AppStore = {
   runStates: Runs;
   /** Commands of each chat: `bash`, `codemode` and external MCP calls. */
   tasksBySession: Record<string, SessionTask[]>;
+  /** Real background OS processes owned by the Rust host, per session. */
+  bgTasksBySession: Record<string, SessionTask[]>;
   /** The task the output drawer shows, and whether it is open at all. */
   openTaskId: string | null;
   taskDrawerOpen: boolean;
@@ -388,8 +392,10 @@ type AppStore = {
 
   send: (text?: string) => Promise<void>;
   cancel: () => Promise<void>;
-  /** Opens one command in the output drawer, from the pill or a `bash` row. */
+  /** Opens one command or background task in the output drawer. */
   openTask: (sessionId: string, taskId: string) => void;
+  refreshBackgroundTasks: (sessionId: string) => Promise<void>;
+  killBackgroundTask: (sessionId: string, taskId: string) => Promise<void>;
   closeTaskDrawer: () => void;
   toggleTaskDrawerWide: () => void;
   setShowActivityThinking: (visible: boolean) => void;
@@ -441,6 +447,7 @@ type AppStore = {
 
 let unsubscribe: (() => void) | null = null;
 let unsubscribeVault: (() => void) | null = null;
+let unsubscribeBgTasks: (() => void) | null = null;
 let initializing = false;
 
 async function ensureSession(
@@ -608,6 +615,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   runStates: {},
   tasksBySession: {},
+  bgTasksBySession: {},
   openTaskId: null,
   taskDrawerOpen: false,
   taskDrawerWide: false,
@@ -684,6 +692,11 @@ export const useApp = create<AppStore>()((set, get) => ({
           }));
         });
       }
+      if (!unsubscribeBgTasks) {
+        unsubscribeBgTasks = await api.onBgTaskEvent((event) =>
+          handleBgTaskEvent(event, get, set),
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       initializing = false;
@@ -724,6 +737,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
     }
     void get().refreshSessionVault(id);
+    void get().refreshBackgroundTasks(id);
     void get().refreshSlashCommands();
     // A live turn owns its transcript: SQLite only knows the settled part, and
     // reloading now would drop the in-flight placeholder and its buffer.
@@ -859,6 +873,11 @@ export const useApp = create<AppStore>()((set, get) => ({
   closePanel: () => set({ panel: null }),
 
   openTask: (sessionId, taskId) => {
+    const bgTasks = get().bgTasksBySession[sessionId] ?? [];
+    if (bgTasks.some((task) => task.id === taskId)) {
+      set({ openTaskId: taskId, taskDrawerOpen: true });
+      return;
+    }
     const tasks = get().tasksBySession[sessionId] ?? [];
     if (!tasks.some((task) => task.id === taskId)) {
       // A command from an earlier turn is still in the transcript: the drawer
@@ -880,6 +899,26 @@ export const useApp = create<AppStore>()((set, get) => ({
       });
     }
     set({ openTaskId: taskId, taskDrawerOpen: true });
+  },
+  refreshBackgroundTasks: async (sessionId) => {
+    try {
+      const list = await api.listBackgroundTasks(sessionId);
+      set((state) => ({
+        bgTasksBySession: {
+          ...state.bgTasksBySession,
+          [sessionId]: list.map(sessionTaskFromBackground),
+        },
+      }));
+    } catch {
+      // Non-fatal in tests / web preview without Tauri runtime.
+    }
+  },
+  killBackgroundTask: async (sessionId, taskId) => {
+    try {
+      await api.killBackgroundTask(sessionId, taskId);
+    } catch (error) {
+      toast.error(messageOf(error));
+    }
   },
   closeTaskDrawer: () => set({ taskDrawerOpen: false }),
   toggleTaskDrawerWide: () => set({ taskDrawerWide: !get().taskDrawerWide }),
@@ -2730,4 +2769,52 @@ export function handlePiEvent(
     default:
       break;
   }
+}
+
+export function handleBgTaskEvent(
+  event: BgTaskEvent,
+  get: () => AppStore,
+  set: (partial: Partial<AppStore>) => void,
+) {
+  const sessionId = event.sessionId;
+  const before = get().bgTasksBySession[sessionId] ?? [];
+  let after = before;
+  switch (event.type) {
+    case "started": {
+      const next = sessionTaskFromBackground(event.task);
+      const index = before.findIndex((item) => item.id === next.id);
+      after =
+        index === -1
+          ? [...before, next]
+          : before.map((item, i) => (i === index ? next : item));
+      break;
+    }
+    case "output": {
+      let changed = false;
+      after = before.map((item) => {
+        if (item.id !== event.taskId) return item;
+        changed = true;
+        return appendTaskOutput(item, event.chunk);
+      });
+      if (!changed) return;
+      break;
+    }
+    case "exited": {
+      let changed = false;
+      after = before.map((item) => {
+        if (item.id !== event.taskId) return item;
+        changed = true;
+        return {
+          ...item,
+          status: event.status,
+          durationMs: event.durationMs,
+          exitCode: event.exitCode ?? null,
+        };
+      });
+      if (!changed) return;
+      break;
+    }
+  }
+  if (after === before) return;
+  set({ bgTasksBySession: { ...get().bgTasksBySession, [sessionId]: after } });
 }

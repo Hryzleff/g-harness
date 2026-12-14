@@ -1,11 +1,16 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  Check,
   ClipboardList,
   Cpu,
   Download,
+  FolderOpen,
+  Globe,
   Loader2,
   MessageSquareText,
+  Play,
   Plug,
+  Plus,
   RefreshCw,
   ScrollText,
   ShieldCheck,
@@ -34,6 +39,8 @@ import { useApp } from "@/lib/store";
 import type {
   AuditEvent,
   DlpDownloadProgress,
+  DlpModelKind,
+  DlpTestResult,
   MaskingPolicy,
   PromptRecord,
   Skill,
@@ -1504,9 +1511,28 @@ function MaskingSection() {
   const [policy, setPolicy] = useState<MaskingPolicy | null>(null);
   const [saving, setSaving] = useState(false);
   const [dlpStatus, setDlpStatus] = useState<SmartDlpStatus | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [removing, setRemoving] = useState(false);
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [progress, setProgress] = useState<DlpDownloadProgress | null>(null);
+
+  // BYOM form state
+  const [byomOpen, setByomOpen] = useState(false);
+  const [byomTab, setByomTab] = useState<"local" | "http">("local");
+  const [localDir, setLocalDir] = useState("");
+  const [localName, setLocalName] = useState("");
+  const [localKind, setLocalKind] = useState<"auto" | DlpModelKind>("auto");
+  const [localThreshold, setLocalThreshold] = useState("0.45");
+  const [httpName, setHttpName] = useState("");
+  const [httpUrl, setHttpUrl] = useState("");
+  const [httpLang, setHttpLang] = useState("ru");
+  const [httpAuth, setHttpAuth] = useState("");
+  const [httpThreshold, setHttpThreshold] = useState("0.5");
+  const [byomSaving, setByomSaving] = useState(false);
+
+  // Dry-run test state
+  const [testInput, setTestInput] = useState(() => t("settings.masking.smartCard.testSample"));
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<DlpTestResult | null>(null);
+
   const setGlobalMaskingPolicy = useApp((state) => state.setGlobalMaskingPolicy);
   const refreshSmartDlpStatus = useApp((state) => state.refreshSmartDlpStatus);
 
@@ -1571,13 +1597,14 @@ function MaskingSection() {
     }
   };
 
-  const installModel = async () => {
-    if (installing || removing) return;
-    setInstalling(true);
+  const installModel = async (modelId: string) => {
+    if (busyModelId || byomSaving) return;
+    setBusyModelId(modelId);
     setProgress({ stage: "runtime", percent: 2 });
     try {
-      const installed = await api.installSmartDlpModel();
+      const installed = await api.installSmartDlpModel(modelId);
       setDlpStatus(installed);
+      setTestResult(null);
       await refreshSmartDlpStatus();
       toast.success(t("settings.masking.smartCard.installSuccess"));
     } catch (error) {
@@ -1585,19 +1612,38 @@ function MaskingSection() {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setInstalling(false);
+      setBusyModelId(null);
       setProgress(null);
     }
   };
 
-  const removeModel = async () => {
-    if (installing || removing) return;
-    setRemoving(true);
+  const selectModel = async (modelId: string) => {
+    if (busyModelId || byomSaving) return;
+    setBusyModelId(modelId);
     try {
-      const nextStatus = await api.removeSmartDlpModel();
-      setDlpStatus(nextStatus);
+      const next = await api.selectSmartDlpModel(modelId);
+      setDlpStatus(next);
+      setTestResult(null);
       await refreshSmartDlpStatus();
-      if (policy?.smartEntities) {
+      toast.success(t("settings.masking.smartCard.selectSuccess"));
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.selectError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  const removeModel = async (modelId: string) => {
+    if (busyModelId || byomSaving) return;
+    setBusyModelId(modelId);
+    try {
+      const nextStatus = await api.removeSmartDlpModel(modelId);
+      setDlpStatus(nextStatus);
+      setTestResult(null);
+      await refreshSmartDlpStatus();
+      if (!nextStatus.installed && policy?.smartEntities) {
         await update({ smartEntities: false });
       }
       toast.success(t("settings.masking.smartCard.removeSuccess"));
@@ -1606,7 +1652,91 @@ function MaskingSection() {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      setRemoving(false);
+      setBusyModelId(null);
+    }
+  };
+
+  const pickLocalFolder = async () => {
+    try {
+      const selected = await openDialog({ directory: true, multiple: false });
+      if (typeof selected === "string" && selected.trim()) {
+        setLocalDir(selected);
+      }
+    } catch {
+      // Ignore canceled dialog.
+    }
+  };
+
+  const submitLocalByom = async () => {
+    if (!localDir.trim() || byomSaving) return;
+    setByomSaving(true);
+    setProgress({ stage: "runtime", percent: 5 });
+    try {
+      const parsedThreshold = Number.parseFloat(localThreshold);
+      const next = await api.importLocalSmartDlpModel({
+        sourceDir: localDir.trim(),
+        name: localName.trim() || null,
+        kind: localKind === "auto" ? null : localKind,
+        threshold: Number.isFinite(parsedThreshold) ? parsedThreshold : null,
+      });
+      setDlpStatus(next);
+      setTestResult(null);
+      setByomOpen(false);
+      setLocalDir("");
+      setLocalName("");
+      await refreshSmartDlpStatus();
+      toast.success(t("settings.masking.smartCard.importSuccess"));
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.importError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setByomSaving(false);
+      setProgress(null);
+    }
+  };
+
+  const submitHttpByom = async () => {
+    if (!httpName.trim() || !httpUrl.trim() || byomSaving) return;
+    setByomSaving(true);
+    try {
+      const parsedThreshold = Number.parseFloat(httpThreshold);
+      const next = await api.savePresidioSmartDlpEndpoint({
+        name: httpName.trim(),
+        endpointUrl: httpUrl.trim(),
+        language: httpLang.trim() || "ru",
+        authHeader: httpAuth.trim() || null,
+        threshold: Number.isFinite(parsedThreshold) ? parsedThreshold : null,
+      });
+      setDlpStatus(next);
+      setTestResult(null);
+      setByomOpen(false);
+      setHttpName("");
+      setHttpUrl("");
+      setHttpAuth("");
+      await refreshSmartDlpStatus();
+      toast.success(t("settings.masking.smartCard.saveHttpSuccess"));
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.saveHttpError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setByomSaving(false);
+    }
+  };
+
+  const runModelTest = async () => {
+    if (!testInput.trim() || testing) return;
+    setTesting(true);
+    try {
+      const res = await api.testSmartDlpModel(testInput);
+      setTestResult(res);
+    } catch (error) {
+      toast.error(t("settings.masking.smartCard.testError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -1644,6 +1774,7 @@ function MaskingSection() {
   ];
 
   const modelInstalled = dlpStatus?.installed ?? false;
+  const models = dlpStatus?.models ?? [];
 
   return (
     <div className="space-y-4">
@@ -1694,7 +1825,7 @@ function MaskingSection() {
           <Badge variant={modelInstalled ? "success" : "outline"} size="xs">
             {dlpStatus === null
               ? "…"
-              : !dlpStatus.supportedPlatform
+              : !dlpStatus.supportedPlatform && !modelInstalled
                 ? t("settings.masking.smartCard.unsupported")
                 : modelInstalled
                   ? t("settings.masking.smartCard.installed", {
@@ -1704,65 +1835,368 @@ function MaskingSection() {
           </Badge>
         }
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="font-mono text-xs text-muted-foreground">
-              {dlpStatus?.modelName ?? "gliner_multi_pii-v1-q8w"}
-            </div>
-            {installing && progress ? (
-              <div className="space-y-1 pt-1">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{dlpStageLabel(progress.stage, t)}</span>
-                  <span className="font-mono tabular-nums">{progress.percent}%</span>
+        <div className="space-y-3">
+          <div className="divide-y divide-border/60 rounded-md border border-border/70">
+            {models.map((m) => {
+              const isBusy = busyModelId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-foreground">{m.name}</span>
+                      {m.active && m.installed ? (
+                        <Badge variant="success" size="xs">
+                          <Check className="mr-0.5 size-3" />
+                          {t("settings.masking.smartCard.active")}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="outline" size="xs">
+                        {m.isNetwork ? (
+                          <>
+                            <Globe className="mr-0.5 size-3" />
+                            {t("settings.masking.smartCard.network")}
+                          </>
+                        ) : (
+                          t("settings.masking.smartCard.offline")
+                        )}
+                      </Badge>
+                      {m.languages.length > 0 ? (
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {m.languages.join("/")}
+                        </span>
+                      ) : null}
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {m.installed && m.diskBytes > 0
+                          ? formatBytes(m.diskBytes)
+                          : m.approxSizeMb
+                            ? `~${m.approxSizeMb} MB`
+                            : null}
+                      </span>
+                    </div>
+                    <div className="text-xs text-muted-foreground">{m.description}</div>
+                    {isBusy && progress ? (
+                      <div className="space-y-1 pt-1">
+                        <div className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>{dlpStageLabel(progress.stage, t)}</span>
+                          <span className="font-mono tabular-nums">{progress.percent}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                          <div
+                            className="h-full rounded-full bg-primary transition-all duration-300"
+                            style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!m.installed ? (
+                      <Button
+                        size="sm"
+                        variant={m.id === "gliner-multi-pii-q8w" ? "default" : "outline"}
+                        disabled={Boolean(busyModelId) || byomSaving || !(dlpStatus?.supportedPlatform ?? true)}
+                        onClick={() => void installModel(m.id)}
+                      >
+                        {isBusy ? (
+                          <>
+                            <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                            {t("settings.masking.smartCard.downloading", {
+                              percent: progress?.percent ?? 0,
+                            })}
+                          </>
+                        ) : (
+                          <>
+                            <Download className="mr-1.5 size-3.5" />
+                            {t("settings.masking.smartCard.download")}
+                          </>
+                        )}
+                      </Button>
+                    ) : (
+                      <>
+                        {!m.active ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={Boolean(busyModelId) || byomSaving}
+                            onClick={() => void selectModel(m.id)}
+                          >
+                            {isBusy ? (
+                              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                            ) : null}
+                            {t("settings.masking.smartCard.use")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={Boolean(busyModelId) || byomSaving}
+                          onClick={() => void removeModel(m.id)}
+                          aria-label={t("settings.masking.smartCard.remove")}
+                          title={t("settings.masking.smartCard.remove")}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3.5 text-muted-foreground" />
+                          )}
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                  <div
-                    className="h-full rounded-full bg-primary transition-all duration-300"
-                    style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
-                  />
+              );
+            })}
+          </div>
+
+          <div className="space-y-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setByomOpen((v) => !v)}
+              disabled={Boolean(busyModelId)}
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              {t("settings.masking.smartCard.byomToggle")}
+            </Button>
+
+            {byomOpen ? (
+              <div className="space-y-3 rounded-md border border-border/70 bg-muted/20 p-3">
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={byomTab === "local" ? "default" : "ghost"}
+                    onClick={() => setByomTab("local")}
+                  >
+                    <FolderOpen className="mr-1.5 size-3.5" />
+                    {t("settings.masking.smartCard.byomLocalTab")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={byomTab === "http" ? "default" : "ghost"}
+                    onClick={() => setByomTab("http")}
+                  >
+                    <Globe className="mr-1.5 size-3.5" />
+                    {t("settings.masking.smartCard.byomHttpTab")}
+                  </Button>
                 </div>
+
+                {byomTab === "local" ? (
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-foreground">
+                        {t("settings.masking.smartCard.localDirLabel")}
+                      </label>
+                      <div className="flex gap-2">
+                        <Input
+                          value={localDir}
+                          onChange={(e) => setLocalDir(e.target.value)}
+                          placeholder={t("settings.masking.smartCard.localDirPlaceholder")}
+                          className="font-mono text-xs"
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          type="button"
+                          onClick={() => void pickLocalFolder()}
+                        >
+                          {t("settings.masking.smartCard.browse")}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.customNameLabel")}
+                        </label>
+                        <Input
+                          value={localName}
+                          onChange={(e) => setLocalName(e.target.value)}
+                          placeholder={t("settings.masking.smartCard.customNamePlaceholder")}
+                          className="text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.archLabel")}
+                        </label>
+                        <select
+                          value={localKind}
+                          onChange={(e) =>
+                            setLocalKind(e.target.value as "auto" | DlpModelKind)
+                          }
+                          className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                        >
+                          <option value="auto">{t("settings.masking.smartCard.archAuto")}</option>
+                          <option value="gliner-span">
+                            {t("settings.masking.smartCard.archGliner")}
+                          </option>
+                          <option value="token-classification">
+                            {t("settings.masking.smartCard.archTokenClass")}
+                          </option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.thresholdLabel")}
+                        </label>
+                        <Input
+                          type="number"
+                          step="0.05"
+                          min="0.05"
+                          max="0.99"
+                          value={localThreshold}
+                          onChange={(e) => setLocalThreshold(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {byomSaving && progress ? (
+                      <div className="text-xs text-muted-foreground">
+                        {dlpStageLabel(progress.stage, t)} ({progress.percent}%)
+                      </div>
+                    ) : null}
+
+                    <Button
+                      size="sm"
+                      disabled={!localDir.trim() || byomSaving}
+                      onClick={() => void submitLocalByom()}
+                    >
+                      {byomSaving ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                      {t("settings.masking.smartCard.importLocal")}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="rounded-md border border-border/70 bg-background/60 px-2.5 py-2 text-xs text-muted-foreground">
+                      {t("settings.masking.smartCard.httpNotice")}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.httpNameLabel")}
+                        </label>
+                        <Input
+                          value={httpName}
+                          onChange={(e) => setHttpName(e.target.value)}
+                          placeholder={t("settings.masking.smartCard.httpNamePlaceholder")}
+                          className="text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.httpUrlLabel")}
+                        </label>
+                        <Input
+                          value={httpUrl}
+                          onChange={(e) => setHttpUrl(e.target.value)}
+                          placeholder={t("settings.masking.smartCard.httpUrlPlaceholder")}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.httpLangLabel")}
+                        </label>
+                        <Input
+                          value={httpLang}
+                          onChange={(e) => setHttpLang(e.target.value)}
+                          placeholder="ru"
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.thresholdLabel")}
+                        </label>
+                        <Input
+                          type="number"
+                          step="0.05"
+                          min="0.05"
+                          max="0.99"
+                          value={httpThreshold}
+                          onChange={(e) => setHttpThreshold(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-foreground">
+                          {t("settings.masking.smartCard.httpAuthLabel")}
+                        </label>
+                        <Input
+                          type="password"
+                          value={httpAuth}
+                          onChange={(e) => setHttpAuth(e.target.value)}
+                          placeholder={t("settings.masking.smartCard.httpAuthPlaceholder")}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={!httpName.trim() || !httpUrl.trim() || byomSaving}
+                      onClick={() => void submitHttpByom()}
+                    >
+                      {byomSaving ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                      {t("settings.masking.smartCard.saveHttp")}
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : null}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {!modelInstalled ? (
-              <Button
-                size="sm"
-                variant="default"
-                disabled={installing || !(dlpStatus?.supportedPlatform ?? true)}
-                onClick={() => void installModel()}
-              >
-                {installing ? (
-                  <>
-                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                    {t("settings.masking.smartCard.downloading", {
-                      percent: progress?.percent ?? 0,
+          {modelInstalled ? (
+            <div className="space-y-2 rounded-md border border-border/70 bg-muted/15 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t("settings.masking.smartCard.testTitle")}
+                </span>
+                {testResult ? (
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {t("settings.masking.smartCard.testMeta", {
+                      count: testResult.spans.length,
+                      ms: testResult.elapsedMs,
                     })}
-                  </>
-                ) : (
-                  <>
-                    <Download className="mr-1.5 size-3.5" />
-                    {t("settings.masking.smartCard.download")}
-                  </>
-                )}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={removing || installing}
-                onClick={() => void removeModel()}
-              >
-                {removing ? (
-                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="mr-1.5 size-3.5" />
-                )}
-                {t("settings.masking.smartCard.remove")}
-              </Button>
-            )}
-          </div>
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-start gap-2">
+                <Textarea
+                  rows={2}
+                  value={testInput}
+                  onChange={(e) => setTestInput(e.target.value)}
+                  placeholder={t("settings.masking.smartCard.testPlaceholder")}
+                  className="min-h-0 flex-1 text-xs"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={testing || !testInput.trim()}
+                  onClick={() => void runModelTest()}
+                >
+                  {testing ? (
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  ) : (
+                    <Play className="mr-1.5 size-3.5" />
+                  )}
+                  {t("settings.masking.smartCard.testRun")}
+                </Button>
+              </div>
+              {testResult ? (
+                <div className="rounded-md bg-background/80 p-2 font-mono text-xs text-foreground">
+                  {testResult.maskedText}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </Card>
     </div>

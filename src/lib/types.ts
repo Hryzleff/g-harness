@@ -348,14 +348,71 @@ export type VaultEntry = {
   createdAt: string;
 };
 
-/** Availability of the optional local ONNX GLiNER NER engine. */
+export type DlpModelKind = "gliner-span" | "token-classification" | "presidio-http";
+
+export type DlpModelSource = "preset" | "local" | "http";
+
+export type DlpModelInfo = {
+  id: string;
+  name: string;
+  description: string;
+  kind: DlpModelKind;
+  source: DlpModelSource;
+  installed: boolean;
+  active: boolean;
+  diskBytes: number;
+  approxSizeMb?: number | null;
+  languages: string[];
+  threshold: number;
+  labels: Record<string, string>;
+  endpointUrl?: string | null;
+  isNetwork: boolean;
+};
+
+/** Availability and catalog state of the Smart DLP engine (presets + BYOM). */
 export type SmartDlpStatus = {
   installed: boolean;
   loaded: boolean;
   modelName: string;
+  activeModelId: string;
   diskBytes: number;
   supportedPlatform: boolean;
+  models: DlpModelInfo[];
   error?: string | null;
+};
+
+export type DlpTestSpan = {
+  start: number;
+  end: number;
+  text: string;
+  category: string;
+};
+
+export type DlpTestResult = {
+  modelId: string;
+  maskedText: string;
+  spans: DlpTestSpan[];
+  elapsedMs: number;
+};
+
+export type ImportLocalDlpRequest = {
+  sourceDir: string;
+  id?: string | null;
+  name?: string | null;
+  kind?: DlpModelKind | null;
+  threshold?: number | null;
+  labels?: Record<string, string> | null;
+};
+
+export type SavePresidioEndpointRequest = {
+  id?: string | null;
+  name: string;
+  endpointUrl: string;
+  authHeader?: string | null;
+  language?: string | null;
+  threshold?: number | null;
+  timeoutMs?: number | null;
+  labels?: Record<string, string> | null;
 };
 
 export type DlpDownloadProgress = {
@@ -436,6 +493,33 @@ export type SideQuestion = {
   modelId: string;
   createdAt: string;
 };
+
+export type BgTaskStatus = "running" | "done" | "error";
+
+export type BackgroundTask = {
+  id: string;
+  sessionId: string;
+  title: string;
+  command: string;
+  status: BgTaskStatus;
+  output: string;
+  startedAt: number;
+  durationMs?: number | null;
+  exitCode?: number | null;
+  pid?: number | null;
+};
+
+export type BgTaskEvent =
+  | { type: "started"; sessionId: string; task: BackgroundTask }
+  | { type: "output"; sessionId: string; taskId: string; chunk: string }
+  | {
+      type: "exited";
+      sessionId: string;
+      taskId: string;
+      status: BgTaskStatus;
+      durationMs: number;
+      exitCode?: number | null;
+    };
 
 export type Bootstrap = {
   sessions: Session[];

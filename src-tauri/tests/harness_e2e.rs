@@ -410,10 +410,15 @@ impl TestEnv {
         let db = Arc::new(Db::open(&config_dir.join("g-harness.db")).expect("db"));
         let pool = Arc::new(PiPool::new());
         pool.set_pi_root(runtime_dir.join("pi"));
+        let (bg_tasks, bg_listener) =
+            g_harness_lib::test_support::BgTaskManager::bind(db.clone(), Arc::new(|_| {}))
+                .expect("bg tasks");
+        tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
         app.manage(AppState {
             db: db.clone(),
             bridge: Arc::new(PiBridge::default()),
             pool,
+            bg_tasks,
             oauth: Arc::new(g_harness_lib::test_support::OAuthManager::default()),
             config_dir: config_dir.clone(),
             runtime_dir: runtime_dir.clone(),

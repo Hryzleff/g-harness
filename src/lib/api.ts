@@ -5,6 +5,8 @@ import { t } from "./i18n";
 import type {
   Attachment,
   AuditEvent,
+  BackgroundTask,
+  BgTaskEvent,
   Bootstrap,
   ContextPreviewInput,
   ContextStats,
@@ -13,7 +15,9 @@ import type {
   CreateSessionInput,
   CreateSkillInput,
   DlpDownloadProgress,
+  DlpTestResult,
   DroppedFiles,
+  ImportLocalDlpRequest,
   LearningApplyReport,
   McpServer,
   McpServerInput,
@@ -29,6 +33,7 @@ import type {
   Project,
   ProjectContextBreakdown,
   PromptRecord,
+  SavePresidioEndpointRequest,
   SendPromptResult,
   Session,
   SessionMessages,
@@ -408,12 +413,38 @@ export async function getSmartDlpStatus(): Promise<SmartDlpStatus> {
   return call<SmartDlpStatus>("get_smart_dlp_status");
 }
 
-export async function installSmartDlpModel(): Promise<SmartDlpStatus> {
-  return call<SmartDlpStatus>("install_smart_dlp_model");
+export async function installSmartDlpModel(modelId?: string | null): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("install_smart_dlp_model", { modelId: modelId ?? null });
 }
 
-export async function removeSmartDlpModel(): Promise<SmartDlpStatus> {
-  return call<SmartDlpStatus>("remove_smart_dlp_model");
+export async function selectSmartDlpModel(modelId: string): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("select_smart_dlp_model", { modelId });
+}
+
+export async function removeSmartDlpModel(modelId?: string | null): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("remove_smart_dlp_model", { modelId: modelId ?? null });
+}
+
+export async function importLocalSmartDlpModel(
+  request: ImportLocalDlpRequest,
+): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("import_local_smart_dlp_model", { request });
+}
+
+export async function savePresidioSmartDlpEndpoint(
+  request: SavePresidioEndpointRequest,
+): Promise<SmartDlpStatus> {
+  return call<SmartDlpStatus>("save_presidio_smart_dlp_endpoint", { request });
+}
+
+export async function testSmartDlpModel(
+  sampleText: string,
+  modelId?: string | null,
+): Promise<DlpTestResult> {
+  return call<DlpTestResult>("test_smart_dlp_model", {
+    modelId: modelId ?? null,
+    sampleText,
+  });
 }
 
 export async function getWarmSpare(): Promise<boolean> {
@@ -540,6 +571,22 @@ export async function onDlpDownloadProgress(
 ): Promise<() => void> {
   requireTauri();
   return listen<DlpDownloadProgress>("dlp-download-progress", (event) => handler(event.payload));
+}
+
+export async function listBackgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
+  return call<BackgroundTask[]>("list_background_tasks", { sessionId });
+}
+
+export async function killBackgroundTask(
+  sessionId: string,
+  taskId: string,
+): Promise<BackgroundTask> {
+  return call<BackgroundTask>("kill_background_task", { sessionId, taskId });
+}
+
+export async function onBgTaskEvent(handler: (event: BgTaskEvent) => void): Promise<() => void> {
+  requireTauri();
+  return listen<BgTaskEvent>("bg-task-event", (event) => handler(event.payload));
 }
 
 function extensionOf(name: string): string {

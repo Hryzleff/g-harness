@@ -1,4 +1,5 @@
 mod auth_store;
+mod bg_tasks;
 mod builtin;
 mod commands;
 mod connections;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub db: Arc<Db>,
     pub bridge: Arc<PiBridge>,
     pub pool: Arc<PiPool>,
+    pub bg_tasks: Arc<bg_tasks::BgTaskManager>,
     pub oauth: Arc<oauth::OAuthManager>,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -71,10 +73,23 @@ pub fn run() {
             // needs the root to remove a spare's directory when it is discarded.
             pool.set_pi_root(runtime_dir.join("pi"));
 
+            let db = Arc::new(db);
+            let app_handle = app.handle().clone();
+            let (bg_tasks, bg_listener) = bg_tasks::BgTaskManager::bind(
+                db.clone(),
+                Arc::new(move |event| {
+                    use tauri::Emitter;
+                    let _ = app_handle.emit(bg_tasks::BG_TASK_EVENT, event);
+                }),
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
+
             app.manage(AppState {
-                db: Arc::new(db),
+                db,
                 bridge: Arc::new(PiBridge::default()),
                 pool: Arc::new(pool),
+                bg_tasks,
                 oauth: Arc::new(oauth::OAuthManager::default()),
                 config_dir: data_dir,
                 runtime_dir,
@@ -146,7 +161,11 @@ pub fn run() {
             commands::remove_vault_entry,
             commands::get_smart_dlp_status,
             commands::install_smart_dlp_model,
+            commands::select_smart_dlp_model,
             commands::remove_smart_dlp_model,
+            commands::import_local_smart_dlp_model,
+            commands::save_presidio_smart_dlp_endpoint,
+            commands::test_smart_dlp_model,
             commands::upsert_model_connection,
             commands::delete_model_connection,
             commands::fetch_remote_models,
@@ -163,6 +182,8 @@ pub fn run() {
             commands::set_session_goal,
             commands::list_side_questions,
             commands::run_side_question,
+            commands::list_background_tasks,
+            commands::kill_background_task,
             commands::send_prompt,
             commands::cancel_generation,
             commands::respond_tool_approval,
@@ -177,7 +198,9 @@ pub fn run() {
         // dropping the last handle and `kill_on_drop` only run when the process
         // exits, which is too late for a wedged child on Windows.
         if let tauri::RunEvent::Exit = event {
-            handle.state::<AppState>().pool.drop_all();
+            let state = handle.state::<AppState>();
+            state.bg_tasks.kill_all();
+            state.pool.drop_all();
         }
     });
 }
@@ -194,6 +217,7 @@ pub fn run_office_mcp() {
 /// the suite exercises the real bridge, SQLite and sandbox code through these.
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::bg_tasks::BgTaskManager;
     pub use crate::db::{Db, NewSession};
     pub use crate::learn::{
         apply as apply_learning, build_prompt as build_learn_prompt, extract_proposal, ApplyReport,

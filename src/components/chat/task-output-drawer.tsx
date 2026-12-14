@@ -1,4 +1,4 @@
-import { Check, Copy, Loader2, Maximize2, Minimize2, Terminal, X } from "lucide-react";
+import { Check, Copy, Loader2, Maximize2, Minimize2, Square, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/reui/badge";
 import { PanelResizeHandle } from "@/components/layout/resize-handle";
@@ -105,7 +105,10 @@ function OutputLog({ task }: { task: SessionTask }) {
 export function TaskOutputDrawer() {
   const { t, locale } = useT();
   const sessionId = useApp((state) => state.activeSessionId);
-  const tasks = useApp((state) =>
+  const bgTasks = useApp((state) =>
+    state.activeSessionId ? (state.bgTasksBySession[state.activeSessionId] ?? EMPTY) : EMPTY,
+  );
+  const commandTasks = useApp((state) =>
     state.activeSessionId ? (state.tasksBySession[state.activeSessionId] ?? EMPTY) : EMPTY,
   );
   const openTaskId = useApp((state) => state.openTaskId);
@@ -119,9 +122,11 @@ export function TaskOutputDrawer() {
   const closeTaskDrawer = useApp((state) => state.closeTaskDrawer);
   const toggleTaskDrawerWide = useApp((state) => state.toggleTaskDrawerWide);
   const openTask = useApp((state) => state.openTask);
+  const killBackgroundTask = useApp((state) => state.killBackgroundTask);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  const tasks = bgTasks.length > 0 ? [...bgTasks, ...commandTasks] : commandTasks;
   const running = tasks.some((task) => task.status === "running");
   useEffect(() => {
     if (!running) return;
@@ -235,6 +240,17 @@ export function TaskOutputDrawer() {
             <span className="font-mono text-xs text-muted-foreground/60">
               {formatDuration(duration, locale)}
             </span>
+          ) : null}
+          {task.isBackground && task.status === "running" && sessionId ? (
+            <button
+              type="button"
+              onClick={() => void killBackgroundTask(sessionId, task.id)}
+              className="flex h-7 items-center gap-1 rounded border border-destructive/30 px-2 text-xs text-destructive transition-colors hover:bg-destructive/15"
+              aria-label={t("tasks.stopAria", { title: task.title })}
+            >
+              <Square className="size-3 fill-current" />
+              {t("tasks.stop")}
+            </button>
           ) : null}
           <button
             type="button"

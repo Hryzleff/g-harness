@@ -91,6 +91,7 @@ declare module "typebox" {
     Array(items: unknown, options?: Record<string, unknown>): unknown;
     Union(items: unknown[], options?: Record<string, unknown>): unknown;
     String(options?: Record<string, unknown>): unknown;
+    Number(options?: Record<string, unknown>): unknown;
     Literal(value: string): unknown;
     Optional(schema: unknown): unknown;
   };

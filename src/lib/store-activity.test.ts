@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyRun } from "./session-runs";
-import { handlePiEvent, useApp } from "./store";
+import { handleBgTaskEvent, handlePiEvent, useApp } from "./store";
 import type { ChatMessage, Session, ToolCall } from "./types";
 
 const mocks = vi.hoisted(() => ({
@@ -77,7 +77,7 @@ const dispatch = (event: Parameters<typeof handlePiEvent>[0]["event"]) =>
   handlePiEvent({ sessionId: "a", event }, useApp.getState, useApp.setState);
 
 beforeEach(() => {
-  useApp.setState({ tasksBySession: {}, openTaskId: null, taskDrawerOpen: false });
+  useApp.setState({ tasksBySession: {}, bgTasksBySession: {}, openTaskId: null, taskDrawerOpen: false });
 });
 
 describe("the activity chronology of one turn", () => {
@@ -274,5 +274,47 @@ describe("the command tracker of one session", () => {
     expect(useApp.getState().taskDrawerWide).toBe(true);
     useApp.getState().closeTaskDrawer();
     expect(useApp.getState().taskDrawerOpen).toBe(false);
+  });
+
+  it("tracks real background tasks separately from foreground bash calls", () => {
+    const apply = (event: Parameters<typeof handleBgTaskEvent>[0]) =>
+      handleBgTaskEvent(event, useApp.getState, useApp.setState);
+
+    apply({
+      type: "started",
+      sessionId: "a",
+      task: {
+        id: "bg-1234",
+        sessionId: "a",
+        title: "Dev server",
+        command: "npm run dev",
+        status: "running",
+        output: "",
+        startedAt: 1000,
+        pid: 4242,
+      },
+    });
+    apply({ type: "output", sessionId: "a", taskId: "bg-1234", chunk: "listening on 5173\n" });
+    apply({
+      type: "exited",
+      sessionId: "a",
+      taskId: "bg-1234",
+      status: "done",
+      durationMs: 2500,
+      exitCode: 0,
+    });
+
+    const bgList = useApp.getState().bgTasksBySession.a;
+    expect(bgList).toHaveLength(1);
+    expect(bgList[0].isBackground).toBe(true);
+    expect(bgList[0].title).toBe("Dev server");
+    expect(bgList[0].output).toBe("listening on 5173\n");
+    expect(bgList[0].status).toBe("done");
+    expect(bgList[0].durationMs).toBe(2500);
+    expect(useApp.getState().tasksBySession.a ?? []).toHaveLength(0);
+
+    useApp.getState().openTask("a", "bg-1234");
+    expect(useApp.getState().openTaskId).toBe("bg-1234");
+    expect(useApp.getState().taskDrawerOpen).toBe(true);
   });
 });

@@ -163,7 +163,7 @@ pub fn mask(text: &str) -> MaskOutcome {
 pub struct DetectedSpan {
     pub start: usize,
     pub end: usize,
-    pub category: &'static str,
+    pub category: String,
     pub source: &'static str,
 }
 
@@ -503,7 +503,7 @@ where
                 let mut pos = 0;
                 for span in accepted {
                     let raw = &output[span.start..span.end];
-                    let token = vault.token_for(raw, span.category, span.source);
+                    let token = vault.token_for(raw, &span.category, span.source);
                     next.push_str(&output[pos..span.start]);
                     next.push_str(&token);
                     pos = span.end;
@@ -1024,7 +1024,7 @@ mod tests {
                     spans.push(DetectedSpan {
                         start,
                         end: start + needle.len(),
-                        category: cat,
+                        category: cat.to_string(),
                         source: "ner",
                     });
                 }
@@ -1041,6 +1041,33 @@ mod tests {
             "{}",
             masked.text
         );
+        assert_eq!(vault.unmask(&masked.text), input);
+    }
+
+    #[test]
+    fn custom_byom_category_is_sanitized_and_reversible() {
+        let mut vault = SessionVault::from_entries("s-byom", &[]);
+        let policy = MaskingPolicy {
+            reversible: true,
+            smart_entities: true,
+            ..MaskingPolicy::default()
+        };
+        let input = "Проект PRJ-9042 закрыт.";
+        let ner = |slice: &str| {
+            slice
+                .find("PRJ-9042")
+                .map(|start| {
+                    vec![DetectedSpan {
+                        start,
+                        end: start + "PRJ-9042".len(),
+                        category: "project-code".to_string(),
+                        source: "ner",
+                    }]
+                })
+                .unwrap_or_default()
+        };
+        let masked = mask_with_vault(input, &policy, &mut vault, Some(ner));
+        assert_eq!(masked.text, "Проект {{PROJECT_CODE_1}} закрыт.");
         assert_eq!(vault.unmask(&masked.text), input);
     }
 }

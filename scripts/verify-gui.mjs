@@ -494,12 +494,14 @@ try {
   await page.getByRole("button", { name: "Allow" }).click();
   await page.getByText("verified").first().waitFor({ timeout: 60_000 });
 
-  // The command shows up in the composer pill and opens its full log in the
-  // right-hand output panel.
-  const taskPill = page.getByRole("button", { name: /^Chat tasks: / });
-  await taskPill.waitFor({ timeout: 30_000 });
-  await taskPill.click();
-  await page.getByRole("menuitem", { name: /echo gui-log/ }).click();
+  // Regular foreground bash commands must NOT appear in the background tasks
+  // pill; their full log opens in the output drawer from the ActivityBlock row.
+  const bgPillCount = await page.locator('[data-testid="bg-tasks-pill"]').count();
+  if (bgPillCount !== 0) {
+    throw new Error(`Expected no background tasks pill for foreground bash, found ${bgPillCount}`);
+  }
+  await page.locator('[data-testid="activity-toggle"]').last().click();
+  await page.getByRole("button", { name: "Log", exact: true }).last().click();
   await page.getByText("Task Output").first().waitFor({ timeout: 30_000 });
   await page.getByText("gui-log").first().waitFor({ timeout: 30_000 });
 
