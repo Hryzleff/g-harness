@@ -24,7 +24,7 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
   build: {
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari13",

@@ -8,6 +8,8 @@ import type {
   BackgroundTask,
   BgTaskEvent,
   Bootstrap,
+  BundleExportSummary,
+  BundleImportSummary,
   ContextPreviewInput,
   ContextStats,
   CreateProjectInput,
@@ -35,6 +37,7 @@ import type {
   PromptRecord,
   ProxyConfig,
   SavePresidioEndpointRequest,
+  ScheduledJob,
   SearchHit,
   SecurityStatus,
   SendPromptResult,
@@ -846,6 +849,67 @@ export async function pickAttachments(): Promise<Attachment[]> {
  * existence nor size, so the backend stats every path and returns refusals
  * explicitly instead of silently attaching an empty entry.
  */
+export type {
+  ScheduledJob,
+  UpdateCheckResult,
+  UpsertScheduledJobInput,
+} from "./types";
+
+export async function exportProjectBundle(
+  projectId: string,
+  outputPath: string,
+): Promise<BundleExportSummary> {
+  return call<BundleExportSummary>("export_project_bundle", { projectId, outputPath });
+}
+
+export async function importProjectBundle(
+  projectId: string,
+  inputPath: string,
+): Promise<BundleImportSummary> {
+  return call<BundleImportSummary>("import_project_bundle", { projectId, inputPath });
+}
+
+export async function listScheduledJobs(): Promise<ScheduledJob[]> {
+  return call<ScheduledJob[]>("list_scheduled_jobs");
+}
+
+export async function upsertScheduledJob(
+  input: import("./types").UpsertScheduledJobInput,
+): Promise<ScheduledJob> {
+  return call<ScheduledJob>("upsert_scheduled_job", { input });
+}
+
+export async function deleteScheduledJob(id: string): Promise<void> {
+  await call<void>("delete_scheduled_job", { id });
+}
+
+export async function runScheduledJobNow(id: string): Promise<BackgroundTask> {
+  return call<BackgroundTask>("run_scheduled_job_now", { id });
+}
+
+export async function checkForUpdates(): Promise<import("./types").UpdateCheckResult> {
+  return call<import("./types").UpdateCheckResult>("check_for_updates");
+}
+
+export async function pickJsonSaveFile(defaultName: string): Promise<string | null> {
+  requireTauri();
+  const selection = await saveDialog({
+    defaultPath: defaultName,
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  return typeof selection === "string" ? selection : null;
+}
+
+export async function pickJsonOpenFile(): Promise<string | null> {
+  requireTauri();
+  const selection = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "JSON", extensions: ["json"] }],
+  });
+  return typeof selection === "string" ? selection : null;
+}
+
 export async function describeAttachments(paths: string[]): Promise<DroppedFiles> {
   return call<DroppedFiles>("describe_attachments", { paths });
 }

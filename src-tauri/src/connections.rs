@@ -338,6 +338,95 @@ pub async fn test_proxy_connection(url: &str, proxy: &ProxyConfig) -> Result<Str
     Ok(format!("{status_line} ({elapsed_ms} ms)"))
 }
 
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    fn parse(v: &str) -> Option<(u64, u64, u64)> {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        let base = trimmed.split('-').next().unwrap_or(trimmed);
+        let mut parts = base.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some((major, minor, patch))
+    }
+    match (parse(current), parse(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+/// Checks GitHub Releases API for a newer version using configured proxy & CA bundle.
+pub async fn check_github_release(
+    repo: &str,
+    current_version: &str,
+    proxy: &ProxyConfig,
+) -> Result<crate::models::UpdateCheckResult, AppError> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let curl = crate::mcp_registry::find_in_path("curl")
+        .ok_or_else(|| AppError::Other("curl is required to check for updates".into()))?;
+    let mut command = Command::new(curl);
+    crate::proxy_env::apply_proxy_to_curl_async(&mut command, proxy);
+    command
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: g-harness",
+            &url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output()
+        .await
+        .map_err(|err| AppError::Other(format!("Update check failed: {err}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(AppError::Other(if stderr.is_empty() {
+            format!("Update check exited with {}", output.status)
+        } else {
+            stderr
+        }));
+    }
+    let body: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| AppError::Other("Update check returned invalid JSON".into()))?;
+    if let Some(msg) = body.get("message").and_then(Value::as_str) {
+        if body.get("tag_name").is_none() {
+            return Err(AppError::Other(format!("Update endpoint: {msg}")));
+        }
+    }
+    let tag = body
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let release_url = body
+        .get("html_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let notes = body
+        .get("body")
+        .and_then(Value::as_str)
+        .map(|s| s.chars().take(600).collect::<String>())
+        .filter(|s| !s.trim().is_empty());
+    let update_available = tag
+        .as_deref()
+        .is_some_and(|latest| is_newer_semver(current_version, latest));
+    Ok(crate::models::UpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: tag,
+        update_available,
+        release_url,
+        notes,
+    })
+}
+
 /// Maps every provider shape the epic names onto one honest struct. Missing
 /// fields stay `None`; a present capability list is allowed to say "no".
 pub fn parse_model_metadata(item: &Value) -> ModelMetadata {
@@ -844,5 +933,14 @@ mod tests {
         assert_eq!(meta.context_window, Some(1_048_576));
         assert_eq!(meta.reasoning, Some(true));
         assert_eq!(meta.vision, Some(true));
+    }
+
+    #[test]
+    fn semver_comparison_recognizes_newer_versions() {
+        assert!(is_newer_semver("0.1.0", "v0.2.0"));
+        assert!(is_newer_semver("0.1.0", "0.1.1"));
+        assert!(!is_newer_semver("0.1.0", "0.1.0"));
+        assert!(!is_newer_semver("0.2.0", "v0.1.9"));
+        assert!(!is_newer_semver("0.1.0", "invalid"));
     }
 }

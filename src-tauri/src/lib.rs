@@ -1,6 +1,7 @@
 mod auth_store;
 mod bg_tasks;
 mod builtin;
+mod bundles;
 mod checkpoints;
 mod commands;
 mod connections;
@@ -27,6 +28,7 @@ mod provider_presets;
 mod proxy_env;
 mod runtime_guard;
 mod sandbox;
+mod scheduler;
 mod secret_store;
 mod security;
 mod shell_env;
@@ -88,6 +90,7 @@ pub fn run() {
             )
             .map_err(|e| std::io::Error::other(e.to_string()))?;
             tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
+            scheduler::spawn_scheduler_loop(db.clone(), bg_tasks.clone());
 
             app.manage(AppState {
                 db,
@@ -210,6 +213,13 @@ pub fn run() {
             commands::cancel_generation,
             commands::respond_tool_approval,
             commands::open_project_path,
+            commands::export_project_bundle,
+            commands::import_project_bundle,
+            commands::list_scheduled_jobs,
+            commands::upsert_scheduled_job,
+            commands::delete_scheduled_job,
+            commands::run_scheduled_job_now,
+            commands::check_for_updates,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the G Harness app");

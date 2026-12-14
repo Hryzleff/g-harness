@@ -398,7 +398,7 @@ try {
   await page.locator("#composer-input").waitFor({ timeout: 30_000 });
 
   await page.locator("#composer-input").fill("Write e2e.txt with GUI content");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   // The whole turn is one collapsed block: the intermediate comment is inside
   // it, and the approval is outside, so it never needs an expansion to be seen.
   const activity = page.locator('[data-testid="activity-toggle"]').first();
@@ -425,7 +425,7 @@ try {
   await page.getByText("write", { exact: true }).first().waitFor({ timeout: 30_000 });
 
   await page.locator("#composer-input").fill("/learn");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await page.getByText("Learning proposal").first().waitFor({ timeout: 60_000 });
   // MCP servers and skills now live in one "Tools" popover, so the count
   // is read from its skills header instead of a standalone composer pill.
@@ -481,7 +481,7 @@ try {
   await page.getByRole("button", { name: "To chats" }).click();
   await page.locator("#composer-input").waitFor({ state: "visible", timeout: 20_000 });
   await page.locator("#composer-input").fill("verify");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   const verifyDeadline = Date.now() + 60_000;
   while (Date.now() < verifyDeadline) {
     if (requests.some((request) => lastUser(request).trim() === "verify")) break;
@@ -690,7 +690,7 @@ try {
 
   // --- Live OpenUI block, form validation, and @ToAssistant round-trip -------
   await page.locator("#composer-input").fill("show openui");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   const openUiBlock = page.locator('[data-testid="openui-block"]').last();
   await openUiBlock.waitFor({ timeout: 30_000 });
   await openUiBlock.getByText("Live OpenUI Check").waitFor({ timeout: 10_000 });

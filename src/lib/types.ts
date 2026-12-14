@@ -544,6 +544,7 @@ export type SettingsSectionId =
   | "prompts"
   | "rules"
   | "masking"
+  | "automations"
   | "audit"
   | "network"
   | "appearance"
@@ -853,4 +854,50 @@ export type UpdatePromptInput = {
   description?: string;
   argumentHint?: string | null;
   body?: string;
+};
+
+export type ScheduledJob = {
+  id: string;
+  name: string;
+  projectId?: string | null;
+  command: string;
+  cwd?: string | null;
+  intervalMinutes: number;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  lastStatus?: string | null;
+  createdAt: string;
+};
+
+export type UpsertScheduledJobInput = {
+  id?: string | null;
+  name: string;
+  projectId?: string | null;
+  command: string;
+  cwd?: string | null;
+  intervalMinutes: number;
+  enabled?: boolean;
+};
+
+export type UpdateCheckResult = {
+  currentVersion: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  releaseUrl?: string | null;
+  notes?: string | null;
+};
+
+export type BundleExportSummary = {
+  path: string;
+  skillsCount: number;
+  promptsCount: number;
+  mcpCount: number;
+  glossaryCount: number;
+};
+
+export type BundleImportSummary = {
+  skillsImported: number;
+  promptsImported: number;
+  mcpTemplatesAdded: number;
+  glossaryWritten: boolean;
 };

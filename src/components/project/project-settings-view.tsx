@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  Download,
   FileText,
   Folder,
   Pencil,
@@ -12,6 +13,7 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -203,6 +205,7 @@ export function ProjectSettingsView() {
     (state) => state.setProjectInheritGlobalRules,
   );
   const newChat = useApp((state) => state.newChat);
+  const initApp = useApp((state) => state.init);
 
   const project = projects.find((item) => item.id === projectId);
   const context = projectId ? projectContexts[projectId] : undefined;
@@ -234,6 +237,7 @@ export function ProjectSettingsView() {
   const [skillEditorOpen, setSkillEditorOpen] = useState(false);
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [bundleBusy, setBundleBusy] = useState(false);
 
   useEffect(() => {
     if (!project) return;
@@ -339,6 +343,48 @@ export function ProjectSettingsView() {
     }
     await updateProject(project.id, { name: trimmed });
     setEditingName(false);
+  };
+
+  const handleExportBundle = async () => {
+    const safeName = (project.name.trim() || "project").replace(/[^a-zA-Z0-9_-]+/g, "-");
+    const target = await api.pickJsonSaveFile(`${safeName}-bundle.json`);
+    if (!target) return;
+    setBundleBusy(true);
+    try {
+      const summary = await api.exportProjectBundle(project.id, target);
+      toast.success(
+        t("project.bundle.exportedToast", {
+          skills: summary.skillsCount,
+          prompts: summary.promptsCount,
+          mcp: summary.mcpCount,
+        }),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("project.bundle.error"));
+    } finally {
+      setBundleBusy(false);
+    }
+  };
+
+  const handleImportBundle = async () => {
+    const src = await api.pickJsonOpenFile();
+    if (!src) return;
+    setBundleBusy(true);
+    try {
+      const summary = await api.importProjectBundle(project.id, src);
+      await initApp();
+      toast.success(
+        t("project.bundle.importedToast", {
+          skills: summary.skillsImported,
+          prompts: summary.promptsImported,
+          mcp: summary.mcpTemplatesAdded,
+        }),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("project.bundle.error"));
+    } finally {
+      setBundleBusy(false);
+    }
   };
 
   const saveRules = async () => {
@@ -564,6 +610,24 @@ export function ProjectSettingsView() {
                   />
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={bundleBusy}
+                    onClick={() => void handleExportBundle()}
+                  >
+                    <Download className="size-3.5" />
+                    {t("project.bundle.export")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={bundleBusy}
+                    onClick={() => void handleImportBundle()}
+                  >
+                    <Upload className="size-3.5" />
+                    {t("project.bundle.import")}
+                  </Button>
                   <Button
                     size="sm"
                     onClick={() => {
