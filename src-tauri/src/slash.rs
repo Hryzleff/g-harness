@@ -430,6 +430,15 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             argument_hint: Some("[focus]".into()),
             path: None,
         },
+        SlashCommand {
+            name: "handoff".into(),
+            description: "Distill this chat into a clean handoff brief and open a fresh session"
+                .into(),
+            source: "Builtin".into(),
+            kind: "builtin".into(),
+            argument_hint: Some("[focus]".into()),
+            path: None,
+        },
     ];
 
     for file in scan_dir(&global_prompts_dir(db.config_dir())) {
@@ -712,6 +721,19 @@ mod tests {
         assert_eq!(learn.kind, "builtin");
         assert_eq!(learn.source, "Builtin");
         assert_eq!(learn.argument_hint.as_deref(), Some("[focus]"));
+    }
+
+    #[test]
+    fn handoff_is_a_builtin_slash_command() {
+        let db = Db::open_in_memory().expect("db");
+        let commands = list(&db, None).expect("list");
+        let handoff = commands
+            .iter()
+            .find(|command| command.name == "handoff")
+            .expect("handoff");
+        assert_eq!(handoff.kind, "builtin");
+        assert_eq!(handoff.source, "Builtin");
+        assert_eq!(handoff.argument_hint.as_deref(), Some("[focus]"));
     }
 
     #[test]

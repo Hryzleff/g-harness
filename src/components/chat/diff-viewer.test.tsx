@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
-import { DiffViewer, type CheckpointView } from "./diff-viewer";
+import { DiffViewer, parseDiffLines, type CheckpointView, type DiffLineComment } from "./diff-viewer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,5 +114,82 @@ describe("DiffViewer DOM", () => {
 
     expect(onRollback).toHaveBeenCalledTimes(1);
     expect(onRollback).toHaveBeenCalledWith("cp-1");
+  });
+
+  it("tracks line numbers across hunks via parseDiffLines", () => {
+    const parsed = parseDiffLines(
+      "--- a/foo.ts\n+++ b/foo.ts\n@@ -10,3 +10,3 @@\n ctx\n-old\n+new\n",
+    );
+    expect(parsed.map((line) => [line.kind, line.oldLine, line.newLine])).toEqual([
+      ["meta", null, null],
+      ["meta", null, null],
+      ["hunk", null, null],
+      ["ctx", 10, 10],
+      ["del", 11, null],
+      ["add", null, 11],
+    ]);
+  });
+
+  it("submits inline diff line comment and cancels cleanly on Escape", () => {
+    const onCommentLine = vi.fn<(entry: DiffLineComment) => void>();
+    act(() => {
+      root.render(
+        <DiffViewer checkpoint={SAMPLE_CHECKPOINT} onCommentLine={onCommentLine} />,
+      );
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    act(() => {
+      trigger?.click();
+    });
+
+    const commentButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-label="Comment on line"]'),
+    );
+    expect(commentButtons.length).toBeGreaterThan(0);
+
+    // Open and cancel with Escape first
+    act(() => {
+      commentButtons[0].click();
+    });
+    const inputAfterOpen = container.querySelector<HTMLInputElement>("input[type='text']");
+    expect(inputAfterOpen).not.toBeNull();
+    act(() => {
+      inputAfterOpen?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(container.querySelector("input[type='text']")).toBeNull();
+    expect(onCommentLine).not.toHaveBeenCalled();
+
+    // Open on the added line (+const a = 2;) and submit via Quote button
+    act(() => {
+      commentButtons[1].click();
+    });
+    const input = container.querySelector<HTMLInputElement>("input[type='text']");
+    expect(input).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, "rename to b");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const quoteBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Quote",
+    );
+    expect(quoteBtn).toBeDefined();
+    act(() => {
+      quoteBtn?.click();
+    });
+
+    expect(onCommentLine).toHaveBeenCalledTimes(1);
+    expect(onCommentLine).toHaveBeenCalledWith({
+      filePath: "src/app.ts",
+      lineNumber: 1,
+      lineText: "+const a = 2;",
+      comment: "rename to b",
+    });
   });
 });

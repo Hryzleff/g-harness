@@ -3,7 +3,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, {
   CHECKLIST_REMINDER,
   CHECKLIST_REMINDER_AFTER_CALLS,
+  LOOP_CONSECUTIVE_ERROR_THRESHOLD,
+  LOOP_DETECTOR_NUDGE,
+  LOOP_EDIT_THRASH_THRESHOLD,
+  LOOP_ERROR_THRESHOLD,
+  PRE_COMPLETION_VERIFICATION_NUDGE,
+  applyHashlineEdits,
+  formatHashlines,
+  lineHash,
   looksLikeShellEscape,
+  parseAnchor,
 } from "../../src-tauri/src/permission_extension.ts";
 
 describe("bash escape guard", () => {
@@ -57,14 +66,14 @@ function fakePi() {
   };
 }
 
-function toolResult(toolName: string, content: string, input: unknown = {}) {
+function toolResult(toolName: string, content: string, input: unknown = {}, isError = false) {
   return {
     type: "tool_result",
     toolName,
     toolCallId: `call_${toolName}`,
     input,
     content: [{ type: "text", text: content }],
-    isError: false,
+    isError,
   };
 }
 
@@ -196,5 +205,131 @@ describe("the checklist freshness reminder", () => {
     env.emit("tool_result", toolResult("update_steps", "Checklist updated", { steps: steps("done") }));
 
     expect(runCalls(env, CHECKLIST_REMINDER_AFTER_CALLS).every((value) => value === null)).toBe(true);
+  });
+});
+
+describe("hashline engine", () => {
+  it("computes stable 2-hex hashes ignoring trailing CR and parses anchors strictly", () => {
+    expect(lineHash("const x = 1;")).toBe(lineHash("const x = 1;\r"));
+    expect(lineHash("const x = 1;")).toMatch(/^[0-9a-f]{2}$/);
+    expect(parseAnchor(`12:${lineHash("abc")}`)).toEqual({ line: 12, hash: lineHash("abc") });
+    expect(parseAnchor("0:ab")).toBeNull();
+    expect(parseAnchor("1:xyz")).toBeNull();
+    expect(formatHashlines(["a", "b"], 5)).toBe(
+      `5:${lineHash("a")}|a\n6:${lineHash("b")}|b`,
+    );
+  });
+
+  it("applies atomic batch edits bottom-up preserving CRLF and trailing newline", () => {
+    const src = "one\r\ntwo\r\nthree\r\n";
+    const h1 = `1:${lineHash("one")}`;
+    const h2 = `2:${lineHash("two")}`;
+    const h3 = `3:${lineHash("three")}`;
+    const res = applyHashlineEdits(src, [
+      { op: "replace", start: h1, content: "ONE" },
+      { op: "insert_after", start: h2, content: "two-point-five" },
+      { op: "delete", start: h3 },
+    ]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.content).toBe("ONE\r\ntwo\r\ntwo-point-five\r\n");
+    expect(res.preview).toContain(`1:${lineHash("ONE")}|ONE`);
+  });
+
+  it("rejects stale anchors with live ±5 line diagnostic snippet and leaves source untouched", () => {
+    const src = "alpha\nbeta\ngamma\n";
+    const badHash = lineHash("alpha") === "ff" ? "00" : "ff";
+    const res = applyHashlineEdits(src, [
+      { op: "replace", start: `1:${badHash}`, content: "ALPHA" },
+    ]);
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error).toContain("Anchor mismatch");
+    expect(res.error).toContain(`1:${lineHash("alpha")}|alpha`);
+  });
+
+  it("rejects overlapping edits", () => {
+    const src = "a\nb\nc\n";
+    const h1 = `1:${lineHash("a")}`;
+    const h2 = `2:${lineHash("b")}`;
+    const res = applyHashlineEdits(src, [
+      { op: "replace", start: h1, end: h2, content: "ab" },
+      { op: "insert_after", start: h1, content: "x" },
+    ]);
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error).toContain("Overlapping");
+  });
+});
+
+describe("loop detector and pre-completion verification gate", () => {
+  function lastNudge(results: unknown[]): string | null {
+    const patch = results.at(-1) as { content?: ToolResultContent } | undefined;
+    return patch?.content?.at(-1)?.text ?? null;
+  }
+
+  it("fires loop detector after LOOP_ERROR_THRESHOLD identical failing calls and resets", () => {
+    const env = harness();
+    for (let i = 1; i < LOOP_ERROR_THRESHOLD; i += 1) {
+      const res = env.emit("tool_result", toolResult("edit", "Anchor mismatch", { path: "a.ts" }, true));
+      expect(lastNudge(res)).toBeNull();
+    }
+    const trigger = env.emit("tool_result", toolResult("edit", "Anchor mismatch", { path: "a.ts" }, true));
+    expect(lastNudge(trigger)).toBe(LOOP_DETECTOR_NUDGE);
+
+    // Counter resets after firing
+    const next = env.emit("tool_result", toolResult("edit", "Anchor mismatch", { path: "a.ts" }, true));
+    expect(lastNudge(next)).toBeNull();
+  });
+
+  it("fires loop detector after LOOP_CONSECUTIVE_ERROR_THRESHOLD mixed failing calls", () => {
+    const env = harness();
+    for (let i = 1; i < LOOP_CONSECUTIVE_ERROR_THRESHOLD; i += 1) {
+      const res = env.emit("tool_result", toolResult("bash", "fail", { command: `cmd-${i}` }, true));
+      expect(lastNudge(res)).toBeNull();
+    }
+    const trigger = env.emit(
+      "tool_result",
+      toolResult("bash", "fail", { command: `cmd-${LOOP_CONSECUTIVE_ERROR_THRESHOLD}` }, true),
+    );
+    expect(lastNudge(trigger)).toBe(LOOP_DETECTOR_NUDGE);
+  });
+
+  it("fires loop detector after LOOP_EDIT_THRASH_THRESHOLD consecutive edits on same file", () => {
+    const env = harness();
+    for (let i = 1; i < LOOP_EDIT_THRASH_THRESHOLD; i += 1) {
+      const res = env.emit("tool_result", toolResult("edit", "ok", { path: "src/app.ts" }, false));
+      expect(lastNudge(res)).toBeNull();
+    }
+    const trigger = env.emit("tool_result", toolResult("edit", "ok", { path: "src/app.ts" }, false));
+    expect(lastNudge(trigger)).toBe(LOOP_DETECTOR_NUDGE);
+  });
+
+  it("triggers pre-completion verification nudge when closing steps after file edits without bash", () => {
+    const env = harness();
+    env.emit("tool_result", toolResult("edit", "ok", { path: "src/app.ts" }, false));
+    const closed = env.emit(
+      "tool_result",
+      toolResult("update_steps", "Checklist updated", { steps: steps("done") }),
+    );
+    expect(lastNudge(closed)).toBe(PRE_COMPLETION_VERIFICATION_NUDGE);
+
+    // Only fires once per unverified mutation batch; stays silent after bash verification
+    env.emit("tool_result", toolResult("bash", "tests passed", { command: "npm test" }, false));
+    const closedAfterVerify = env.emit(
+      "tool_result",
+      toolResult("update_steps", "Checklist updated", { steps: steps("done") }),
+    );
+    expect(lastNudge(closedAfterVerify)).toBeNull();
+  });
+
+  it("stays silent on pre-completion gate when no files were mutated", () => {
+    const env = harness();
+    env.emit("tool_result", toolResult("read", "1:aa|hi", { path: "README.md" }, false));
+    const closed = env.emit(
+      "tool_result",
+      toolResult("update_steps", "Checklist updated", { steps: steps("done") }),
+    );
+    expect(lastNudge(closed)).toBeNull();
   });
 });

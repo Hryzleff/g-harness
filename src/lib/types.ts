@@ -901,3 +901,8 @@ export type BundleImportSummary = {
   mcpTemplatesAdded: number;
   glossaryWritten: boolean;
 };
+
+export type HandoffResult = {
+  session: Session;
+  brief: string;
+};

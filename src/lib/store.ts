@@ -243,6 +243,7 @@ type AppStore = {
   slashCommands: SlashCommand[];
   sideQuestions: Record<string, SideQuestion[]>;
   pendingSideQuestion: { sessionId: string; question: string } | null;
+  handoffPending: boolean;
   contextStats: Record<string, ContextStats>;
   draftContextStats: ContextStats | null;
   draftContextLoading: boolean;
@@ -464,6 +465,7 @@ type AppStore = {
   refreshContextStats: (sessionId: string) => Promise<void>;
   refreshContextPreview: () => Promise<void>;
   compactContext: () => Promise<void>;
+  handoffSession: (focus?: string) => Promise<void>;
   insertTemplate: (template: PromptTemplate) => void;
 };
 
@@ -621,6 +623,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   slashCommands: [],
   sideQuestions: {},
   pendingSideQuestion: null,
+  handoffPending: false,
   contextStats: {},
   draftContextStats: null,
   draftContextLoading: false,
@@ -969,6 +972,31 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.success(t("chat.message.forkedToast"));
     } catch (error) {
       toast.error(t("chat.message.forkError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  handoffSession: async (focus) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || get().isSessionBusy(sessionId) || get().handoffPending) return;
+    if (transcriptOf(get(), sessionId).length === 0) {
+      toast.message(t("store.handoffEmpty"));
+      return;
+    }
+    set({ handoffPending: true });
+    const toastId = toast.loading(t("store.handoffLoading"));
+    try {
+      const result = await api.handoffSession(sessionId, focus?.trim() || undefined);
+      const sessions = await api.listSessions();
+      set({ sessions });
+      await get().selectSession(result.session.id);
+      set({ draft: result.brief, handoffPending: false });
+      toast.success(t("store.handoffSuccess"), { id: toastId });
+    } catch (error) {
+      set({ handoffPending: false });
+      toast.error(t("store.handoffError"), {
+        id: toastId,
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2050,6 +2078,12 @@ export const useApp = create<AppStore>()((set, get) => ({
         }
         set({ draft: "" });
         await get().askSideQuestion(btwArg);
+        return;
+      }
+      const handoffArg = slashArgument(baseText, "handoff");
+      if (handoffArg !== null) {
+        set({ draft: "" });
+        await get().handoffSession(handoffArg || undefined);
         return;
       }
     }

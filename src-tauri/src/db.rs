@@ -1128,19 +1128,30 @@ impl Db {
             tx.commit()?;
         }
 
-        let source_vault = self.list_session_vault(session_id)?;
-        if !source_vault.is_empty() {
-            let cloned: Vec<crate::models::VaultEntry> = source_vault
-                .into_iter()
-                .map(|mut entry| {
-                    entry.session_id = new_id.clone();
-                    entry
-                })
-                .collect();
-            self.insert_vault_entries(&cloned)?;
-        }
+        self.clone_session_vault(session_id, &new_id)?;
 
         self.get_session(&new_id)
+    }
+
+    pub fn clone_session_vault(
+        &self,
+        from_session_id: &str,
+        to_session_id: &str,
+    ) -> Result<usize, AppError> {
+        let source_vault = self.list_session_vault(from_session_id)?;
+        if source_vault.is_empty() {
+            return Ok(0);
+        }
+        let count = source_vault.len();
+        let cloned: Vec<crate::models::VaultEntry> = source_vault
+            .into_iter()
+            .map(|mut entry| {
+                entry.session_id = to_session_id.to_string();
+                entry
+            })
+            .collect();
+        self.insert_vault_entries(&cloned)?;
+        Ok(count)
     }
 
     pub fn truncate_session_from_message(

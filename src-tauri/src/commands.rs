@@ -2574,6 +2574,159 @@ pub async fn run_side_question(
     Ok(side)
 }
 
+fn handoff_title(source_title: &str) -> String {
+    let trimmed = source_title.trim();
+    if trimmed.is_empty() {
+        return "Handoff".to_string();
+    }
+    let clean = trimmed.strip_suffix(" (handoff)").unwrap_or(trimmed);
+    format!("{clean} (handoff)")
+}
+
+fn build_handoff_prompt(touched_files: &[String], focus: Option<&str>) -> String {
+    let mut lines = vec![
+        "Distill the conversation above into a concise, actionable Markdown handoff brief for a brand-new session with zero prior chat history.".to_string(),
+        "Use exactly these four sections:".to_string(),
+        "## Goal & State".to_string(),
+        "## Decisions & Constraints".to_string(),
+        "## Key Files".to_string(),
+        "## Next Steps".to_string(),
+        "Rules: be factual and brief; preserve every DLP placeholder (like [EMAIL_1]) verbatim; include concrete file paths, symbol names, and exact commands/errors verified so far; output only the Markdown brief with no preamble or sign-off.".to_string(),
+    ];
+    if !touched_files.is_empty() {
+        lines.push(format!(
+            "Files modified in this session: {}",
+            touched_files.join(", ")
+        ));
+    }
+    if let Some(focus) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Focus for the next session: {focus}"));
+    }
+    lines.join("\n")
+}
+
+#[tauri::command]
+pub async fn handoff_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    focus: Option<String>,
+) -> Result<HandoffResult, AppError> {
+    let db = state.db.clone();
+    let session = db.get_session(&session_id)?;
+    let messages = db.messages(&session_id)?;
+    if messages.is_empty() {
+        return Err(AppError::Other("Cannot hand off an empty session".into()));
+    }
+
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let masking_policy = db.project_masking(session.project_id.as_deref())?;
+    let masked_focus = match focus.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_focus) => {
+            let masked = mask_for_session(
+                &app,
+                &db,
+                &state.config_dir,
+                &session_id,
+                raw_focus,
+                &masking_policy,
+            )
+            .await?;
+            let text = masked.text.trim().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+        None => None,
+    };
+
+    pi_bridge::validate_ready(
+        &db,
+        &session.connection_id,
+        &session.model_id,
+        &pi_bridge::probe_agent_dir(db.config_dir()),
+    )?;
+
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        &db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
+    let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
+    let project_folders = project
+        .as_ref()
+        .map(|project| project.folders.clone())
+        .unwrap_or_default();
+    let project_id = project.as_ref().map(|project| project.id.clone());
+
+    let checkpoints = db.list_session_checkpoints(&session_id)?;
+    let mut touched_files: Vec<String> = Vec::new();
+    for cp in checkpoints {
+        for file in cp.files {
+            if !touched_files.iter().any(|existing| existing == &file.path) {
+                touched_files.push(file.path);
+            }
+        }
+    }
+
+    let history = recent_history(&db, &session_id)?;
+    let handoff_question = build_handoff_prompt(&touched_files, masked_focus.as_deref());
+
+    let brief = pi_bridge::run_side_question(pi_bridge::SideQuestionContext {
+        app,
+        session_id: session_id.clone(),
+        connection_id: session.connection_id.clone(),
+        model_id: session.model_id.clone(),
+        thinking_level: session.thinking_level.clone(),
+        question: handoff_question,
+        history,
+        system_addendum: snapshot.system_prompt,
+        project_folders,
+        project_id,
+        goal: session.goal.clone(),
+        builtin: builtin_policy,
+        masking: masking_policy,
+    })
+    .await?;
+
+    let new_title = handoff_title(&session.title);
+    let created = db.insert_session(&crate::db::NewSession {
+        title: &new_title,
+        connection_id: &session.connection_id,
+        model_id: &session.model_id,
+        thinking_level: &session.thinking_level,
+        execution_mode: &session.execution_mode,
+        mcp_ids: &session.mcp_ids,
+        project_id: session.project_id.as_deref(),
+    })?;
+    let next_goal = masked_focus.or_else(|| session.goal.clone());
+    if let Some(goal) = next_goal.as_deref() {
+        db.set_session_goal(&created.id, Some(goal))?;
+    }
+    db.clone_session_vault(&session_id, &created.id)?;
+    let new_session = db.get_session(&created.id)?;
+
+    let _ = db.log_audit(
+        Some(&new_session.id),
+        new_session.project_id.as_deref(),
+        "session_handoff",
+        &format!("from {session_id} -> {}", new_session.id),
+    );
+
+    Ok(HandoffResult {
+        session: new_session,
+        brief: brief.trim().to_string(),
+    })
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     app: AppHandle,

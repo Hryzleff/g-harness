@@ -2036,3 +2036,50 @@ fn scheduled_jobs_crud_roundtrip() {
         .expect("list after delete")
         .is_empty());
 }
+
+#[test]
+fn clone_session_vault_copies_entries_to_target_session() {
+    let db = Db::open_in_memory().expect("db");
+    let source = db
+        .insert_session(&NewSession {
+            title: "Source",
+            connection_id: "conn-1",
+            model_id: "model-1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id: None,
+        })
+        .expect("source session");
+    let target = db
+        .insert_session(&NewSession {
+            title: "Target",
+            connection_id: "conn-1",
+            model_id: "model-1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+            project_id: None,
+        })
+        .expect("target session");
+
+    db.insert_vault_entries(&[crate::models::VaultEntry {
+        session_id: source.id.clone(),
+        token: "[EMAIL_1]".into(),
+        original: "alice@corp.local".into(),
+        category: "email".into(),
+        source: "manual".into(),
+        created_at: now_iso(),
+    }])
+    .expect("insert vault");
+
+    let copied = db
+        .clone_session_vault(&source.id, &target.id)
+        .expect("clone vault");
+    assert_eq!(copied, 1);
+
+    let target_entries = db.list_session_vault(&target.id).expect("target vault");
+    assert_eq!(target_entries.len(), 1);
+    assert_eq!(target_entries[0].token, "[EMAIL_1]");
+    assert_eq!(target_entries[0].original, "alice@corp.local");
+}

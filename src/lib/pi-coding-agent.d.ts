@@ -34,7 +34,10 @@ declare module "@earendil-works/pi-coding-agent" {
       toolCallId: string,
       params: Input,
     ): Promise<{
-      content: Array<{ type: "text"; text: string }>;
+      content: Array<
+        | { type: "text"; text: string }
+        | { type: "image"; data: string; mimeType: string }
+      >;
       details: unknown;
     }>;
   };

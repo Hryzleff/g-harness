@@ -953,6 +953,13 @@ pub struct SideQuestion {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffResult {
+    pub session: Session,
+    pub brief: String,
+}
+
 /// One reversible DLP placeholder mapping stored locally per session.
 /// Never sent to the model: cloud receives `token`, UI restores `original`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

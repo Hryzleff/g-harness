@@ -13,6 +13,7 @@ import {
   Square,
 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { LogoMark } from "@/components/brand/logo";
 import { Badge } from "@/components/reui/badge";
 import {
@@ -231,6 +232,7 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Record<number, LearningSelection>>({});
   const applyProposal = useApp((state) => state.applyLearningProposal);
+  const addComposerQuote = useApp((state) => state.addComposerQuote);
   const forkSession = useApp((state) => state.forkSession);
   const regenerateAssistantMessage = useApp((state) => state.regenerateAssistantMessage);
   const rollbackCheckpoint = useApp((state) => state.rollbackCheckpoint);
@@ -608,6 +610,16 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
                   }
                 : undefined
             }
+            onCommentLine={(entry) => {
+              const loc =
+                entry.lineNumber != null
+                  ? `${entry.filePath}:${entry.lineNumber}`
+                  : entry.filePath;
+              addComposerQuote(
+                `Diff comment on \`${loc}\` (\`${entry.lineText.trim()}\`): ${entry.comment}`,
+              );
+              toast.success(t("chat.diff.commentAdded"));
+            }}
             labels={{
               summary: (count) => t("chat.diff.summary", { count }),
               created: t("chat.diff.created"),
@@ -616,6 +628,10 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
               rollback: t("chat.diff.rollback"),
               rollbackConfirm: t("chat.diff.rollbackConfirm"),
               rollingBack: t("chat.diff.rollingBack"),
+              addComment: t("chat.diff.addComment"),
+              commentPlaceholder: t("chat.diff.commentPlaceholder"),
+              commentSubmit: t("chat.diff.commentSubmit"),
+              commentCancel: t("chat.diff.commentCancel"),
             }}
           />
         ) : null}

@@ -1,6 +1,6 @@
 import type { ExtensionAPI, UpdateStepsInput } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -27,6 +27,282 @@ const MAX_STEPS = 12;
 export const CHECKLIST_REMINDER_AFTER_CALLS = 10;
 export const CHECKLIST_REMINDER =
   "[Checklist reminder: 10 tool calls since last update_steps — update completed step statuses before continuing.]";
+
+export const HASHLINE_MAX_BYTES = 50 * 1024;
+export const HASHLINE_DEFAULT_LIMIT = 2000;
+
+export const LOOP_ERROR_THRESHOLD = 3;
+export const LOOP_CONSECUTIVE_ERROR_THRESHOLD = 4;
+export const LOOP_EDIT_THRASH_THRESHOLD = 4;
+export const LOOP_DETECTOR_NUDGE =
+  "[Loop detector: repeated failures or edits on the same target without progress — stop repeating the same action, inspect the error/file carefully, and change your strategy.]";
+export const PRE_COMPLETION_VERIFICATION_NUDGE =
+  "[Verification gate: all checklist steps were closed after modifying files without running a bash verification command (tests/build/lint). Verify your changes before reporting done, or confirm no automated check applies.]";
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+/** Deterministic 2-hex-char FNV-1a anchor hash for a single line (trailing CR stripped). */
+export function lineHash(line: string): string {
+  const clean = line.replace(/\r$/, "");
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return ((hash ^ (hash >>> 16)) & 0xff).toString(16).padStart(2, "0");
+}
+
+export function formatHashlines(lines: string[], startLine = 1): string {
+  return lines.map((line, index) => `${startLine + index}:${lineHash(line)}|${line}`).join("\n");
+}
+
+export type HashlineAnchor = { line: number; hash: string };
+
+export function parseAnchor(raw: string): HashlineAnchor | null {
+  const match = /^(\d+):([0-9a-f]{2})$/.exec(raw.trim());
+  if (!match) return null;
+  const line = Number.parseInt(match[1], 10);
+  if (!Number.isSafeInteger(line) || line < 1) return null;
+  return { line, hash: match[2] };
+}
+
+export type HashlineEdit = {
+  op: "replace" | "insert_after" | "delete";
+  start: string;
+  end?: string;
+  content?: string;
+};
+
+function splitSourceLines(source: string): {
+  lines: string[];
+  eol: "\r\n" | "\n";
+  hasTrailingNewline: boolean;
+} {
+  const eol: "\r\n" | "\n" = source.includes("\r\n") ? "\r\n" : "\n";
+  const hasTrailingNewline = source.endsWith("\n");
+  const normalized = source.replace(/\r\n/g, "\n");
+  if (normalized === "") {
+    return { lines: [], eol, hasTrailingNewline: false };
+  }
+  const body = hasTrailingNewline ? normalized.slice(0, -1) : normalized;
+  return { lines: body.split("\n"), eol, hasTrailingNewline };
+}
+
+function snippetAround(lines: string[], centerLine: number): string {
+  if (lines.length === 0) return "(empty file)";
+  const from = Math.max(1, centerLine - 5);
+  const to = Math.min(lines.length, centerLine + 5);
+  return formatHashlines(lines.slice(from - 1, to), from);
+}
+
+type ValidatedEdit = {
+  op: "replace" | "insert_after" | "delete";
+  startLine: number;
+  endLine: number;
+  replacementLines: string[];
+};
+
+/**
+ * Atomically validate and apply line:hash edits bottom-up.
+ * Rejects stale/OOB anchors with a live ±5 line diagnostic snippet and rejects overlapping edits.
+ */
+export function applyHashlineEdits(
+  source: string,
+  edits: HashlineEdit[],
+): { ok: true; content: string; preview: string } | { ok: false; error: string } {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    return { ok: false, error: "edits must be a non-empty array" };
+  }
+  const { lines, eol, hasTrailingNewline } = splitSourceLines(source);
+  const validated: ValidatedEdit[] = [];
+
+  for (let i = 0; i < edits.length; i += 1) {
+    const edit = edits[i];
+    if (!edit || (edit.op !== "replace" && edit.op !== "insert_after" && edit.op !== "delete")) {
+      return { ok: false, error: `Edit #${i + 1}: unknown op` };
+    }
+    const startAnchor = typeof edit.start === "string" ? parseAnchor(edit.start) : null;
+    if (!startAnchor) {
+      return {
+        ok: false,
+        error: `Edit #${i + 1}: invalid start anchor ${JSON.stringify(edit.start)} (expected "<line>:<2-hex>", e.g. "12:4f")`,
+      };
+    }
+    if (edit.op === "insert_after" && edit.end !== undefined) {
+      return { ok: false, error: `Edit #${i + 1}: insert_after must not specify end` };
+    }
+    if ((edit.op === "replace" || edit.op === "insert_after") && typeof edit.content !== "string") {
+      return { ok: false, error: `Edit #${i + 1}: ${edit.op} requires string content` };
+    }
+
+    let endAnchor = startAnchor;
+    if (edit.end !== undefined) {
+      const parsedEnd = parseAnchor(edit.end);
+      if (!parsedEnd) {
+        return {
+          ok: false,
+          error: `Edit #${i + 1}: invalid end anchor ${JSON.stringify(edit.end)} (expected "<line>:<2-hex>")`,
+        };
+      }
+      endAnchor = parsedEnd;
+    }
+
+    if (endAnchor.line < startAnchor.line) {
+      return {
+        ok: false,
+        error: `Edit #${i + 1}: end line ${endAnchor.line} is before start line ${startAnchor.line}`,
+      };
+    }
+
+    if (startAnchor.line > lines.length) {
+      return {
+        ok: false,
+        error: `Anchor mismatch at ${edit.start} (file has ${lines.length} lines). Current file lines:\n${snippetAround(lines, lines.length)}`,
+      };
+    }
+    const actualStartHash = lineHash(lines[startAnchor.line - 1]);
+    if (actualStartHash !== startAnchor.hash) {
+      return {
+        ok: false,
+        error: `Anchor mismatch at ${edit.start} (expected ${startAnchor.hash}, got ${actualStartHash}). Current file lines:\n${snippetAround(lines, startAnchor.line)}`,
+      };
+    }
+
+    if (endAnchor.line > lines.length) {
+      return {
+        ok: false,
+        error: `Anchor mismatch at ${edit.end} (file has ${lines.length} lines). Current file lines:\n${snippetAround(lines, lines.length)}`,
+      };
+    }
+    const actualEndHash = lineHash(lines[endAnchor.line - 1]);
+    if (actualEndHash !== endAnchor.hash) {
+      return {
+        ok: false,
+        error: `Anchor mismatch at ${edit.end} (expected ${endAnchor.hash}, got ${actualEndHash}). Current file lines:\n${snippetAround(lines, endAnchor.line)}`,
+      };
+    }
+
+    const replacementLines =
+      edit.op === "delete" ? [] : (edit.content ?? "").replace(/\r\n/g, "\n").split("\n");
+
+    validated.push({
+      op: edit.op,
+      startLine: startAnchor.line,
+      endLine: endAnchor.line,
+      replacementLines,
+    });
+  }
+
+  // Reject overlapping edits and ambiguous insert_after + replace/delete on the same line.
+  const insertLines = new Set<number>();
+  const spanEdits = validated.filter((item) => item.op !== "insert_after");
+  for (const item of validated) {
+    if (item.op !== "insert_after") continue;
+    if (insertLines.has(item.startLine)) {
+      return {
+        ok: false,
+        error: `Overlapping edits: multiple insert_after operations at line ${item.startLine}`,
+      };
+    }
+    insertLines.add(item.startLine);
+    for (const span of spanEdits) {
+      if (item.startLine >= span.startLine && item.startLine <= span.endLine) {
+        return {
+          ok: false,
+          error: `Overlapping edits: insert_after at line ${item.startLine} conflicts with ${span.op} on lines ${span.startLine}-${span.endLine}`,
+        };
+      }
+    }
+  }
+  const sortedSpans = [...spanEdits].sort((a, b) => a.startLine - b.startLine);
+  for (let i = 1; i < sortedSpans.length; i += 1) {
+    if (sortedSpans[i].startLine <= sortedSpans[i - 1].endLine) {
+      return {
+        ok: false,
+        error: `Overlapping edits: lines ${sortedSpans[i - 1].startLine}-${sortedSpans[i - 1].endLine} and ${sortedSpans[i].startLine}-${sortedSpans[i].endLine}`,
+      };
+    }
+  }
+
+  // Apply bottom-up so earlier line indices remain stable.
+  const ordered = [...validated].sort((a, b) => b.startLine - a.startLine);
+  const result = [...lines];
+  const editedRegions: Array<{ start: number; end: number }> = [];
+
+  for (const item of ordered) {
+    if (item.op === "insert_after") {
+      result.splice(item.startLine, 0, ...item.replacementLines);
+      const delta = item.replacementLines.length;
+      for (const reg of editedRegions) {
+        reg.start += delta;
+        reg.end += delta;
+      }
+      editedRegions.push({
+        start: Math.max(1, item.startLine),
+        end: Math.min(result.length, item.startLine + item.replacementLines.length),
+      });
+    } else {
+      const removeCount = item.endLine - item.startLine + 1;
+      result.splice(item.startLine - 1, removeCount, ...item.replacementLines);
+      const delta = item.replacementLines.length - removeCount;
+      for (const reg of editedRegions) {
+        reg.start += delta;
+        reg.end += delta;
+      }
+      const regionEnd =
+        item.replacementLines.length > 0
+          ? item.startLine + item.replacementLines.length - 1
+          : Math.min(result.length, item.startLine);
+      editedRegions.push({
+        start: Math.max(1, item.startLine),
+        end: Math.max(1, Math.min(result.length, regionEnd)),
+      });
+    }
+  }
+
+  const keepTrailing = result.length > 0 && (hasTrailingNewline || source === "");
+  const content = result.length === 0 ? "" : result.join(eol) + (keepTrailing ? eol : "");
+
+  // Build concise merged ±2 context preview capped at ~80 lines.
+  const previewWindows = editedRegions
+    .map((reg) => ({
+      from: Math.max(1, reg.start - 2),
+      to: Math.min(result.length, reg.end + 2),
+    }))
+    .filter((win) => win.from <= win.to)
+    .sort((a, b) => a.from - b.from);
+
+  const merged: Array<{ from: number; to: number }> = [];
+  for (const win of previewWindows) {
+    const prev = merged[merged.length - 1];
+    if (prev && win.from <= prev.to + 1) {
+      prev.to = Math.max(prev.to, win.to);
+    } else {
+      merged.push({ ...win });
+    }
+  }
+
+  const previewChunks: string[] = [];
+  let remainingPreviewLines = 80;
+  for (const win of merged) {
+    if (remainingPreviewLines <= 0) break;
+    const cappedTo = Math.min(win.to, win.from + remainingPreviewLines - 1);
+    previewChunks.push(formatHashlines(result.slice(win.from - 1, cappedTo), win.from));
+    remainingPreviewLines -= cappedTo - win.from + 1;
+  }
+  const preview =
+    result.length === 0
+      ? "(file is now empty)"
+      : previewChunks.join("\n...\n");
+
+  return { ok: true, content, preview };
+}
 
 /** The two statuses that mean the checklist is still in flight. */
 const OPEN_STEP_STATUSES = new Set(["pending", "in_progress"]);
@@ -291,44 +567,263 @@ export function looksLikeShellEscape(command: string): string | null {
   return null;
 }
 
+function targetKey(toolName: string, input: unknown): string {
+  if (typeof input !== "object" || input === null) return "";
+  const record = input as Record<string, unknown>;
+  if (BASH_TOOLS.has(toolName)) {
+    return String(record.command ?? "").trim().slice(0, 80);
+  }
+  const rawPath = record.path ?? record.file_path ?? record.filePath ?? record.outputPath;
+  if (typeof rawPath === "string" && rawPath.trim().length > 0) {
+    return pathKey(canonicalTarget(process.cwd(), rawPath.trim()));
+  }
+  return "";
+}
+
 export default function (pi: ExtensionAPI) {
-  // Per-run checklist state: `agent_start` opens a new run, so a reminder never
-  // leaks from the previous prompt. `agent_settled`/`turn_start` are wrong
-  // signals here — `turn_start` fires again for every model step of one run.
+  // Per-run checklist, loop-detection, and pre-completion verification state.
+  // `agent_start` resets everything so no state leaks across prompts.
   let checklist: ChecklistStep[] = [];
   let checklistReported = false;
   let otherCallsSinceUpdate = 0;
+  let consecutiveErrors = 0;
+  let lastErrorKey = "";
+  let sameErrorStreak = 0;
+  let lastWriteTarget = "";
+  let sameWriteTargetStreak = 0;
+  let mutatedFiles = new Set<string>();
+  let verifiedAfterMutation = false;
+  let verificationGateFired = false;
 
   pi.on("agent_start", () => {
     checklist = [];
     checklistReported = false;
     otherCallsSinceUpdate = 0;
+    consecutiveErrors = 0;
+    lastErrorKey = "";
+    sameErrorStreak = 0;
+    lastWriteTarget = "";
+    sameWriteTargetStreak = 0;
+    mutatedFiles = new Set<string>();
+    verifiedAfterMutation = false;
+    verificationGateFired = false;
   });
 
   pi.on("tool_result", (event) => {
+    const nudges: string[] = [];
+
     if (event.toolName === UPDATE_STEPS_TOOL) {
       const reported = checklistFrom(event.input);
       if (reported === null) return undefined;
       checklist = reported;
       checklistReported = true;
       otherCallsSinceUpdate = 0;
-      return undefined;
+
+      if (!hasOpenSteps(reported) && mutatedFiles.size > 0 && !verifiedAfterMutation && !verificationGateFired) {
+        verificationGateFired = true;
+        nudges.push(PRE_COMPLETION_VERIFICATION_NUDGE);
+      }
+      if (nudges.length === 0) return undefined;
+      return {
+        content: [...event.content, ...nudges.map((text) => ({ type: "text" as const, text }))],
+      };
     }
 
     otherCallsSinceUpdate += 1;
     if (
-      !checklistReported ||
-      otherCallsSinceUpdate < CHECKLIST_REMINDER_AFTER_CALLS ||
-      !hasOpenSteps(checklist)
+      checklistReported &&
+      otherCallsSinceUpdate >= CHECKLIST_REMINDER_AFTER_CALLS &&
+      hasOpenSteps(checklist)
     ) {
-      return undefined;
+      // Reset instead of latching: the model gets another window of calls before
+      // the next nudge, so a forgetful turn is not buried in reminders.
+      otherCallsSinceUpdate = 0;
+      nudges.push(CHECKLIST_REMINDER);
     }
-    // Reset instead of latching: the model gets another window of calls before
-    // the next nudge, so a forgetful turn is not buried in reminders.
-    otherCallsSinceUpdate = 0;
+
+    if (event.isError) {
+      consecutiveErrors += 1;
+      const key = `${event.toolName}:${targetKey(event.toolName, event.input)}`;
+      sameErrorStreak = key === lastErrorKey ? sameErrorStreak + 1 : 1;
+      lastErrorKey = key;
+      if (
+        sameErrorStreak >= LOOP_ERROR_THRESHOLD ||
+        consecutiveErrors >= LOOP_CONSECUTIVE_ERROR_THRESHOLD
+      ) {
+        nudges.push(LOOP_DETECTOR_NUDGE);
+        consecutiveErrors = 0;
+        sameErrorStreak = 0;
+        lastErrorKey = "";
+      }
+    } else {
+      consecutiveErrors = 0;
+      sameErrorStreak = 0;
+      lastErrorKey = "";
+
+      if (WRITE_TOOLS.has(event.toolName) || isOfficeWriteTool(event.toolName)) {
+        const target = targetKey(event.toolName, event.input);
+        if (target) mutatedFiles.add(target);
+        verifiedAfterMutation = false;
+        verificationGateFired = false;
+        sameWriteTargetStreak = target && target === lastWriteTarget ? sameWriteTargetStreak + 1 : 1;
+        lastWriteTarget = target;
+        if (sameWriteTargetStreak >= LOOP_EDIT_THRASH_THRESHOLD) {
+          nudges.push(LOOP_DETECTOR_NUDGE);
+          sameWriteTargetStreak = 0;
+        }
+      } else {
+        sameWriteTargetStreak = 0;
+        lastWriteTarget = "";
+        if (event.toolName === "bash" && mutatedFiles.size > 0) {
+          verifiedAfterMutation = true;
+        }
+      }
+    }
+
+    if (nudges.length === 0) return undefined;
     return {
-      content: [...event.content, { type: "text", text: CHECKLIST_REMINDER }],
+      content: [...event.content, ...nudges.map((text) => ({ type: "text" as const, text }))],
     };
+  });
+
+  pi.registerTool<{ path: string; offset?: number; limit?: number }>({
+    name: "read",
+    label: "Read",
+    description:
+      "Read a text file with line:hash anchors (or read an image file). Each line is formatted as <line>:<2-hex>|<content>.",
+    promptSnippet: "Read a file with line:hash anchors (or view an image)",
+    promptGuidelines: [
+      "Each text line is prefixed with line:hash| (e.g. 12:4f|code). Pass those exact line:hash anchors to edit.",
+    ],
+    parameters: Type.Object({
+      path: Type.String({ description: "Path to the file to read" }),
+      offset: Type.Optional(Type.Number({ minimum: 1, description: "1-based starting line" })),
+      limit: Type.Optional(Type.Number({ minimum: 1, description: "Maximum number of lines to read" })),
+    }),
+    async execute(_toolCallId, params) {
+      const fullPath = canonicalTarget(process.cwd(), params.path);
+      if (!existsSync(fullPath)) {
+        throw new Error(`File not found: ${params.path}`);
+      }
+      if (statSync(fullPath).isDirectory()) {
+        throw new Error(`Path is a directory, use ls instead: ${params.path}`);
+      }
+
+      const ext = pathImpl.extname(fullPath).toLowerCase();
+      const mimeType = IMAGE_MIME_BY_EXT[ext];
+      const buf = readFileSync(fullPath);
+      if (mimeType) {
+        return {
+          content: [{ type: "image", data: buf.toString("base64"), mimeType }],
+          details: { path: params.path },
+        };
+      }
+
+      const probeLen = Math.min(buf.length, 8192);
+      for (let i = 0; i < probeLen; i += 1) {
+        if (buf[i] === 0) {
+          throw new Error(`Cannot read binary file as text: ${params.path}`);
+        }
+      }
+
+      const text = buf.toString("utf8");
+      const { lines } = splitSourceLines(text);
+      const totalLines = lines.length;
+      if (totalLines === 0) {
+        return {
+          content: [{ type: "text", text: "(empty file)" }],
+          details: { path: params.path, totalLines: 0 },
+        };
+      }
+
+      const startIdx = Math.max(0, Math.floor((params.offset ?? 1) - 1));
+      if (startIdx >= totalLines) {
+        throw new Error(`Offset ${startIdx + 1} exceeds file length (${totalLines} lines)`);
+      }
+      const maxLines = Math.max(1, Math.floor(params.limit ?? HASHLINE_DEFAULT_LIMIT));
+      const endBound = Math.min(totalLines, startIdx + maxLines);
+
+      const out: string[] = [];
+      let byteCount = 0;
+      let emittedEndIdx = startIdx;
+      for (let i = startIdx; i < endBound; i += 1) {
+        const formatted = `${i + 1}:${lineHash(lines[i])}|${lines[i]}`;
+        const addedBytes = Buffer.byteLength(formatted, "utf8") + (out.length > 0 ? 1 : 0);
+        if (out.length > 0 && byteCount + addedBytes > HASHLINE_MAX_BYTES) {
+          break;
+        }
+        out.push(formatted);
+        byteCount += addedBytes;
+        emittedEndIdx = i + 1;
+      }
+
+      let rendered = out.join("\n");
+      if (emittedEndIdx < totalLines) {
+        rendered += `\n[Showing lines ${startIdx + 1}-${emittedEndIdx} of ${totalLines}. Use offset=${emittedEndIdx + 1} to read more.]`;
+      }
+      return {
+        content: [{ type: "text", text: rendered }],
+        details: { path: params.path, startLine: startIdx + 1, endLine: emittedEndIdx, totalLines },
+      };
+    },
+  });
+
+  pi.registerTool<{ path: string; edits: HashlineEdit[] }>({
+    name: "edit",
+    label: "Edit",
+    description:
+      "Atomically edit a file using line:hash anchors obtained from read or a previous edit.",
+    promptSnippet: "Edit a file atomically using line:hash anchors from read",
+    promptGuidelines: [
+      'Always pass exact line:hash anchors (e.g. "12:4f") copied from read or a previous edit preview.',
+      "Never include line:hash| prefixes inside content.",
+      "Batch multiple non-overlapping edits to the same file into one edit call.",
+    ],
+    parameters: Type.Object({
+      path: Type.String({ description: "Path to the file to edit" }),
+      edits: Type.Array(
+        Type.Object({
+          op: Type.Union([
+            Type.Literal("replace"),
+            Type.Literal("insert_after"),
+            Type.Literal("delete"),
+          ]),
+          start: Type.String({ description: 'Start anchor "<line>:<2-hex>", e.g. "12:4f"' }),
+          end: Type.Optional(
+            Type.String({ description: 'Optional inclusive end anchor "<line>:<2-hex>"' }),
+          ),
+          content: Type.Optional(
+            Type.String({ description: "Replacement/inserted lines (without line:hash| prefixes)" }),
+          ),
+        }),
+        { minItems: 1, description: "Non-overlapping edits to apply atomically" },
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const fullPath = canonicalTarget(process.cwd(), params.path);
+      if (!existsSync(fullPath)) {
+        throw new Error(`File not found: ${params.path}`);
+      }
+      if (statSync(fullPath).isDirectory()) {
+        throw new Error(`Path is a directory: ${params.path}`);
+      }
+
+      const source = readFileSync(fullPath, "utf8");
+      const applied = applyHashlineEdits(source, params.edits);
+      if (!applied.ok) {
+        throw new Error(applied.error);
+      }
+      writeFileSync(fullPath, applied.content, "utf8");
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Edited ${params.path} (${params.edits.length} edit(s)). Updated anchors:\n${applied.preview}`,
+          },
+        ],
+        details: { path: params.path, edits: params.edits.length },
+      };
+    },
   });
   // Declared here, next to the permission hook that auto-allows it: the model
   // reports its plan, the host renders it, and nothing touches the file system.

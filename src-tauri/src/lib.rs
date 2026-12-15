@@ -162,6 +162,7 @@ pub fn run() {
             commands::list_session_checkpoints,
             commands::rollback_checkpoint,
             commands::fork_session,
+            commands::handoff_session,
             commands::truncate_session_from_message,
             commands::batch_dlp_folder,
             commands::get_usage_analytics,

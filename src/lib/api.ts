@@ -19,6 +19,7 @@ import type {
   DlpDownloadProgress,
   DlpTestResult,
   DroppedFiles,
+  HandoffResult,
   ImportLocalDlpRequest,
   LearningApplyReport,
   McpServer,
@@ -464,6 +465,16 @@ export async function rollbackCheckpoint(checkpointId: string): Promise<number> 
 
 export async function forkSession(sessionId: string, messageId: string): Promise<Session> {
   return call<Session>("fork_session", { sessionId, messageId });
+}
+
+export async function handoffSession(
+  sessionId: string,
+  focus?: string | null,
+): Promise<HandoffResult> {
+  return call<HandoffResult>("handoff_session", {
+    sessionId,
+    focus: focus ?? null,
+  });
 }
 
 export async function truncateSessionFromMessage(

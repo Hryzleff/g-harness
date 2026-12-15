@@ -1579,7 +1579,10 @@ return a.trim() + "|" + b.trim() + "|" + secret.trim();"#;
     assert_eq!(results.len(), 1, "one codemode call: {results:#?}");
     let result = serde_json::to_string(&results[0]).expect("tool result json");
     assert!(result.contains("Script completed"), "{result}");
-    assert!(result.contains("A-OK|B-OK"), "{result}");
+    assert!(
+        result.contains("|A-OK|") && result.contains("|B-OK|"),
+        "{result}"
+    );
 
     // The harness stores the codemode result through the same masking path as
     // any direct tool result; the raw credential never reaches SQLite or the UI.
@@ -1591,7 +1594,10 @@ return a.trim() + "|" + b.trim() + "|" + secret.trim();"#;
         .and_then(|call| call.result.as_ref())
         .and_then(|result| result.text.clone())
         .expect("stored codemode result");
-    assert!(stored.contains("A-OK|B-OK"), "{stored}");
+    assert!(
+        stored.contains("|A-OK|") && stored.contains("|B-OK|"),
+        "{stored}"
+    );
     assert!(
         !stored.contains("hunter2-codemode"),
         "the codemode result bypassed masking: {stored}"
@@ -2181,5 +2187,104 @@ fn a_stale_checklist_gets_one_reminder_per_window() {
         text_of(&requests[11]).matches(reminder).count(),
         1,
         "one reminder per window, not one per call"
+    );
+}
+
+#[test]
+fn hashline_read_and_edit_roundtrip_and_stale_anchor_rejection() {
+    let _guard = e2e_lock();
+    let extract_hash = |req: &Value, line_num: usize, line_text: &str| -> String {
+        let raw = serde_json::to_string(req).expect("request json");
+        let needle = format!("{line_num}:");
+        let suffix = format!("|{line_text}");
+        let mut offset = 0usize;
+        while let Some(pos) = raw[offset..].find(&needle) {
+            let start = offset + pos + needle.len();
+            if raw.len() >= start + 2 + suffix.len()
+                && raw[start + 2..start + 2 + suffix.len()] == suffix
+            {
+                let hh = &raw[start..start + 2];
+                if hh.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return hh.to_string();
+                }
+            }
+            offset = start;
+        }
+        panic!("missing hashline anchor for line {line_num} ({line_text}) in {raw}");
+    };
+
+    let server = MockServer::start(move |index, request| match index {
+        0 => MockReply::tool("read", json!({ "path": "target.txt" })),
+        1 => {
+            let real_h1 = extract_hash(request, 1, "alpha");
+            let bad_h1 = if real_h1 == "ff" { "00" } else { "ff" };
+            MockReply::tool(
+                "edit",
+                json!({
+                    "path": "target.txt",
+                    "edits": [{ "op": "replace", "start": format!("1:{bad_h1}"), "content": "broken" }]
+                }),
+            )
+        }
+        2 => {
+            let h1 = extract_hash(request, 1, "alpha");
+            let h2 = extract_hash(request, 2, "beta");
+            MockReply::tool(
+                "edit",
+                json!({
+                    "path": "target.txt",
+                    "edits": [
+                        { "op": "replace", "start": format!("1:{h1}"), "content": "ALPHA" },
+                        { "op": "insert_after", "start": format!("2:{h2}"), "content": "inserted" }
+                    ]
+                }),
+            )
+        }
+        _ => MockReply::text("hashline-ok"),
+    });
+
+    let env = TestEnv::new("hashline", &server);
+    let project = env.project("Hashline");
+    let mut session = env.session("auto", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let target = workspace.join("target.txt");
+    std::fs::write(&target, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "update target", Vec::new()))
+    };
+    assert_eq!(content.trim(), "hashline-ok");
+
+    let results = tool_results(&env.session_jsonl(&session.id));
+    assert_eq!(results.len(), 3, "expected 3 tool calls: {results:#?}");
+    assert_eq!(
+        results[0].get("isError").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        results[1].get("isError").and_then(Value::as_bool),
+        Some(true),
+        "stale anchor edit must fail: {:#?}",
+        results[1]
+    );
+    assert_eq!(
+        results[2].get("isError").and_then(Value::as_bool),
+        Some(false),
+        "valid hashline batch edit must succeed: {:#?}",
+        results[2]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "ALPHA\r\nbeta\r\ninserted\r\ngamma\r\n"
     );
 }
