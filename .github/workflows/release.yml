@@ -5,6 +5,16 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "macOS target architecture"
+        required: true
+        default: "aarch64-apple-darwin"
+        type: choice
+        options:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
 
 permissions:
   contents: write
@@ -12,6 +22,7 @@ permissions:
 jobs:
   release:
     name: ${{ matrix.label }}
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -111,3 +122,70 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  build-dmg:
+    if: github.event_name == 'workflow_dispatch'
+    name: macOS DMG (${{ inputs.target }})
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - name: Stage bundled pi runtime (${{ inputs.target }})
+        run: node scripts/stage-pi-sidecar.mjs --target ${{ inputs.target }}
+
+      - name: Export configured signing secrets
+        shell: bash
+        env:
+          _TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          _TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in \
+            TAURI_SIGNING_PRIVATE_KEY \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD \
+            APPLE_SIGNING_IDENTITY \
+            APPLE_CERTIFICATE \
+            APPLE_CERTIFICATE_PASSWORD \
+            APPLE_ID \
+            APPLE_PASSWORD \
+            APPLE_TEAM_ID; do
+            val="$(printenv "_$name" || true)"
+            if [ -n "$val" ]; then
+              {
+                echo "$name<<__GH_ENV_EOF_9F3A__"
+                printf '%s\n' "$val"
+                echo "__GH_ENV_EOF_9F3A__"
+              } >> "$GITHUB_ENV"
+            fi
+          done
+
+      - name: Build macOS DMG
+        run: npx tauri build --bundles dmg --target ${{ inputs.target }}
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: g-harness-dmg-${{ inputs.target }}
+          path: src-tauri/target/${{ inputs.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
