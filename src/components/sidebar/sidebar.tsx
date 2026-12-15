@@ -3,7 +3,6 @@ import {
   ChevronRight,
   Folder,
   FolderInput,
-  Moon,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -13,7 +12,6 @@ import {
   Settings,
   Settings2,
   SlidersHorizontal,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -45,7 +43,7 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 const mod = isMac ? "⌘" : "Ctrl";
 
 export function Sidebar() {
-  const { t, locale } = useT();
+  const { t } = useT();
   const sessions = useApp((state) => state.sessions);
   const servers = useApp((state) => state.servers);
   const projects = useApp((state) => state.projects);
@@ -54,7 +52,6 @@ export function Sidebar() {
   const search = useApp((state) => state.search);
   const filterMcp = useApp((state) => state.filterMcp);
   const projectsExpanded = useApp((state) => state.projectsExpanded);
-  const theme = useApp((state) => state.theme);
   const setSearch = useApp((state) => state.setSearch);
   const setFilterMcp = useApp((state) => state.setFilterMcp);
   const selectSession = useApp((state) => state.selectSession);
@@ -69,8 +66,6 @@ export function Sidebar() {
   const removeSession = useApp((state) => state.removeSession);
   const moveSession = useApp((state) => state.moveSession);
   const openPanel = useApp((state) => state.openPanel);
-  const toggleTheme = useApp((state) => state.toggleTheme);
-  const setUiLocale = useApp((state) => state.setUiLocale);
   const sidebarWidth = useApp((state) => state.sidebarWidth);
   const viewportWidth = useApp((state) => state.viewportWidth);
   const setSidebarWidth = useApp((state) => state.setSidebarWidth);
@@ -339,7 +334,7 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="space-y-1 border-t border-sidebar-border p-2">
+      <div className="space-y-0.5 border-t border-sidebar-border px-2 py-2">
         <QuickAction
           icon={<Plug className="size-3.5" />}
           label={t("sidebar.mcpConnectors")}
@@ -358,38 +353,11 @@ export function Sidebar() {
           }
           onClick={() => openPanel("mcp")}
         />
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => openPanel("settings")}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-foreground"
-          >
-            <Settings className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{t("sidebar.settings")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void setUiLocale(locale === "en" ? "ru" : "en")}
-            aria-label={t("sidebar.languageSwitch", {
-              language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
-            })}
-            title={t("sidebar.languageSwitch", {
-              language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
-            })}
-            className="flex h-7 shrink-0 items-center justify-center rounded-md px-2 font-mono text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-          >
-            {locale.toUpperCase()}
-          </button>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={t("sidebar.switchTheme")}
-            title={t("sidebar.switchTheme")}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-          >
-            {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-          </button>
-        </div>
+        <QuickAction
+          icon={<Settings className="size-3.5" />}
+          label={t("sidebar.settings")}
+          onClick={() => openPanel("settings")}
+        />
       </div>
     </aside>
   );

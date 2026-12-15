@@ -737,11 +737,17 @@ try {
   }
 
   // --- EN <-> RU live language switch & SQLite persistence ------------------
-  await page.getByRole("button", { name: /Language: English/ }).click();
+  await page.locator("aside").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: /Appearance/ }).click();
+  await page.getByRole("button", { name: "Русский", exact: true }).click();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 10_000 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 20_000 });
-  await page.getByRole("button", { name: /Язык: Русский/ }).click();
+  await page.locator("aside").getByRole("button", { name: "Настройки", exact: true }).click();
+  await page.getByRole("button", { name: /Внешний вид/ }).click();
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "New chat Ctrl N" }).waitFor({ timeout: 10_000 });
 
   console.log(
