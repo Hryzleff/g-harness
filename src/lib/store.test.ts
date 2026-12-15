@@ -51,6 +51,11 @@ const mocks = vi.hoisted(() => ({
   setUiLocale: vi.fn(),
   getContextPreview: vi.fn(),
   getBootstrap: vi.fn(),
+  getPiStatus: vi.fn(),
+  upsertModelConnection: vi.fn(),
+  deleteModelConnection: vi.fn(),
+  discoverProviderModels: vi.fn(),
+  setDefaultModel: vi.fn(),
   applyLearningProposal: vi.fn(),
   onPiEvents: vi.fn(),
   describeAttachments: vi.fn(),
@@ -2139,5 +2144,67 @@ describe("files dropped onto the window", () => {
     await useApp.getState().attachPaths(["/drop/x.png"]);
 
     expect(useApp.getState().attachments.map((file) => file.name)).toEqual(["kept.png"]);
+  });
+});
+
+describe("pi status sync on model connection changes", () => {
+  it("refreshes pi status after saving, updating default, discovering, and deleting connections", async () => {
+    const saved = connectionRow({ id: "c-ollama", name: "Ollama Cloud" });
+    const readyPi = {
+      installed: true,
+      mode: "rpc" as const,
+      detail: "Agent engine is ready",
+    };
+    const blockedPi = {
+      installed: true,
+      mode: "blocked" as const,
+      detail: "Model connection not found",
+    };
+
+    useApp.setState({
+      modelConnections: [],
+      activeConnectionId: "",
+      activeModelId: "",
+      defaultConnectionId: "",
+      defaultModelId: "",
+      activeSessionId: null,
+      pi: blockedPi,
+    });
+
+    mocks.upsertModelConnection.mockResolvedValue(saved);
+    mocks.getContextPreview.mockResolvedValue(null);
+    mocks.getPiStatus.mockResolvedValue(readyPi);
+
+    await useApp.getState().saveModelConnection({
+      name: saved.name,
+      provider: "ollama-cloud",
+      protocol: "openai-completions",
+      baseUrl: saved.baseUrl,
+      models: saved.models,
+    });
+    await Promise.resolve();
+
+    expect(mocks.getPiStatus).toHaveBeenCalledTimes(1);
+    expect(useApp.getState().pi).toEqual(readyPi);
+
+    mocks.setDefaultModel.mockResolvedValue(undefined);
+    await useApp.getState().setDefaultModel(saved.id, "m1");
+    await Promise.resolve();
+    expect(mocks.getPiStatus).toHaveBeenCalledTimes(2);
+
+    mocks.discoverProviderModels.mockResolvedValue(["m1", "m2"]);
+    mocks.getBootstrap.mockResolvedValue(
+      bootstrapRow({ modelConnections: [saved], pi: readyPi }),
+    );
+    await useApp.getState().discoverProviderModels(saved.id);
+    expect(useApp.getState().pi).toEqual(readyPi);
+
+    mocks.deleteModelConnection.mockResolvedValue(undefined);
+    mocks.getPiStatus.mockResolvedValue(blockedPi);
+    await useApp.getState().deleteModelConnection(saved.id);
+    await Promise.resolve();
+
+    expect(mocks.getPiStatus).toHaveBeenCalledTimes(3);
+    expect(useApp.getState().pi).toEqual(blockedPi);
   });
 });

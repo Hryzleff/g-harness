@@ -29,9 +29,6 @@ export const commonMessages = defineMessages({
     "topbar.projectSettings": "Project settings",
     "topbar.goalTooltip": "Session goal is included in system context · click to edit",
     "topbar.clearGoal": "Clear session goal",
-    "topbar.engineUnknown": "Engine status unknown",
-    "topbar.engineReady": "Ready",
-    "topbar.engineUnavailable": "Engine offline",
     "topbar.noWorkspaceFolder": "No working folder selected",
     "topbar.settingsAndSecurity": "Settings & security",
 
@@ -320,9 +317,6 @@ export const commonMessages = defineMessages({
     "topbar.goalTooltip":
       "Цель сессии добавляется в системный контекст · нажмите, чтобы отредактировать",
     "topbar.clearGoal": "Снять цель сессии",
-    "topbar.engineUnknown": "Статус движка неизвестен",
-    "topbar.engineReady": "Готов",
-    "topbar.engineUnavailable": "Движок не готов",
     "topbar.noWorkspaceFolder": "Рабочая папка не выбрана",
     "topbar.settingsAndSecurity": "Настройки и безопасность",
 

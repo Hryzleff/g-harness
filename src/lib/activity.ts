@@ -144,13 +144,26 @@ export function summarizeActivity(
   };
 }
 
-/** `bash: cargo test --lib` for the collapsed live row. */
+/** `bash: cargo test --lib` for the collapsed live row while a tool call is running. */
 export function currentActionLabel(message: ChatMessage): string | null {
   const calls = message.toolCalls ?? [];
-  const last = [...calls].reverse().find((call) => call.status === "running") ?? calls.at(-1);
-  if (!last) return null;
-  const summary = toolSummary(last);
-  return summary ? `${last.toolName}: ${summary}` : last.toolName;
+  const running = [...calls].reverse().find((call) => call.status === "running");
+  if (!running) return null;
+  const summary = toolSummary(running);
+  return summary ? `${running.toolName}: ${summary}` : running.toolName;
+}
+
+/** Label shown next to the spinner in a live ActivityBlock header. */
+export function liveActivityLabel(
+  message: ChatMessage,
+  locale: Locale = getLocale(),
+): string {
+  const running = currentActionLabel(message);
+  if (running) return running;
+  if ((message.thinking ?? "").trim().length > 0) {
+    return t("activity.thinking", undefined, locale);
+  }
+  return t("activity.preparing", undefined, locale);
 }
 
 /** Progress of a checklist: done over total, for the collapsed card. */

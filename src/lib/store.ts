@@ -2000,6 +2000,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         defaultModelId: defaultForSaved ? defaultModel : get().defaultModelId,
       });
       if (!get().activeSessionId) void get().refreshContextPreview();
+      void get().refreshPi();
       toast.success(exists ? t("store.connectionUpdated") : t("store.connectionAdded"));
       return saved;
     } catch (error) {
@@ -2014,7 +2015,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const models = await api.discoverProviderModels(connectionId);
       const data = await api.getBootstrap();
-      set({ modelConnections: data.modelConnections });
+      set({ modelConnections: data.modelConnections, pi: data.pi });
       toast.success(t("store.modelsDiscovered", { count: models.length }));
       return models;
     } catch (error) {
@@ -2045,6 +2046,7 @@ export const useApp = create<AppStore>()((set, get) => ({
             ? (next?.defaultModelId ?? next?.models[0] ?? "")
             : get().defaultModelId,
       });
+      void get().refreshPi();
       toast.success(t("store.deleteConnectionSuccess"));
     } catch (error) {
       toast.error(t("store.deleteConnectionError"), {
@@ -2102,6 +2104,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           ? {}
           : { activeConnectionId: connectionId, activeModelId: modelId }),
       });
+      void get().refreshPi();
       toast.success(t("store.defaultModelUpdated"));
     } catch (error) {
       toast.error(t("store.defaultModelError"), {

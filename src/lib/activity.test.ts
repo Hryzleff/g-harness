@@ -4,6 +4,7 @@ import {
   currentActionLabel,
   formatDuration,
   isTaskTool,
+  liveActivityLabel,
   summarizeActivity,
   toolServerLabel,
 } from "./activity";
@@ -204,9 +205,48 @@ describe("the live one-liner", () => {
     );
   });
 
-  it("falls back to the last settled call and tolerates an empty turn", () => {
-    expect(currentActionLabel(message({ toolCalls: [call()] }))).toBe("bash: cargo test --lib");
+  it("returns null once all calls have settled or on an empty turn", () => {
+    expect(currentActionLabel(message({ toolCalls: [call()] }))).toBeNull();
     expect(currentActionLabel(message())).toBeNull();
+  });
+
+  it("prefers running tool, then live thinking, then preparing response", () => {
+    expect(
+      liveActivityLabel(
+        message({
+          toolCalls: [call({ status: "running" })],
+          thinking: "Planning...",
+        }),
+      ),
+    ).toBe("bash: cargo test --lib");
+
+    expect(
+      liveActivityLabel(
+        message({
+          toolCalls: [call({ status: "success" })],
+          thinking: "State 3: rotate...",
+        }),
+      ),
+    ).toBe("Thinking");
+
+    expect(
+      liveActivityLabel(
+        message({
+          toolCalls: [call({ status: "success" })],
+          thinking: "",
+        }),
+      ),
+    ).toBe("Preparing response");
+
+    expect(
+      liveActivityLabel(
+        message({
+          toolCalls: [call({ status: "success" })],
+          thinking: "Проверяю шаг",
+        }),
+        "ru",
+      ),
+    ).toBe("Размышление");
   });
 });
 

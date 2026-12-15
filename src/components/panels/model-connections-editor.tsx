@@ -120,6 +120,7 @@ export function ModelConnectionsEditor() {
           void api.getBootstrap().then((data) => {
             useApp.setState({
               modelConnections: data.modelConnections,
+              pi: data.pi,
               activeConnectionId: data.activeConnectionId,
               activeModelId: data.activeModelId,
               defaultConnectionId: data.activeConnectionId,
@@ -226,6 +227,7 @@ export function ModelConnectionsEditor() {
         [provider]: { status: "not_ready", provider, reason: "logged_out" },
       }));
       setOauth(null);
+      void useApp.getState().refreshPi();
     } catch (error) {
       toast.error(t("models.toast.logoutFailed"), {
         description: error instanceof Error ? error.message : String(error),

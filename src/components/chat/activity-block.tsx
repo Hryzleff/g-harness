@@ -14,10 +14,10 @@ import {
   CollapsibleTrigger,
 } from "@/components/reui/collapsible";
 import {
-  currentActionLabel,
   formatDuration,
   isTaskTool,
   itemsOf,
+  liveActivityLabel,
   summarizeActivity,
   toolServerLabel,
 } from "@/lib/activity";
@@ -207,7 +207,7 @@ export function ActivityBlock({
               {live ? (
                 <>
                   <span className="text-foreground/80">
-                    {currentActionLabel(message) ?? t("activity.preparing")}
+                    {liveActivityLabel(message, locale)}
                   </span>
                   {stepCount > 0 ? (
                     <span className="text-muted-foreground/60">

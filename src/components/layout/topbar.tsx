@@ -6,7 +6,6 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
-import { cn } from "@/lib/utils";
 
 export function Topbar() {
   const { t } = useT();
@@ -17,7 +16,6 @@ export function Topbar() {
   const projects = useApp((state) => state.projects);
   const servers = useApp((state) => state.servers);
   const sessionMcp = useApp((state) => state.sessionMcp);
-  const pi = useApp((state) => state.pi);
   const modelConnections = useApp((state) => state.modelConnections);
   const activeModelId = useApp((state) => state.activeModelId);
   const activeConnectionId = useApp((state) => state.activeConnectionId);
@@ -36,7 +34,6 @@ export function Topbar() {
     modelConnections.find(
       (item) => item.id === (session?.connectionId ?? activeConnectionId),
     ) ?? modelConnections[0];
-  const rpc = pi?.mode === "rpc";
 
   return (
     <header
@@ -105,25 +102,6 @@ export function Topbar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <Tooltip content={pi?.detail ?? t("topbar.engineUnknown")}>
-          <div
-            className={cn(
-              "flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-xs",
-              rpc
-                ? "border-success/25 bg-success/10 text-success"
-                : "border-warning/25 bg-warning/10 text-warning",
-            )}
-          >
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                rpc ? "bg-success" : "bg-warning animate-pulse-dot",
-              )}
-            />
-            {rpc ? t("topbar.engineReady") : t("topbar.engineUnavailable")}
-          </div>
-        </Tooltip>
-
         <Tooltip
           content={project?.folders[0] ?? t("topbar.noWorkspaceFolder")}
         >
