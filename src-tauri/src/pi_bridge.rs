@@ -1173,7 +1173,7 @@ fn prepare_turn_for(
     sandbox_paths.project_id = plan.project_id.clone();
     let tools = tools_for_mode(&plan.execution_mode, &builtin_policy)?;
     let codemode_enabled = builtin_policy.enabled(builtin::CODEMODE);
-    let system_text = build_system_text(
+    let mut system_text = build_system_text(
         &plan.servers,
         &context.system_prompt,
         plan.goal.as_deref(),
@@ -1182,6 +1182,16 @@ fn prepare_turn_for(
         &tools,
         Some(&sandbox_paths),
     );
+    if builtin_policy.enabled(builtin::REPO_MAP) && !plan.project_folders.is_empty() {
+        if let Some(map) = crate::repo_map::build(
+            &plan.project_folders,
+            &sandbox_paths.deny_roots,
+            crate::repo_map::DEFAULT_MAX_CHARS,
+        ) {
+            system_text.push_str("\n\n## Repository symbol map\n");
+            system_text.push_str(&map);
+        }
+    }
     let metadata = effective_metadata(&model, &plan.model_id);
     let effective_context_window = metadata.context_window;
     let prepared = prepare_agent(

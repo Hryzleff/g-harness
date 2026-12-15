@@ -105,6 +105,10 @@ export const chatMessages = defineMessages({
     "composer.context.noFoldersAttached": "No folders attached yet.",
     "composer.context.addFolder": "Add folder…",
     "composer.context.addFolderError": "Could not attach folder",
+    "composer.worktree.create": "Isolate in Git worktree",
+    "composer.worktree.menuTitle": "Isolated Git worktree",
+    "composer.worktree.merge": "Merge into base branch",
+    "composer.worktree.discard": "Discard worktree",
 
     // Context usage
     "context.segment.messages": "Messages",
@@ -434,6 +438,10 @@ export const chatMessages = defineMessages({
     "composer.context.noFoldersAttached": "Папки ещё не подключены.",
     "composer.context.addFolder": "Добавить папку…",
     "composer.context.addFolderError": "Не удалось подключить папку",
+    "composer.worktree.create": "Изолировать в Git worktree",
+    "composer.worktree.menuTitle": "Изолированный Git worktree",
+    "composer.worktree.merge": "Влить в базовую ветку",
+    "composer.worktree.discard": "Удалить worktree",
 
     // Context usage
     "context.segment.messages": "Сообщения",

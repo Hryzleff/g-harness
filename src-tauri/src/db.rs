@@ -668,6 +668,18 @@ impl Db {
                 [],
             )?;
         }
+        if !column_exists(&conn, "sessions", "worktree_path") {
+            conn.execute("ALTER TABLE sessions ADD COLUMN worktree_path TEXT", [])?;
+        }
+        if !column_exists(&conn, "sessions", "worktree_branch") {
+            conn.execute("ALTER TABLE sessions ADD COLUMN worktree_branch TEXT", [])?;
+        }
+        if !column_exists(&conn, "sessions", "worktree_repo_root") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN worktree_repo_root TEXT",
+                [],
+            )?;
+        }
         if !column_exists(&conn, "projects", "masking_json") {
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN masking_json TEXT NOT NULL DEFAULT '{}'",
@@ -1284,6 +1296,27 @@ impl Db {
         conn.execute(
             "UPDATE sessions SET goal = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, goal, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_worktree(
+        &self,
+        id: &str,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+        worktree_repo_root: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET worktree_path = ?2, worktree_branch = ?3, worktree_repo_root = ?4, updated_at = ?5 WHERE id = ?1",
+            params![
+                id,
+                worktree_path,
+                worktree_branch,
+                worktree_repo_root,
+                now_iso()
+            ],
         )?;
         Ok(())
     }
@@ -3385,6 +3418,9 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         message_count: row.get::<_, i64>("message_count").unwrap_or(0),
         project_id: row.get("project_id").ok(),
         goal: row.get("goal").ok(),
+        worktree_path: row.get("worktree_path").ok(),
+        worktree_branch: row.get("worktree_branch").ok(),
+        worktree_repo_root: row.get("worktree_repo_root").ok(),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })

@@ -124,6 +124,8 @@ struct IpcRequest {
     prompt: Option<String>,
     #[serde(default)]
     context: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -334,6 +336,23 @@ impl BgTaskManager {
                     },
                 }
             }
+            "diagnostics" => {
+                match self
+                    .run_diagnostics_ipc(session_id, req.path.as_deref().unwrap_or(""))
+                    .await
+                {
+                    Ok(diagnostics) => IpcResponse {
+                        ok: true,
+                        data: Some(serde_json::json!({ "diagnostics": diagnostics })),
+                        error: None,
+                    },
+                    Err(err) => IpcResponse {
+                        ok: false,
+                        data: None,
+                        error: Some(err.to_string()),
+                    },
+                }
+            }
             other => IpcResponse {
                 ok: false,
                 data: None,
@@ -378,10 +397,8 @@ impl BgTaskManager {
                 .unwrap_or(&empty_overrides),
         )?;
         let snapshot = crate::customizations::build_session(&self.db, project.as_ref(), &[])?;
-        let project_folders = project
-            .as_ref()
-            .map(|project| project.folders.clone())
-            .unwrap_or_default();
+        let project_folders =
+            crate::commands::effective_project_folders(&session, project.as_ref());
 
         let setting_key = if role == "oracle" {
             "oracle_model"
@@ -439,6 +456,46 @@ impl BgTaskManager {
             "modelId": model_id,
             "answer": answer,
         }))
+    }
+
+    async fn run_diagnostics_ipc(
+        &self,
+        session_id: &str,
+        raw_path: &str,
+    ) -> Result<Option<String>, AppError> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let runtime_dir =
+            self.runtime_dir.get().cloned().ok_or_else(|| {
+                AppError::Other("Diagnostics runtime_dir is not initialized".into())
+            })?;
+        let session = self.db.get_session(session_id)?;
+        let project = match session.project_id.as_deref() {
+            Some(project_id) => Some(self.db.project(project_id)?),
+            None => None,
+        };
+        let masking_policy = self.db.project_masking(session.project_id.as_deref())?;
+        let folders = crate::commands::effective_project_folders(&session, project.as_ref());
+        let sandbox = crate::sandbox::build(
+            self.db.config_dir(),
+            &runtime_dir,
+            session_id,
+            &session.execution_mode,
+            &folders,
+            &[],
+            &[],
+        )?;
+        let target = PathBuf::from(trimmed);
+        let write_roots = sandbox.write_roots;
+        let deny_roots = sandbox.deny_roots;
+        let raw_diag = tokio::task::spawn_blocking(move || {
+            crate::diagnostics::check_file(&target, &write_roots, &deny_roots)
+        })
+        .await
+        .map_err(|err| AppError::Other(format!("Diagnostics worker failed: {err}")))?;
+        Ok(raw_diag.map(|text| masking::mask_with(&text, &masking_policy).text))
     }
 
     /// Starts a new background task owned by `session_id` and streams its

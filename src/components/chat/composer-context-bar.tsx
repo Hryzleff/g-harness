@@ -4,8 +4,11 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
+  GitMerge,
   Globe,
   Settings,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -34,11 +37,16 @@ export function ComposerContextBar({ busy }: { busy: boolean }) {
   const projects = useApp((state) => state.projects);
   const activeProjectId = useApp((state) => state.activeProjectId);
   const activeSessionId = useApp((state) => state.activeSessionId);
+  const sessions = useApp((state) => state.sessions);
   const selectProject = useApp((state) => state.selectProject);
   const moveSession = useApp((state) => state.moveSession);
   const addProjectFolder = useApp((state) => state.addProjectFolder);
   const openProjectSettings = useApp((state) => state.openProjectSettings);
+  const createWorktree = useApp((state) => state.createWorktree);
+  const mergeWorktree = useApp((state) => state.mergeWorktree);
+  const discardWorktree = useApp((state) => state.discardWorktree);
 
+  const activeSession = sessions.find((item) => item.id === activeSessionId) ?? null;
   const activeProject = projects.find((item) => item.id === activeProjectId) ?? null;
   const folders = activeProject?.folders ?? [];
   const primaryFolder = folders[0] ? folderBasename(folders[0]) : null;
@@ -252,6 +260,55 @@ export function ComposerContextBar({ busy }: { busy: boolean }) {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+      ) : null}
+
+      {activeProject && folders.length > 0 && activeSession ? (
+        activeSession.worktreeBranch ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                disabled={busy}
+                title={activeSession.worktreePath ?? activeSession.worktreeBranch}
+                className="flex h-7 max-w-[14rem] items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2 text-xs font-medium text-foreground transition-colors hover:bg-primary/15 disabled:opacity-50"
+              >
+                <GitBranch className="size-3 shrink-0 text-primary" />
+                <span className="truncate font-mono">{activeSession.worktreeBranch}</span>
+                <ChevronDown className="size-3 shrink-0 opacity-60" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="top" className="w-[16rem]">
+              <DropdownMenuLabel>{t("composer.worktree.menuTitle")}</DropdownMenuLabel>
+              <DropdownMenuItem
+                disabled={busy}
+                onSelect={() => void mergeWorktree()}
+                className="gap-2"
+              >
+                <GitMerge className="size-3.5 shrink-0 text-muted-foreground" />
+                <span>{t("composer.worktree.merge")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={busy}
+                onSelect={() => void discardWorktree()}
+                className="gap-2 text-destructive focus:text-destructive"
+              >
+                <Trash2 className="size-3.5 shrink-0" />
+                <span>{t("composer.worktree.discard")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void createWorktree()}
+            title={t("composer.worktree.create")}
+            aria-label={t("composer.worktree.create")}
+            className="flex size-7 items-center justify-center rounded-lg text-muted-foreground/75 transition-colors hover:bg-accent/70 hover:text-foreground disabled:opacity-50"
+          >
+            <GitBranch className="size-3.5" />
+          </button>
+        )
       ) : null}
     </div>
   );

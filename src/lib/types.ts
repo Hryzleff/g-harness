@@ -137,6 +137,9 @@ export type Session = {
   mcpIds: string[];
   projectId: string | null;
   goal?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  worktreeRepoRoot?: string | null;
   messageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -907,4 +910,13 @@ export type BundleImportSummary = {
 export type HandoffResult = {
   session: Session;
   brief: string;
+};
+
+export type WorktreeStatus = {
+  path: string;
+  branch: string;
+  baseBranch: string;
+  dirtyFiles: string[];
+  aheadCommits: number;
+  diffStat: string;
 };

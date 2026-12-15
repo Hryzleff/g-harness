@@ -541,9 +541,23 @@ pub fn delete_session(
     );
     state.bridge.clear(&session_id);
     state.bg_tasks.kill_session(&session_id);
+    let existing_session = state.db.get_session(&session_id).ok();
     state.pool.drop_session(&session_id);
 
     state.db.delete_session(&session_id)?;
+    if let Some(sess) = existing_session {
+        if let (Some(wt), Some(branch), Some(repo)) = (
+            sess.worktree_path.as_deref(),
+            sess.worktree_branch.as_deref(),
+            sess.worktree_repo_root.as_deref(),
+        ) {
+            let _ = crate::worktree::discard_worktree(
+                std::path::Path::new(repo),
+                std::path::Path::new(wt),
+                branch,
+            );
+        }
+    }
 
     // No spare may outlive the runtime tree this delete is about to remove: a
     // spare is a live process with its own agent dir, and killing every spare
@@ -1626,6 +1640,182 @@ pub fn truncate_session_from_message(
     Ok(deleted)
 }
 
+pub(crate) fn effective_project_folders(
+    session: &Session,
+    project: Option<&Project>,
+) -> Vec<String> {
+    if let Some(wt) = session
+        .worktree_path
+        .as_deref()
+        .filter(|path| std::path::Path::new(path).is_dir())
+    {
+        return vec![wt.to_string()];
+    }
+    project
+        .map(|project| project.folders.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn create_session_worktree(
+    state: State<'_, AppState>,
+    session_id: String,
+    branch_hint: Option<String>,
+) -> Result<Session, AppError> {
+    ensure_not_busy(&state.pool, &session_id)?;
+    let session = state.db.get_session(&session_id)?;
+    if session.worktree_path.is_some() {
+        return Err(AppError::Other(
+            "This session already has an active worktree".into(),
+        ));
+    }
+    let project_id = session
+        .project_id
+        .as_deref()
+        .ok_or_else(|| AppError::Other("Attach a project with a Git folder first".into()))?;
+    let project = state.db.project(project_id)?;
+    let repo_folder = project
+        .folders
+        .iter()
+        .find(|f| std::path::Path::new(f).is_dir())
+        .ok_or_else(|| AppError::Other("Project has no existing folder on disk".into()))?;
+
+    let info = crate::worktree::create_worktree(
+        std::path::Path::new(repo_folder),
+        &state.runtime_dir,
+        &session_id,
+        branch_hint.as_deref(),
+    )?;
+    state.pool.drop_session(&session_id);
+    state.db.set_session_worktree(
+        &session_id,
+        Some(&info.path),
+        Some(&info.branch),
+        Some(&info.repo_root),
+    )?;
+    let _ = state.db.log_audit(
+        Some(&session_id),
+        Some(project_id),
+        "worktree_created",
+        &format!("{} ({})", info.branch, info.path),
+    );
+    state.db.get_session(&session_id)
+}
+
+#[tauri::command]
+pub fn get_session_worktree_status(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<crate::worktree::WorktreeStatus>, AppError> {
+    let session = state.db.get_session(&session_id)?;
+    let (Some(wt), Some(repo)) = (
+        session.worktree_path.as_deref(),
+        session.worktree_repo_root.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    let base_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output();
+    let base_branch = base_output
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "main".to_string());
+    crate::worktree::worktree_status(std::path::Path::new(wt), &base_branch).map(Some)
+}
+
+#[tauri::command]
+pub fn merge_session_worktree(
+    state: State<'_, AppState>,
+    session_id: String,
+    commit_message: Option<String>,
+) -> Result<Session, AppError> {
+    ensure_not_busy(&state.pool, &session_id)?;
+    let session = state.db.get_session(&session_id)?;
+    let (Some(wt), Some(branch), Some(repo)) = (
+        session.worktree_path.as_deref(),
+        session.worktree_branch.as_deref(),
+        session.worktree_repo_root.as_deref(),
+    ) else {
+        return Err(AppError::Other(
+            "This session has no active worktree to merge".into(),
+        ));
+    };
+
+    let base_output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .map_err(|err| AppError::Other(format!("Failed to inspect base branch: {err}")))?;
+    let base_branch = String::from_utf8_lossy(&base_output.stdout)
+        .trim()
+        .to_string();
+    let base_branch = if base_branch.is_empty() || base_branch == "HEAD" {
+        "main".to_string()
+    } else {
+        base_branch
+    };
+
+    state.pool.drop_session(&session_id);
+    crate::worktree::merge_worktree(
+        std::path::Path::new(repo),
+        std::path::Path::new(wt),
+        branch,
+        &base_branch,
+        commit_message.as_deref(),
+    )?;
+    state
+        .db
+        .set_session_worktree(&session_id, None, None, None)?;
+    let _ = state.db.log_audit(
+        Some(&session_id),
+        session.project_id.as_deref(),
+        "worktree_merged",
+        &format!("{branch} -> {base_branch}"),
+    );
+    state.db.get_session(&session_id)
+}
+
+#[tauri::command]
+pub fn discard_session_worktree(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Session, AppError> {
+    ensure_not_busy(&state.pool, &session_id)?;
+    let session = state.db.get_session(&session_id)?;
+    let (Some(wt), Some(branch), Some(repo)) = (
+        session.worktree_path.as_deref(),
+        session.worktree_branch.as_deref(),
+        session.worktree_repo_root.as_deref(),
+    ) else {
+        return Err(AppError::Other(
+            "This session has no active worktree to discard".into(),
+        ));
+    };
+
+    state.pool.drop_session(&session_id);
+    crate::worktree::discard_worktree(
+        std::path::Path::new(repo),
+        std::path::Path::new(wt),
+        branch,
+    )?;
+    state
+        .db
+        .set_session_worktree(&session_id, None, None, None)?;
+    let _ = state.db.log_audit(
+        Some(&session_id),
+        session.project_id.as_deref(),
+        "worktree_discarded",
+        branch,
+    );
+    state.db.get_session(&session_id)
+}
+
 #[tauri::command]
 pub fn batch_dlp_folder(
     app: AppHandle,
@@ -2636,10 +2826,7 @@ pub async fn run_side_question(
     )?;
     let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
     let system_addendum = snapshot.system_prompt;
-    let project_folders = project
-        .as_ref()
-        .map(|project| project.folders.clone())
-        .unwrap_or_default();
+    let project_folders = effective_project_folders(&session, project.as_ref());
     let project_name = project.as_ref().map(|project| project.name.clone());
     let project_id = project.as_ref().map(|project| project.id.clone());
 
@@ -2720,10 +2907,7 @@ pub async fn run_oracle_question(
             .unwrap_or(&empty_overrides),
     )?;
     let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
-    let project_folders = project
-        .as_ref()
-        .map(|project| project.folders.clone())
-        .unwrap_or_default();
+    let project_folders = effective_project_folders(&session, project.as_ref());
     let project_id = project.as_ref().map(|project| project.id.clone());
     let history = recent_history(&db, &session_id)?;
     let runtime_dir = state.runtime_dir.clone();
@@ -2856,10 +3040,7 @@ pub async fn handoff_session(
             .unwrap_or(&empty_overrides),
     )?;
     let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
-    let project_folders = project
-        .as_ref()
-        .map(|project| project.folders.clone())
-        .unwrap_or_default();
+    let project_folders = effective_project_folders(&session, project.as_ref());
     let project_id = project.as_ref().map(|project| project.id.clone());
 
     let checkpoints = db.list_session_checkpoints(&session_id)?;
@@ -2988,7 +3169,12 @@ pub async fn send_prompt(
     // created, never at spawn time.
     let mcp_ids = session.mcp_ids.clone();
     let snapshot = customizations::build_session(&db, project.as_ref(), &mcp_ids)?;
-    let working_dir = snapshot.working_dir;
+    let working_dir = session
+        .worktree_path
+        .as_deref()
+        .filter(|path| std::path::Path::new(path).is_dir())
+        .map(std::path::PathBuf::from)
+        .or(snapshot.working_dir);
     // `/skill:` puts the active skill into *this turn's* prompt. It must not
     // touch the spawn-time context: that text is hashed into `ConfigRevision`
     // (`rules_text`), so a skill there would replace the process on the skill
@@ -3002,10 +3188,7 @@ pub async fn send_prompt(
     if let Some(focus) = learn_focus(&text) {
         prompt_text = learn::build_prompt(&db, &session, Some(focus.as_str()))?;
     }
-    let project_folders = project
-        .as_ref()
-        .map(|project| project.folders.clone())
-        .unwrap_or_default();
+    let project_folders = effective_project_folders(&session, project.as_ref());
 
     let servers = mcp_registry::active_servers(&db, &mcp_ids)?;
 

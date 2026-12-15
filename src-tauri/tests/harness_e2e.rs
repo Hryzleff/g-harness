@@ -2377,3 +2377,92 @@ fn explore_subagent_runs_isolated_readonly_and_returns_summary() {
         }
     }
 }
+
+#[test]
+fn repo_map_and_post_edit_json_diagnostics_e2e() {
+    let _guard = e2e_lock();
+    let extract_hash = |req: &Value, line_num: usize, line_text: &str| -> String {
+        let raw = serde_json::to_string(req).expect("request json");
+        let needle = format!("{line_num}:");
+        let suffix = format!("|{line_text}");
+        let mut offset = 0usize;
+        while let Some(pos) = raw[offset..].find(&needle) {
+            let start = offset + pos + needle.len();
+            if raw.len() >= start + 2 + suffix.len()
+                && raw[start + 2..start + 2 + suffix.len()] == suffix
+            {
+                let hh = &raw[start..start + 2];
+                if hh.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return hh.to_string();
+                }
+            }
+            offset = start;
+        }
+        panic!("missing hashline anchor for line {line_num} in {raw}");
+    };
+
+    let server = MockServer::start(move |index, request| match index {
+        0 => MockReply::tool("read", json!({ "path": "config.json" })),
+        1 => {
+            let h1 = extract_hash(request, 1, "{");
+            MockReply::tool(
+                "edit",
+                json!({
+                    "path": "config.json",
+                    "edits": [{ "op": "replace", "start": format!("1:{h1}"), "content": "{broken" }]
+                }),
+            )
+        }
+        _ => MockReply::text("diag-checked"),
+    });
+
+    let env = TestEnv::new("repomap-diag", &server);
+    let project = env.project("RepoMapDiag");
+    let mut session = env.session("auto", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("sample.rs"),
+        "pub fn important_symbol() {}\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.join("config.json"), "{\n  \"ok\": true\n}\n").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "edit config", Vec::new()))
+    };
+    assert_eq!(content.trim(), "diag-checked");
+
+    let requests = server.requests();
+    let sys = system_message(&requests[0]);
+    assert!(
+        sys.contains("## Repository symbol map") && sys.contains("important_symbol"),
+        "system prompt must contain repo map symbol: {sys}"
+    );
+
+    let results = tool_results(&env.session_jsonl(&session.id));
+    assert_eq!(
+        results.len(),
+        2,
+        "expected read + edit results: {results:#?}"
+    );
+    let edit_json = serde_json::to_string(&results[1]).unwrap();
+    assert!(
+        edit_json.contains("[Diagnostics for config.json:")
+            && edit_json.contains("JSON syntax error"),
+        "edit tool result must include inline JSON diagnostics: {edit_json}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("config.json")).unwrap(),
+        "{broken\n  \"ok\": true\n}\n"
+    );
+}

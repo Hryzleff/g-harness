@@ -55,6 +55,7 @@ import type {
   UpdateSkillInput,
   UsageAnalytics,
   VaultEntry,
+  WorktreeStatus,
 } from "./types";
 
 /**
@@ -475,6 +476,36 @@ export async function handoffSession(
     sessionId,
     focus: focus ?? null,
   });
+}
+
+export async function createSessionWorktree(
+  sessionId: string,
+  branchHint?: string | null,
+): Promise<Session> {
+  return call<Session>("create_session_worktree", {
+    sessionId,
+    branchHint: branchHint ?? null,
+  });
+}
+
+export async function getSessionWorktreeStatus(
+  sessionId: string,
+): Promise<WorktreeStatus | null> {
+  return call<WorktreeStatus | null>("get_session_worktree_status", { sessionId });
+}
+
+export async function mergeSessionWorktree(
+  sessionId: string,
+  commitMessage?: string | null,
+): Promise<Session> {
+  return call<Session>("merge_session_worktree", {
+    sessionId,
+    commitMessage: commitMessage ?? null,
+  });
+}
+
+export async function discardSessionWorktree(sessionId: string): Promise<Session> {
+  return call<Session>("discard_session_worktree", { sessionId });
 }
 
 export async function truncateSessionFromMessage(

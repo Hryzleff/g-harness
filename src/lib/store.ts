@@ -476,6 +476,9 @@ type AppStore = {
   refreshContextPreview: () => Promise<void>;
   compactContext: () => Promise<void>;
   handoffSession: (focus?: string) => Promise<void>;
+  createWorktree: (branchHint?: string) => Promise<void>;
+  mergeWorktree: (commitMessage?: string) => Promise<void>;
+  discardWorktree: () => Promise<void>;
   insertTemplate: (template: PromptTemplate) => void;
 };
 
@@ -1013,6 +1016,54 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({ handoffPending: false });
       toast.error(t("store.handoffError"), {
         id: toastId,
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  createWorktree: async (branchHint) => {
+    const session = await ensureSession(get, set);
+    if (!session || get().isSessionBusy(session.id)) return;
+    try {
+      const updated = await api.createSessionWorktree(session.id, branchHint);
+      set({
+        sessions: get().sessions.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      toast.success(t("store.worktreeCreated", { branch: updated.worktreeBranch ?? "" }));
+    } catch (error) {
+      toast.error(t("store.worktreeCreateError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  mergeWorktree: async (commitMessage) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || get().isSessionBusy(sessionId)) return;
+    try {
+      const updated = await api.mergeSessionWorktree(sessionId, commitMessage);
+      set({
+        sessions: get().sessions.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      toast.success(t("store.worktreeMerged"));
+    } catch (error) {
+      toast.error(t("store.worktreeMergeError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  discardWorktree: async () => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || get().isSessionBusy(sessionId)) return;
+    try {
+      const updated = await api.discardSessionWorktree(sessionId);
+      set({
+        sessions: get().sessions.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      toast.success(t("store.worktreeDiscarded"));
+    } catch (error) {
+      toast.error(t("store.worktreeDiscardError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2228,6 +2279,12 @@ export const useApp = create<AppStore>()((set, get) => ({
         }
         set({ draft: "" });
         await get().startPlanTurn(planArg);
+        return;
+      }
+      const worktreeArg = slashArgument(baseText, "worktree");
+      if (worktreeArg !== null) {
+        set({ draft: "" });
+        await get().createWorktree(worktreeArg || undefined);
         return;
       }
     }

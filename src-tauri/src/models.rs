@@ -137,6 +137,12 @@ pub struct Session {
     pub project_id: Option<String>,
     #[serde(default)]
     pub goal: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub worktree_repo_root: Option<String>,
     pub message_count: i64,
     pub created_at: String,
     pub updated_at: String,

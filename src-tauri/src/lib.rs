@@ -7,6 +7,7 @@ mod commands;
 mod connections;
 mod customizations;
 mod db;
+mod diagnostics;
 mod error;
 mod event_batcher;
 mod export;
@@ -26,6 +27,7 @@ mod pi_bridge;
 mod pi_pool;
 mod provider_presets;
 mod proxy_env;
+mod repo_map;
 mod runtime_guard;
 mod sandbox;
 mod scheduler;
@@ -35,6 +37,7 @@ mod shell_env;
 mod skills;
 mod slash;
 mod smart_dlp;
+mod worktree;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -165,6 +168,10 @@ pub fn run() {
             commands::fork_session,
             commands::handoff_session,
             commands::truncate_session_from_message,
+            commands::create_session_worktree,
+            commands::get_session_worktree_status,
+            commands::merge_session_worktree,
+            commands::discard_session_worktree,
             commands::batch_dlp_folder,
             commands::get_usage_analytics,
             commands::get_desktop_notifications,

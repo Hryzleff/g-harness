@@ -564,6 +564,21 @@ function blocked(reason: string) {
   return { block: true, reason };
 }
 
+async function fetchPostEditDiagnostics(fullPath: string): Promise<string | null> {
+  try {
+    const data = (await callBgIpc(
+      { action: "diagnostics", path: fullPath },
+      6_000,
+    )) as { diagnostics?: unknown } | null;
+    if (data && typeof data.diagnostics === "string" && data.diagnostics.trim().length > 0) {
+      return data.diagnostics.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function callBgIpc(payload: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
   const rawPort = process.env[BG_PORT_ENV];
   const token = process.env[BG_TOKEN_ENV];
@@ -905,14 +920,19 @@ export default function (pi: ExtensionAPI) {
         throw new Error(applied.error);
       }
       writeFileSync(fullPath, applied.content, "utf8");
+      const diag = await fetchPostEditDiagnostics(fullPath);
+      const baseText = `Edited ${params.path} (${params.edits.length} edit(s)). Updated anchors:\n${applied.preview}`;
+      const text = diag
+        ? `${baseText}\n\n[Diagnostics for ${params.path}:\n${diag}\n]`
+        : baseText;
       return {
         content: [
           {
             type: "text",
-            text: `Edited ${params.path} (${params.edits.length} edit(s)). Updated anchors:\n${applied.preview}`,
+            text,
           },
         ],
-        details: { path: params.path, edits: params.edits.length },
+        details: { path: params.path, edits: params.edits.length, diagnostics: diag },
       };
     },
   });

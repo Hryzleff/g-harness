@@ -457,6 +457,15 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             argument_hint: Some("<task>".into()),
             path: None,
         },
+        SlashCommand {
+            name: "worktree".into(),
+            description: "Isolate this chat in a dedicated Git worktree branch for parallel work"
+                .into(),
+            source: "Builtin".into(),
+            kind: "builtin".into(),
+            argument_hint: Some("[branch-name]".into()),
+            path: None,
+        },
     ];
 
     for file in scan_dir(&global_prompts_dir(db.config_dir())) {
@@ -758,7 +767,11 @@ mod tests {
     fn oracle_and_plan_are_builtin_slash_commands() {
         let db = Db::open_in_memory().expect("db");
         let commands = list(&db, None).expect("list");
-        for (name, hint) in [("oracle", "<question>"), ("plan", "<task>")] {
+        for (name, hint) in [
+            ("oracle", "<question>"),
+            ("plan", "<task>"),
+            ("worktree", "[branch-name]"),
+        ] {
             let cmd = commands
                 .iter()
                 .find(|command| command.name == name)
