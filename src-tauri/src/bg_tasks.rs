@@ -372,10 +372,13 @@ impl BgTaskManager {
         let pid = child.id();
         let job = crate::os_sandbox::ProcessJob::new().ok().map(|j| {
             if let Some(p) = pid {
-                let _ = j.assign_pid(p);
+                if let Err(err) = j.assign_pid(p) {
+                    eprintln!("[bg_tasks] assign_pid({p}) failed: {err}");
+                }
             }
             Arc::new(j)
         });
+        let monitor_job = job.clone();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -428,6 +431,7 @@ impl BgTaskManager {
                     owned_task_id,
                     child,
                     pid,
+                    monitor_job,
                     stdout,
                     stderr,
                     policy,
@@ -446,6 +450,7 @@ impl BgTaskManager {
         task_id: String,
         mut child: tokio::process::Child,
         pid: Option<u32>,
+        job: Option<Arc<crate::os_sandbox::ProcessJob>>,
         stdout: Option<tokio::process::ChildStdout>,
         stderr: Option<tokio::process::ChildStderr>,
         policy: MaskingPolicy,
@@ -478,6 +483,9 @@ impl BgTaskManager {
                 biased;
                 _ = &mut kill_rx, if !killed => {
                     killed = true;
+                    if let Some(job) = job.as_ref() {
+                        job.terminate();
+                    }
                     terminate_process_tree(pid, &mut child).await;
                 }
                 maybe_chunk = chunk_rx.recv(), if !streams_closed => {
@@ -603,12 +611,12 @@ impl BgTaskManager {
             let job = record.job.take();
             (record.task.clone(), tx, record.task.pid, job)
         };
+        if let Some(job) = job.as_ref() {
+            job.terminate();
+        }
         if let Some(tx) = kill_tx {
             let _ = tx.send(());
         } else if task.status == BgTaskStatus::Running {
-            if let Some(job) = job.as_ref() {
-                job.terminate();
-            }
             if let Some(pid) = pid {
                 kill_process_tree_sync(pid);
             }
@@ -680,9 +688,58 @@ impl BgTaskManager {
     }
 }
 
+#[cfg(windows)]
+fn resolve_windows_bash() -> Option<std::path::PathBuf> {
+    if let Some(explicit) = std::env::var_os("PI_BASH").filter(|s| !s.is_empty()) {
+        let candidate = std::path::PathBuf::from(explicit);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    for fixed in [
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ] {
+        let candidate = std::path::PathBuf::from(fixed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(local).join(r"Programs\Git\bin\bash.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let lower = dir.to_string_lossy().to_ascii_lowercase();
+            if lower.contains(r"\system32") || lower.contains(r"\windowsapps") {
+                continue;
+            }
+            let candidate = dir.join("bash.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
 fn build_shell_command(command: &str) -> Command {
     #[cfg(windows)]
     {
+        if let Some(bash) = resolve_windows_bash() {
+            let mut cmd = Command::new(bash);
+            cmd.arg("-c").arg(command);
+            cmd.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
+            return cmd;
+        }
         let mut cmd = Command::new("cmd");
         cmd.arg("/C").arg(command);
         cmd.creation_flags(crate::pi_pool::CREATE_NO_WINDOW);
@@ -693,6 +750,18 @@ fn build_shell_command(command: &str) -> Command {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command);
         cmd
+    }
+}
+
+#[cfg(test)]
+fn uses_posix_shell() -> bool {
+    #[cfg(windows)]
+    {
+        resolve_windows_bash().is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 
@@ -861,10 +930,11 @@ mod tests {
         .await;
         assert_eq!(bad["ok"], false);
 
-        #[cfg(windows)]
-        let sleep_cmd = "ping -n 30 127.0.0.1 >nul";
-        #[cfg(not(windows))]
-        let sleep_cmd = "sleep 30";
+        let sleep_cmd = if uses_posix_shell() {
+            "sleep 30"
+        } else {
+            "ping -n 30 127.0.0.1 >nul"
+        };
 
         let started = send_ipc(
             port,
@@ -946,10 +1016,11 @@ mod tests {
         std::env::set_var("OPENAI_API_KEY", "sk-canary-bg-strip");
         std::env::set_var("G_HARNESS_BG_TOKEN", "bg-canary-token");
 
-        #[cfg(windows)]
-        let cmd = "echo KEY=%OPENAI_API_KEY% TOK=%G_HARNESS_BG_TOKEN%";
-        #[cfg(not(windows))]
-        let cmd = "echo KEY=$OPENAI_API_KEY TOK=$G_HARNESS_BG_TOKEN";
+        let cmd = if uses_posix_shell() {
+            "echo KEY=$OPENAI_API_KEY TOK=$G_HARNESS_BG_TOKEN"
+        } else {
+            "echo KEY=%OPENAI_API_KEY% TOK=%G_HARNESS_BG_TOKEN%"
+        };
 
         let _task = manager
             .start_task("sess-env", cmd, Some("Env check"), None)
@@ -971,5 +1042,49 @@ mod tests {
         }
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("G_HARNESS_BG_TOKEN");
+    }
+
+    #[tokio::test]
+    async fn task_honors_requested_cwd() {
+        let db = test_db();
+        let workspace = std::env::temp_dir().join(format!("gh-bg-cwd-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("cwd-marker.txt"), "tetris-ready").unwrap();
+
+        let (manager, _listener) = BgTaskManager::bind(db, Arc::new(|_| {})).unwrap();
+        let cmd = if uses_posix_shell() {
+            "cat cwd-marker.txt"
+        } else {
+            "type cwd-marker.txt"
+        };
+        manager
+            .start_task(
+                "sess-cwd",
+                cmd,
+                Some("Marker check"),
+                Some(&workspace.display().to_string()),
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let list = manager.list_for_session("sess-cwd");
+            if list
+                .first()
+                .is_some_and(|t| t.status != BgTaskStatus::Running)
+            {
+                assert_eq!(list[0].status, BgTaskStatus::Done, "{}", list[0].output);
+                assert!(
+                    list[0].output.contains("tetris-ready"),
+                    "task did not run inside requested cwd: {}",
+                    list[0].output
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "cwd check task did not finish");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 }

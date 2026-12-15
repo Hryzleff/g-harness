@@ -88,6 +88,23 @@ fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Strips the Windows `\\?\` / `\\?\UNC\` verbatim path prefix produced by
+/// `std::fs::canonicalize` so child processes (e.g. `cmd.exe`) and UI diffs
+/// see normal OS paths. Containment checks still run on canonical paths first.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Validates and canonicalizes a task working directory:
 /// - `cwd` must exist and be a directory.
 /// - `cwd` must not lie inside any `deny_root`, nor contain any `deny_root` as a
@@ -138,7 +155,7 @@ pub fn validate_task_cwd(
         }
     }
 
-    Ok(canon_cwd)
+    Ok(strip_verbatim_prefix(&canon_cwd))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -469,7 +486,15 @@ mod tests {
         let deny_roots = vec![agent_dir.clone(), db_file];
 
         let valid = validate_task_cwd(&sub_dir, &write_roots, &deny_roots).unwrap();
-        assert_eq!(valid, std::fs::canonicalize(&sub_dir).unwrap());
+        assert_eq!(
+            valid,
+            strip_verbatim_prefix(&std::fs::canonicalize(&sub_dir).unwrap())
+        );
+        assert!(
+            !valid.to_string_lossy().starts_with(r"\\?\"),
+            "verbatim prefix leaked: {}",
+            valid.display()
+        );
 
         assert!(matches!(
             validate_task_cwd(&outside_dir, &write_roots, &deny_roots),

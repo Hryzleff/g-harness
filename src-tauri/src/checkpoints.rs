@@ -425,7 +425,9 @@ pub fn compute_turn_changes(
     let mut changes = Vec::new();
     for path in all_paths {
         let label = display_label(path, &canon_roots);
-        let path_str = path.to_string_lossy().into_owned();
+        let path_str = crate::os_sandbox::strip_verbatim_prefix(path)
+            .to_string_lossy()
+            .into_owned();
 
         match (before.get(path), after.get(path)) {
             (None, Some(after_text)) => {
@@ -480,9 +482,8 @@ fn display_label(path: &Path, canon_roots: &[PathBuf]) -> String {
         }
     }
 
-    let raw = path.to_string_lossy();
-    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    trimmed.replace('\\', "/")
+    let clean = crate::os_sandbox::strip_verbatim_prefix(path);
+    clean.to_string_lossy().replace('\\', "/")
 }
 
 /// Restores or removes files recorded in `changes`, failing closed if any target
@@ -743,6 +744,11 @@ mod tests {
             .find(|c| c.path.ends_with("mod.txt"))
             .unwrap();
         assert!(mod_change.existed_before);
+        assert!(
+            !mod_change.path.starts_with(r"\\?\"),
+            "verbatim prefix leaked into FileChange.path: {}",
+            mod_change.path
+        );
         assert!(mod_change.diff.contains("--- a/mod.txt"));
         assert!(mod_change.diff.contains("-before line\n+after line\n"));
 
