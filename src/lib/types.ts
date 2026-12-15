@@ -608,6 +608,8 @@ export type Bootstrap = {
   activeConnectionId: string;
   activeModelId: string;
   btwModelId: string;
+  fastModelSpec: string;
+  oracleModelSpec: string;
   truncateHeadLines: number;
   truncateTailLines: number;
   warmSpare: boolean;

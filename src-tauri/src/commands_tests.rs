@@ -1819,3 +1819,47 @@ fn import_mcp_json_rejects_malformed_and_accepts_an_empty_map() {
     assert!(error.to_string().contains("broken"), "{error}");
     assert!(db.mcp_servers().expect("servers").is_empty());
 }
+
+#[test]
+fn resolve_role_model_handles_unset_valid_and_deleted_connections() {
+    let db = Db::open_in_memory().expect("db");
+    let conn = db
+        .upsert_model_connection(&ModelConnectionInput {
+            id: None,
+            name: "Fast Conn".into(),
+            provider: "custom".into(),
+            protocol: "openai-completions".into(),
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            api_key: Some("k".into()),
+            models: vec!["fast-1".into(), "fast-2".into()],
+            default_model_id: Some("fast-1".into()),
+            context_window: None,
+        })
+        .expect("insert conn");
+
+    // Unset -> falls back to session connection/model
+    assert_eq!(
+        resolve_role_model(&db, "fast_model", "sess-conn", "sess-model").unwrap(),
+        ("sess-conn".to_string(), "sess-model".to_string())
+    );
+
+    // Valid conn::model
+    save_role_model_spec(
+        &db,
+        "fast_model",
+        "fast_model_updated",
+        &format!("{}::fast-2", conn.id),
+    )
+    .expect("save fast model");
+    assert_eq!(
+        resolve_role_model(&db, "fast_model", "sess-conn", "sess-model").unwrap(),
+        (conn.id.clone(), "fast-2".to_string())
+    );
+
+    // Deleted connection -> cleanly falls back to session connection/model
+    db.delete_model_connection(&conn.id).expect("delete conn");
+    assert_eq!(
+        resolve_role_model(&db, "fast_model", "sess-conn", "sess-model").unwrap(),
+        ("sess-conn".to_string(), "sess-model".to_string())
+    );
+}

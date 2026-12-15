@@ -1,4 +1,9 @@
-import type { ExtensionAPI, UpdateStepsInput } from "@earendil-works/pi-coding-agent";
+import type {
+  ContextMessage,
+  ExtensionAPI,
+  ToolResultContent,
+  UpdateStepsInput,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -10,6 +15,10 @@ const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
 const RUN_BG_TASK_TOOL = "run_background_task";
 const MANAGE_BG_TASK_TOOL = "manage_background_task";
+const EXPLORE_TOOL = "explore";
+const ASK_ORACLE_TOOL = "ask_oracle";
+const SUBAGENT_TOOLS = new Set([EXPLORE_TOOL, ASK_ORACLE_TOOL]);
+const SUBAGENT_DEPTH_ENV = "G_HARNESS_SUBAGENT_DEPTH";
 const BASH_TOOLS = new Set(["bash", RUN_BG_TASK_TOOL]);
 const CODEMODE_TOOL = "codemode";
 const BG_PORT_ENV = "G_HARNESS_BG_PORT";
@@ -38,6 +47,83 @@ export const LOOP_DETECTOR_NUDGE =
   "[Loop detector: repeated failures or edits on the same target without progress — stop repeating the same action, inspect the error/file carefully, and change your strategy.]";
 export const PRE_COMPLETION_VERIFICATION_NUDGE =
   "[Verification gate: all checklist steps were closed after modifying files without running a bash verification command (tests/build/lint). Verify your changes before reporting done, or confirm no automated check applies.]";
+
+export const OBSERVATION_KEEP_RECENT = 6;
+export const OBSERVATION_MIN_CHARS = 800;
+export const OBSERVATION_HEAD_LINES = 4;
+export const OBSERVATION_TAIL_LINES = 2;
+const OBSERVATION_MASK_PREFIX = "[Observation masked:";
+const OBSERVATION_EXEMPT_TOOLS = new Set(["update_steps", EXPLORE_TOOL, ASK_ORACLE_TOOL]);
+
+function extractMessageText(content: ToolResultContent[] | string | undefined): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text ?? "")
+    .join("\n");
+}
+
+function buildMaskedObservation(toolName: string, text: string): string {
+  const lines = text.split(/\r?\n/);
+  const head = lines.slice(0, OBSERVATION_HEAD_LINES);
+  const tail = lines.length > OBSERVATION_HEAD_LINES
+    ? lines.slice(Math.max(OBSERVATION_HEAD_LINES, lines.length - OBSERVATION_TAIL_LINES))
+    : [];
+  const omitted = Math.max(0, lines.length - head.length - tail.length);
+  const header = `${OBSERVATION_MASK_PREFIX} ${toolName} output (${lines.length} lines / ${text.length} chars; ${omitted} middle lines omitted — re-read if exact details are needed)]`;
+  return tail.length > 0
+    ? [header, ...head, "...", ...tail].join("\n")
+    : [header, ...head].join("\n");
+}
+
+/**
+ * Collapses bulky tool results older than `OBSERVATION_KEEP_RECENT` before
+ * sending messages to the model so stale tool logs do not crowd out active reasoning.
+ */
+export function maskOldObservations<T extends ContextMessage>(messages: T[]): {
+  messages: T[];
+  maskedCount: number;
+} {
+  const toolResultIndices: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    if (messages[i]?.role === "toolResult") {
+      toolResultIndices.push(i);
+    }
+  }
+  if (toolResultIndices.length <= OBSERVATION_KEEP_RECENT) {
+    return { messages, maskedCount: 0 };
+  }
+
+  const candidates = toolResultIndices.slice(0, toolResultIndices.length - OBSERVATION_KEEP_RECENT);
+  let cloned: T[] | null = null;
+  let maskedCount = 0;
+
+  for (const idx of candidates) {
+    const msg = messages[idx];
+    const toolName = typeof msg.toolName === "string" && msg.toolName ? msg.toolName : "tool";
+    if (OBSERVATION_EXEMPT_TOOLS.has(toolName)) continue;
+
+    const text = extractMessageText(msg.content);
+    if (text.length < OBSERVATION_MIN_CHARS || text.startsWith(OBSERVATION_MASK_PREFIX)) {
+      continue;
+    }
+
+    const condensed = buildMaskedObservation(toolName, text);
+    if (!cloned) cloned = [...messages];
+    const nextContent =
+      typeof msg.content === "string"
+        ? condensed
+        : [
+            { type: "text", text: condensed },
+            ...(Array.isArray(msg.content) ? msg.content.filter((block) => block.type !== "text") : []),
+          ];
+    cloned[idx] = { ...msg, content: nextContent };
+    maskedCount += 1;
+  }
+
+  return { messages: cloned ?? messages, maskedCount };
+}
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -478,7 +564,7 @@ function blocked(reason: string) {
   return { block: true, reason };
 }
 
-function callBgIpc(payload: Record<string, unknown>): Promise<unknown> {
+function callBgIpc(payload: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
   const rawPort = process.env[BG_PORT_ENV];
   const token = process.env[BG_TOKEN_ENV];
   const port = rawPort ? Number.parseInt(rawPort, 10) : NaN;
@@ -503,8 +589,8 @@ function callBgIpc(payload: Record<string, unknown>): Promise<unknown> {
       else resolve(data);
     };
 
-    socket.setTimeout(10_000, () => {
-      finish(new Error("Background task IPC timed out"));
+    socket.setTimeout(timeoutMs, () => {
+      finish(new Error("Host IPC timed out"));
     });
     socket.on("error", (err) => finish(err));
     socket.on("connect", () => {
@@ -594,6 +680,11 @@ export default function (pi: ExtensionAPI) {
   let mutatedFiles = new Set<string>();
   let verifiedAfterMutation = false;
   let verificationGateFired = false;
+
+  pi.on("context", (event) => {
+    const res = maskOldObservations(event.messages ?? []);
+    return res.maskedCount > 0 ? { messages: res.messages } : undefined;
+  });
 
   pi.on("agent_start", () => {
     checklist = [];
@@ -957,6 +1048,71 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  if (!process.env[SUBAGENT_DEPTH_ENV]) {
+    pi.registerTool<{ query: string; focus_paths?: string[] }>({
+      name: EXPLORE_TOOL,
+      label: "Explore codebase",
+      description:
+        "Launch an isolated read-only Explorer subagent to search files/symbols and return a concise summary without cluttering this conversation context.",
+      promptSnippet: "Delegate read-only multi-file exploration to an isolated subagent",
+      promptGuidelines: [
+        "Use explore for open-ended multi-file discovery instead of running many broad grep/read calls in the main thread.",
+      ],
+      parameters: Type.Object({
+        query: Type.String({ description: "What to find or trace across the codebase" }),
+        focus_paths: Type.Optional(
+          Type.Array(Type.String(), { description: "Optional folder or file paths to focus on" }),
+        ),
+      }),
+      async execute(_toolCallId, params) {
+        const focus =
+          Array.isArray(params.focus_paths) && params.focus_paths.length > 0
+            ? `Focus paths: ${params.focus_paths.join(", ")}`
+            : undefined;
+        const data = (await callBgIpc(
+          {
+            action: "subagent",
+            role: "explore",
+            prompt: params.query,
+            context: focus,
+          },
+          180_000,
+        )) as { role: string; modelId: string; answer: string };
+        return {
+          content: [{ type: "text", text: data.answer }],
+          details: data,
+        };
+      },
+    });
+
+    pi.registerTool<{ question: string; context?: string }>({
+      name: ASK_ORACLE_TOOL,
+      label: "Ask Oracle",
+      description:
+        "Consult the isolated read-only Oracle reasoning subagent for deep architectural analysis, root-cause debugging, or edge-case review.",
+      promptSnippet: "Consult the Oracle reasoning subagent for hard architectural or debugging questions",
+      parameters: Type.Object({
+        question: Type.String({ description: "Specific architectural or debugging question for the Oracle" }),
+        context: Type.Optional(Type.String({ description: "Relevant symptoms, hypotheses, or file paths" })),
+      }),
+      async execute(_toolCallId, params) {
+        const data = (await callBgIpc(
+          {
+            action: "subagent",
+            role: "oracle",
+            prompt: params.question,
+            context: params.context,
+          },
+          180_000,
+        )) as { role: string; modelId: string; answer: string };
+        return {
+          content: [{ type: "text", text: data.answer }],
+          details: data,
+        };
+      },
+    });
+  }
+
   function checkPaths(
     toolName: string,
     input: Record<string, unknown>,
@@ -1047,7 +1203,8 @@ export default function (pi: ExtensionAPI) {
 
     if (mode === "auto") return undefined;
 
-    const isRead = READ_TOOLS.has(toolName) || isOfficeReadTool(toolName);
+    const isRead =
+      READ_TOOLS.has(toolName) || isOfficeReadTool(toolName) || SUBAGENT_TOOLS.has(toolName);
     const memory = isMemoryTool(toolName);
 
     if (mode === "smart" && (isRead || memory || toolName === MANAGE_BG_TASK_TOOL)) {

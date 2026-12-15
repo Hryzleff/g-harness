@@ -542,6 +542,14 @@ export async function setBtwModel(modelId: string): Promise<void> {
   await call<void>("set_btw_model", { modelId });
 }
 
+export async function setFastModel(spec: string): Promise<void> {
+  await call<void>("set_fast_model", { spec });
+}
+
+export async function setOracleModel(spec: string): Promise<void> {
+  await call<void>("set_oracle_model", { spec });
+}
+
 export async function setTruncation(headLines: number, tailLines: number): Promise<void> {
   await call<void>("set_truncation", { headLines, tailLines });
 }
@@ -716,6 +724,13 @@ export async function runSideQuestion(
   question: string,
 ): Promise<SideQuestion> {
   return call<SideQuestion>("run_side_question", { sessionId, question });
+}
+
+export async function runOracleQuestion(
+  sessionId: string,
+  question: string,
+): Promise<SideQuestion> {
+  return call<SideQuestion>("run_oracle_question", { sessionId, question });
 }
 
 export async function onPiEvents(

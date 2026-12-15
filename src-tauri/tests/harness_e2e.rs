@@ -413,6 +413,7 @@ impl TestEnv {
         let (bg_tasks, bg_listener) =
             g_harness_lib::test_support::BgTaskManager::bind(db.clone(), Arc::new(|_| {}))
                 .expect("bg tasks");
+        bg_tasks.set_runtime_dir(runtime_dir.clone());
         tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
         app.manage(AppState {
             db: db.clone(),
@@ -2287,4 +2288,92 @@ fn hashline_read_and_edit_roundtrip_and_stale_anchor_rejection() {
         std::fs::read_to_string(&target).unwrap(),
         "ALPHA\r\nbeta\r\ninserted\r\ngamma\r\n"
     );
+}
+
+#[test]
+fn explore_subagent_runs_isolated_readonly_and_returns_summary() {
+    let _guard = e2e_lock();
+    let subagent_tools_seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let subagent_tools_ref = subagent_tools_seen.clone();
+
+    let server = MockServer::start(move |_index, request| {
+        let system = system_message(request);
+        let has_tool_result = request
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|msgs| {
+                msgs.iter()
+                    .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+            })
+            .unwrap_or(false);
+
+        if system.contains("Explorer Subagent Mode") {
+            let names = request_tool_names(request);
+            subagent_tools_ref.lock().unwrap().push(names);
+            if !has_tool_result {
+                MockReply::tool("read", json!({ "path": "note.txt" }))
+            } else {
+                let raw = serde_json::to_string(request).unwrap_or_default();
+                if raw.contains("marker-42") {
+                    MockReply::text("found-marker-42")
+                } else {
+                    MockReply::text("marker-missing")
+                }
+            }
+        } else if !has_tool_result {
+            MockReply::tool("explore", json!({ "query": "find marker" }))
+        } else {
+            MockReply::text("main-got-summary")
+        }
+    });
+
+    let env = TestEnv::new("explore-subagent", &server);
+    let project = env.project("Explore");
+    let mut session = env.session("smart", "medium", Some(&project.id));
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("note.txt"), "secret-note: marker-42").unwrap();
+    env.db
+        .add_project_folder(&project.id, &workspace.display().to_string())
+        .unwrap();
+    session = env.db.get_session(&session.id).unwrap();
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "locate marker", Vec::new()))
+    };
+    assert_eq!(content.trim(), "main-got-summary");
+
+    let results = tool_results(&env.session_jsonl(&session.id));
+    assert_eq!(
+        results.len(),
+        1,
+        "expected 1 explore tool call: {results:#?}"
+    );
+    assert_eq!(
+        results[0].get("isError").and_then(Value::as_bool),
+        Some(false),
+        "explore failed: {:#?}",
+        results[0]
+    );
+    let explore_text = serde_json::to_string(&results[0]).unwrap();
+    assert!(
+        explore_text.contains("found-marker-42"),
+        "main agent must receive subagent summary: {explore_text}"
+    );
+
+    let seen = subagent_tools_seen.lock().unwrap();
+    assert!(!seen.is_empty(), "subagent must have reached loopback mock");
+    for tool_list in seen.iter() {
+        for forbidden in ["edit", "write", "bash", "explore", "ask_oracle"] {
+            assert!(
+                !tool_list.iter().any(|t| t == forbidden),
+                "readonly subagent must never expose {forbidden}: {tool_list:?}"
+            );
+        }
+    }
 }

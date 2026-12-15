@@ -56,6 +56,14 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
                 .any(|connection| &connection.id == id)
         })
         .unwrap_or_default();
+    let fast_model_spec = sanitize_role_model_spec(
+        state.db.get_setting("fast_model")?.as_deref(),
+        &model_connections,
+    );
+    let oracle_model_spec = sanitize_role_model_spec(
+        state.db.get_setting("oracle_model")?.as_deref(),
+        &model_connections,
+    );
     let truncate_head_lines = state
         .db
         .get_setting("truncate_head_lines")?
@@ -93,6 +101,8 @@ pub fn get_bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, AppError> 
         active_connection_id,
         active_model_id,
         btw_model_id,
+        fast_model_spec,
+        oracle_model_spec,
         truncate_head_lines,
         truncate_tail_lines,
         warm_spare,
@@ -1890,6 +1900,100 @@ pub fn set_btw_model(state: State<'_, AppState>, model_id: String) -> Result<(),
         .log_audit(None, None, "btw_model_updated", model_id)
 }
 
+fn sanitize_role_model_spec(raw: Option<&str>, connections: &[ModelConnection]) -> String {
+    let Some(spec) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let (conn_id, model_id) = match spec.split_once("::") {
+        Some((c, m)) => (c.trim(), m.trim()),
+        None => (spec, ""),
+    };
+    let Some(conn) = connections.iter().find(|c| c.id == conn_id) else {
+        return String::new();
+    };
+    if model_id.is_empty() {
+        return conn.id.clone();
+    }
+    if conn.models.iter().any(|m| m == model_id) {
+        format!("{}::{model_id}", conn.id)
+    } else if let Some(fallback) = conn
+        .default_model_id
+        .as_deref()
+        .or_else(|| conn.models.first().map(String::as_str))
+    {
+        format!("{}::{fallback}", conn.id)
+    } else {
+        String::new()
+    }
+}
+
+pub(crate) fn resolve_role_model(
+    db: &crate::db::Db,
+    setting_key: &str,
+    fallback_conn: &str,
+    fallback_model: &str,
+) -> Result<(String, String), AppError> {
+    let Some(raw) = db.get_setting(setting_key)? else {
+        return Ok((fallback_conn.to_string(), fallback_model.to_string()));
+    };
+    let spec = raw.trim();
+    if spec.is_empty() {
+        return Ok((fallback_conn.to_string(), fallback_model.to_string()));
+    }
+    let (conn_id, model_id) = match spec.split_once("::") {
+        Some((c, m)) => (c.trim(), m.trim()),
+        None => (spec, ""),
+    };
+    let Ok(conn) = db.model_connection(conn_id) else {
+        return Ok((fallback_conn.to_string(), fallback_model.to_string()));
+    };
+    let resolved_model = if !model_id.is_empty() && conn.models.iter().any(|m| m == model_id) {
+        model_id.to_string()
+    } else if let Some(m) = conn
+        .default_model_id
+        .clone()
+        .or_else(|| conn.models.first().cloned())
+    {
+        m
+    } else {
+        return Ok((fallback_conn.to_string(), fallback_model.to_string()));
+    };
+    Ok((conn.id, resolved_model))
+}
+
+fn save_role_model_spec(
+    db: &crate::db::Db,
+    setting_key: &str,
+    audit_kind: &str,
+    spec: &str,
+) -> Result<(), AppError> {
+    let spec = spec.trim();
+    if !spec.is_empty() {
+        let (conn_id, model_id) = match spec.split_once("::") {
+            Some((c, m)) => (c.trim(), m.trim()),
+            None => (spec, ""),
+        };
+        let conn = db
+            .model_connection(conn_id)
+            .map_err(|_| AppError::Other("Model connection not found".into()))?;
+        if !model_id.is_empty() && !conn.models.iter().any(|m| m == model_id) {
+            return Err(AppError::Other("Model not found in connection".into()));
+        }
+    }
+    db.set_setting(setting_key, spec)?;
+    db.log_audit(None, None, audit_kind, spec)
+}
+
+#[tauri::command]
+pub fn set_fast_model(state: State<'_, AppState>, spec: String) -> Result<(), AppError> {
+    save_role_model_spec(&state.db, "fast_model", "fast_model_updated", &spec)
+}
+
+#[tauri::command]
+pub fn set_oracle_model(state: State<'_, AppState>, spec: String) -> Result<(), AppError> {
+    save_role_model_spec(&state.db, "oracle_model", "oracle_model_updated", &spec)
+}
+
 #[tauri::command]
 pub fn set_truncation(
     state: State<'_, AppState>,
@@ -2568,6 +2672,97 @@ pub async fn run_side_question(
             "masked": masked.count,
             "project": project_name,
             "mode": "rpc"
+        })
+        .to_string(),
+    );
+    Ok(side)
+}
+
+#[tauri::command]
+pub async fn run_oracle_question(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    question: String,
+) -> Result<SideQuestion, AppError> {
+    let db = state.db.clone();
+    let session = db.get_session(&session_id)?;
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+    let masking_policy = db.project_masking(session.project_id.as_deref())?;
+    let masked = mask_for_session(
+        &app,
+        &db,
+        &state.config_dir,
+        &session_id,
+        question.trim(),
+        &masking_policy,
+    )
+    .await?;
+    let question = masked.text.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Other("Empty oracle question".into()));
+    }
+    let (oracle_connection_id, oracle_model_id) = resolve_role_model(
+        &db,
+        "oracle_model",
+        &session.connection_id,
+        &session.model_id,
+    )?;
+    let empty_overrides = std::collections::BTreeMap::new();
+    let builtin_policy = builtin::policy_for(
+        &db,
+        project
+            .as_ref()
+            .map(|project| &project.builtin_overrides)
+            .unwrap_or(&empty_overrides),
+    )?;
+    let snapshot = customizations::build_session(&db, project.as_ref(), &[])?;
+    let project_folders = project
+        .as_ref()
+        .map(|project| project.folders.clone())
+        .unwrap_or_default();
+    let project_id = project.as_ref().map(|project| project.id.clone());
+    let history = recent_history(&db, &session_id)?;
+    let runtime_dir = state.runtime_dir.clone();
+
+    let answer = pi_bridge::run_readonly_subagent(
+        db.clone(),
+        runtime_dir,
+        pi_bridge::SubagentContext {
+            session_id: session_id.clone(),
+            role: "oracle".into(),
+            connection_id: oracle_connection_id,
+            model_id: oracle_model_id.clone(),
+            thinking_level: "high".into(),
+            prompt: question.clone(),
+            history,
+            system_addendum: snapshot.system_prompt,
+            project_folders,
+            project_id,
+            goal: session.goal.clone(),
+            builtin: builtin_policy,
+            masking: masking_policy,
+        },
+    )
+    .await?;
+
+    let side = db.insert_side_question(
+        &session_id,
+        &format!("[Oracle] {question}"),
+        &answer,
+        &oracle_model_id,
+    )?;
+    let _ = db.log_audit(
+        Some(&session_id),
+        session.project_id.as_deref(),
+        "oracle_question",
+        &serde_json::json!({
+            "chars": question.chars().count(),
+            "masked": masked.count,
+            "modelId": oracle_model_id,
         })
         .to_string(),
     );

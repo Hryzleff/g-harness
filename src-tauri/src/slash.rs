@@ -439,6 +439,24 @@ pub fn list(db: &Db, project_id: Option<&str>) -> Result<Vec<SlashCommand>, AppE
             argument_hint: Some("[focus]".into()),
             path: None,
         },
+        SlashCommand {
+            name: "oracle".into(),
+            description:
+                "Ask the Oracle reasoning model for deep architecture or debugging analysis".into(),
+            source: "Builtin".into(),
+            kind: "builtin".into(),
+            argument_hint: Some("<question>".into()),
+            path: None,
+        },
+        SlashCommand {
+            name: "plan".into(),
+            description: "Research read-only and draft an editable plan before changing files"
+                .into(),
+            source: "Builtin".into(),
+            kind: "builtin".into(),
+            argument_hint: Some("<task>".into()),
+            path: None,
+        },
     ];
 
     for file in scan_dir(&global_prompts_dir(db.config_dir())) {
@@ -734,6 +752,21 @@ mod tests {
         assert_eq!(handoff.kind, "builtin");
         assert_eq!(handoff.source, "Builtin");
         assert_eq!(handoff.argument_hint.as_deref(), Some("[focus]"));
+    }
+
+    #[test]
+    fn oracle_and_plan_are_builtin_slash_commands() {
+        let db = Db::open_in_memory().expect("db");
+        let commands = list(&db, None).expect("list");
+        for (name, hint) in [("oracle", "<question>"), ("plan", "<task>")] {
+            let cmd = commands
+                .iter()
+                .find(|command| command.name == name)
+                .unwrap_or_else(|| panic!("missing builtin /{name}"));
+            assert_eq!(cmd.kind, "builtin");
+            assert_eq!(cmd.source, "Builtin");
+            assert_eq!(cmd.argument_hint.as_deref(), Some(hint));
+        }
     }
 
     #[test]

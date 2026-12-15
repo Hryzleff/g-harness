@@ -89,6 +89,7 @@ pub fn run() {
                 }),
             )
             .map_err(|e| std::io::Error::other(e.to_string()))?;
+            bg_tasks.set_runtime_dir(runtime_dir.clone());
             tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
             scheduler::spawn_scheduler_loop(db.clone(), bg_tasks.clone());
 
@@ -177,6 +178,8 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::set_builtin_tool_enabled,
             commands::set_btw_model,
+            commands::set_fast_model,
+            commands::set_oracle_model,
             commands::set_truncation,
             commands::get_warm_spare,
             commands::set_warm_spare,
@@ -208,6 +211,7 @@ pub fn run() {
             commands::set_session_goal,
             commands::list_side_questions,
             commands::run_side_question,
+            commands::run_oracle_question,
             commands::list_background_tasks,
             commands::kill_background_task,
             commands::send_prompt,

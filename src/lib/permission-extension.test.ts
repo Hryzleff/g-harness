@@ -7,11 +7,16 @@ import extension, {
   LOOP_DETECTOR_NUDGE,
   LOOP_EDIT_THRASH_THRESHOLD,
   LOOP_ERROR_THRESHOLD,
+  OBSERVATION_HEAD_LINES,
+  OBSERVATION_KEEP_RECENT,
+  OBSERVATION_MIN_CHARS,
+  OBSERVATION_TAIL_LINES,
   PRE_COMPLETION_VERIFICATION_NUDGE,
   applyHashlineEdits,
   formatHashlines,
   lineHash,
   looksLikeShellEscape,
+  maskOldObservations,
   parseAnchor,
 } from "../../src-tauri/src/permission_extension.ts";
 
@@ -331,5 +336,97 @@ describe("loop detector and pre-completion verification gate", () => {
       toolResult("update_steps", "Checklist updated", { steps: steps("done") }),
     );
     expect(lastNudge(closed)).toBeNull();
+  });
+});
+
+describe("observation masking and subagent registration", () => {
+  function bigOutput(lines = 20): string {
+    return Array.from({ length: lines }, (_, i) => `line-${i + 1}: ${"x".repeat(60)}`).join("\n");
+  }
+
+  it("masks bulky toolResult entries older than OBSERVATION_KEEP_RECENT and keeps recent verbatim", () => {
+    const total = OBSERVATION_KEEP_RECENT + 2;
+    const messages = Array.from({ length: total }, (_, i) => ({
+      role: "toolResult",
+      toolName: "read",
+      content: [{ type: "text", text: bigOutput(20) + `\nmarker-${i}` }],
+    }));
+
+    const { messages: masked, maskedCount } = maskOldObservations(messages);
+    expect(maskedCount).toBe(2);
+    const firstText = (masked[0].content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    expect(firstText).toContain("[Observation masked: read output");
+    expect(firstText.split("\n").length).toBeLessThanOrEqual(
+      OBSERVATION_HEAD_LINES + OBSERVATION_TAIL_LINES + 2,
+    );
+    expect(firstText).toContain("marker-0");
+
+    // Recent ones remain untouched
+    const recentIdx = OBSERVATION_KEEP_RECENT + 1;
+    const recentText = (masked[recentIdx].content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    expect(recentText).not.toContain("[Observation masked:");
+    expect(recentText).toContain("line-10:");
+  });
+
+  it("skips exempt tools, small outputs, already-masked outputs, and preserves non-text blocks", () => {
+    const small = "x".repeat(OBSERVATION_MIN_CHARS - 10);
+    const messages = [
+      {
+        role: "toolResult",
+        toolName: "update_steps",
+        content: [{ type: "text", text: bigOutput(20) }],
+      },
+      {
+        role: "toolResult",
+        toolName: "explore",
+        content: [{ type: "text", text: bigOutput(20) }],
+      },
+      {
+        role: "toolResult",
+        toolName: "read",
+        content: [{ type: "text", text: small }],
+      },
+      {
+        role: "toolResult",
+        toolName: "read",
+        content: [
+          { type: "text", text: bigOutput(20) },
+          { type: "image", data: "abc", mimeType: "image/png" },
+        ],
+      },
+      ...Array.from({ length: OBSERVATION_KEEP_RECENT }, () => ({
+        role: "toolResult",
+        toolName: "read",
+        content: [{ type: "text", text: "recent" }],
+      })),
+    ];
+
+    const firstPass = maskOldObservations(messages);
+    expect(firstPass.maskedCount).toBe(1);
+    const mixedContent = firstPass.messages[3].content as Array<{ type: string; text?: string }>;
+    expect(mixedContent[0]?.text).toContain("[Observation masked:");
+    expect(mixedContent[1]).toEqual({ type: "image", data: "abc", mimeType: "image/png" });
+
+    // Second pass is idempotent
+    const secondPass = maskOldObservations(firstPass.messages);
+    expect(secondPass.maskedCount).toBe(0);
+  });
+
+  it("registers explore and ask_oracle only when G_HARNESS_SUBAGENT_DEPTH is unset", () => {
+    const prev = process.env.G_HARNESS_SUBAGENT_DEPTH;
+    try {
+      delete process.env.G_HARNESS_SUBAGENT_DEPTH;
+      const top = harness();
+      expect(top.tools.some((t) => t.name === "explore")).toBe(true);
+      expect(top.tools.some((t) => t.name === "ask_oracle")).toBe(true);
+
+      process.env.G_HARNESS_SUBAGENT_DEPTH = "1";
+      const nested = harness();
+      expect(nested.tools.some((t) => t.name === "explore")).toBe(false);
+      expect(nested.tools.some((t) => t.name === "ask_oracle")).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.G_HARNESS_SUBAGENT_DEPTH;
+      else process.env.G_HARNESS_SUBAGENT_DEPTH = prev;
+    }
   });
 });

@@ -45,6 +45,22 @@ declare module "@earendil-works/pi-coding-agent" {
   /** One text or image block of a tool result. */
   export type ToolResultContent = { type: string; text?: string };
 
+  export type ContextMessage = {
+    role?: string;
+    toolName?: string;
+    content?: ToolResultContent[] | string;
+    [key: string]: unknown;
+  };
+
+  export type ContextEvent = {
+    type: "context";
+    messages: ContextMessage[];
+  };
+
+  export type ContextPatch = {
+    messages?: ContextMessage[];
+  };
+
   /**
    * A finished tool call. A `tool_result` handler that returns an object patches
    * the result: pi merges the returned fields, so `content` can be extended
@@ -79,6 +95,10 @@ declare module "@earendil-works/pi-coding-agent" {
     on(
       event: "tool_result",
       handler: (event: ToolResultEvent) => ToolResultPatch | undefined | void,
+    ): void;
+    on(
+      event: "context",
+      handler: (event: ContextEvent) => ContextPatch | undefined | void,
     ): void;
     on(event: "agent_start", handler: (event: AgentStartEvent) => void): void;
     registerTool<Input>(tool: ToolDefinition<Input>): void;

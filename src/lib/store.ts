@@ -223,6 +223,8 @@ type AppStore = {
   globalRules: string;
   /** Applied learning proposals keyed by their assistant message id. */
   appliedProposals: Record<string, LearningApplyReport>;
+  approvedPlans: Record<string, boolean>;
+  planReturnModeBySession: Record<string, "manual" | "smart" | "auto">;
   prompts: PromptRecord[];
   projectContexts: Record<string, ProjectContextBreakdown>;
   /** Masking categories per project id, loaded when project settings open. */
@@ -263,6 +265,8 @@ type AppStore = {
   thinkingLevel: ThinkingLevel;
   executionMode: "readonly" | "manual" | "smart" | "auto";
   btwModelId: string;
+  fastModelSpec: string;
+  oracleModelSpec: string;
   truncateHeadLines: number;
   truncateTailLines: number;
   warmSpare: boolean;
@@ -389,6 +393,10 @@ type AppStore = {
   deletePrompt: (promptId: string) => Promise<void>;
   setGoal: (goal: string | null) => Promise<void>;
   askSideQuestion: (question: string) => Promise<void>;
+  askOracle: (question: string) => Promise<void>;
+  startPlanTurn: (task: string) => Promise<void>;
+  approvePlan: (sessionId: string, messageId: string, editedPlan: string) => Promise<void>;
+  revisePlan: (sessionId: string, feedback: string) => Promise<void>;
   saveModelConnection: (input: ModelConnectionInput) => Promise<ModelConnection | null>;
   discoverProviderModels: (connectionId: string) => Promise<PiCatalogModel[]>;
   deleteModelConnection: (id: string) => Promise<void>;
@@ -399,6 +407,8 @@ type AppStore = {
     connectionId?: string | null,
   ) => Promise<string[]>;
   setBtwModel: (id: string) => Promise<void>;
+  setFastModel: (spec: string) => Promise<void>;
+  setOracleModel: (spec: string) => Promise<void>;
   setDefaultModel: (connectionId: string, modelId: string) => Promise<void>;
   setTruncation: (head: number, tail: number) => Promise<void>;
   setWarmSpare: (enabled: boolean) => Promise<void>;
@@ -610,6 +620,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   skills: [],
   globalRules: "",
   appliedProposals: {},
+  approvedPlans: {},
+  planReturnModeBySession: {},
   prompts: [],
   projectContexts: {},
   maskingPolicies: {},
@@ -641,6 +653,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   thinkingLevel: "medium",
   executionMode: "smart",
   btwModelId: "",
+  fastModelSpec: "",
+  oracleModelSpec: "",
   truncateHeadLines: 80,
   truncateTailLines: 120,
   warmSpare: false,
@@ -697,6 +711,8 @@ export const useApp = create<AppStore>()((set, get) => ({
         defaultConnectionId: data.activeConnectionId,
         defaultModelId: data.activeModelId,
         btwModelId: data.btwModelId,
+        fastModelSpec: data.fastModelSpec,
+        oracleModelSpec: data.oracleModelSpec,
         truncateHeadLines: data.truncateHeadLines,
         truncateTailLines: data.truncateTailLines,
         warmSpare: data.warmSpare,
@@ -1827,6 +1843,86 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
+  askOracle: async (question) => {
+    const session = await ensureSession(get, set);
+    if (!session) return;
+    set({ pendingSideQuestion: { sessionId: session.id, question: `[Oracle] ${question}` } });
+    try {
+      const side = await api.runOracleQuestion(session.id, question);
+      set({
+        sideQuestions: {
+          ...get().sideQuestions,
+          [session.id]: [...(get().sideQuestions[session.id] ?? []), side],
+        },
+        pendingSideQuestion: null,
+      });
+    } catch (error) {
+      set({ pendingSideQuestion: null });
+      toast.error(t("store.oracleError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  startPlanTurn: async (task) => {
+    const session = await ensureSession(get, set);
+    if (!session || get().isSessionBusy(session.id)) return;
+    const prevMode = get().executionMode;
+    if (prevMode !== "readonly") {
+      set((state) => ({
+        planReturnModeBySession: {
+          ...state.planReturnModeBySession,
+          [session.id]: prevMode,
+        },
+      }));
+      await get().setExecutionMode("readonly");
+    }
+    const prompt = [
+      `Task to plan (read-only research first — do NOT edit files yet): ${task}`,
+      "",
+      "Inspect the codebase using read/grep/find/ls/explore, then present an actionable step-by-step plan inside a single fenced block with info string `plan-proposal` (use four backticks ````plan-proposal if the plan contains inner code blocks):",
+      "````plan-proposal",
+      "### Goal",
+      "...",
+      "### Steps",
+      "1. ...",
+      "### Verification",
+      "- ...",
+      "````",
+    ].join("\n");
+    await get().send(prompt);
+  },
+
+  approvePlan: async (sessionId, messageId, editedPlan) => {
+    const trimmed = editedPlan.trim();
+    if (!trimmed || get().isSessionBusy(sessionId)) return;
+    set((state) => ({
+      approvedPlans: { ...state.approvedPlans, [messageId]: true },
+    }));
+    if (get().activeSessionId !== sessionId) {
+      await get().selectSession(sessionId);
+    }
+    if (get().executionMode === "readonly") {
+      const returnMode = get().planReturnModeBySession[sessionId] ?? "smart";
+      await get().setExecutionMode(returnMode);
+    }
+    await get().send(`Execute the approved plan below:\n\n${trimmed}`);
+  },
+
+  revisePlan: async (sessionId, feedback) => {
+    const trimmed = feedback.trim();
+    if (!trimmed || get().isSessionBusy(sessionId)) return;
+    if (get().activeSessionId !== sessionId) {
+      await get().selectSession(sessionId);
+    }
+    if (get().executionMode !== "readonly") {
+      await get().setExecutionMode("readonly");
+    }
+    await get().send(
+      `Revise the plan based on this feedback and output an updated \`\`\`plan-proposal\`\`\` block:\n\n${trimmed}`,
+    );
+  },
+
   saveModelConnection: async (input) => {
     try {
       const saved = await api.upsertModelConnection(input);
@@ -1916,6 +2012,30 @@ export const useApp = create<AppStore>()((set, get) => ({
       toast.success(t("store.btwModelUpdated"));
     } catch (error) {
       toast.error(t("store.btwModelError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setFastModel: async (spec) => {
+    try {
+      await api.setFastModel(spec);
+      set({ fastModelSpec: spec });
+      toast.success(t("store.fastModelUpdated"));
+    } catch (error) {
+      toast.error(t("store.fastModelError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  setOracleModel: async (spec) => {
+    try {
+      await api.setOracleModel(spec);
+      set({ oracleModelSpec: spec });
+      toast.success(t("store.oracleModelUpdated"));
+    } catch (error) {
+      toast.error(t("store.oracleModelError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2084,6 +2204,30 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (handoffArg !== null) {
         set({ draft: "" });
         await get().handoffSession(handoffArg || undefined);
+        return;
+      }
+      const oracleArg = slashArgument(baseText, "oracle");
+      if (oracleArg !== null) {
+        if (!oracleArg) {
+          toast.message(t("store.oraclePromptTitle"), {
+            description: t("store.oraclePromptDescription"),
+          });
+          return;
+        }
+        set({ draft: "" });
+        await get().askOracle(oracleArg);
+        return;
+      }
+      const planArg = slashArgument(baseText, "plan");
+      if (planArg !== null) {
+        if (!planArg) {
+          toast.message(t("store.planPromptTitle"), {
+            description: t("store.planPromptDescription"),
+          });
+          return;
+        }
+        set({ draft: "" });
+        await get().startPlanTurn(planArg);
         return;
       }
     }

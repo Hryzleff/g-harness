@@ -155,6 +155,8 @@ function bootstrapRow(overrides: Partial<Bootstrap> = {}): Bootstrap {
     activeConnectionId: "c1",
     activeModelId: "m1",
     btwModelId: "",
+    fastModelSpec: "",
+    oracleModelSpec: "",
     truncateHeadLines: 80,
     truncateTailLines: 120,
     warmSpare: false,

@@ -395,6 +395,8 @@ pub struct Bootstrap {
     pub active_connection_id: String,
     pub active_model_id: String,
     pub btw_model_id: String,
+    pub fast_model_spec: String,
+    pub oracle_model_spec: String,
     pub truncate_head_lines: u32,
     pub truncate_tail_lines: u32,
     /// Whether the warm spare process is opted in (`pi_warm_spare`).

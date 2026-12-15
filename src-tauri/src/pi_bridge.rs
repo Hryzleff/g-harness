@@ -395,6 +395,9 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
     // pi keeps MCP tools when the allowlist is present only if an explicit
     // pattern is listed; this also keeps the built-in memory tool reachable.
     tools.push("mcp__*");
+    // Isolated read-only subagent tools are safe in every mode, readonly included.
+    tools.push(EXPLORE_TOOL);
+    tools.push(ASK_ORACLE_TOOL);
     // The checklist is a UI tool: `--tools` selects what the model may call, so
     // it must be named in every mode or the model could not report progress.
     tools.push(UPDATE_STEPS_TOOL);
@@ -1308,6 +1311,12 @@ fn tool_description(name: &str) -> &'static str {
         "codemode" => {
             "run a JavaScript batch in the QuickJS sandbox; call tools.<name> and return only the summary"
         }
+        "explore" => {
+            "launch an isolated read-only Explorer subagent for multi-file discovery and get a concise summary"
+        }
+        "ask_oracle" => {
+            "consult an isolated read-only Oracle reasoning subagent for architectural or debugging analysis"
+        }
         _ => "pi tool",
     }
 }
@@ -1826,8 +1835,33 @@ fn prepare_agent(
     system_text: &str,
 ) -> Result<PreparedAgent, AppError> {
     let runtime_dir = app.state::<AppState>().runtime_dir.clone();
+    prepare_agent_in_runtime(
+        &runtime_dir,
+        session_key,
+        model,
+        metadata,
+        model_id,
+        working_dir,
+        config_dir,
+        project,
+        system_text,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_agent_in_runtime(
+    runtime_dir: &Path,
+    session_key: &str,
+    model: &ModelConnection,
+    metadata: &crate::models::ModelMetadata,
+    model_id: &str,
+    working_dir: Option<&std::path::Path>,
+    config_dir: &Path,
+    project: Option<&Project>,
+    system_text: &str,
+) -> Result<PreparedAgent, AppError> {
     let session_root = runtime_dir.join("pi").join(session_key);
-    let agent_dir = agent_dir_for(&runtime_dir, session_key);
+    let agent_dir = agent_dir_for(runtime_dir, session_key);
     let fallback_dir = session_root.join("workspace");
     std::fs::create_dir_all(&agent_dir)?;
     std::fs::create_dir_all(&fallback_dir)?;
@@ -4022,6 +4056,237 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
     Ok(answer.trim().to_string())
 }
 
+#[derive(Clone)]
+pub struct SubagentContext {
+    pub session_id: String,
+    pub role: String,
+    pub connection_id: String,
+    pub model_id: String,
+    pub thinking_level: String,
+    pub prompt: String,
+    pub history: String,
+    pub system_addendum: String,
+    pub project_folders: Vec<String>,
+    pub project_id: Option<String>,
+    pub goal: Option<String>,
+    pub builtin: BuiltinPolicy,
+    pub masking: masking::MaskingPolicy,
+}
+
+/// Runs an isolated read-only subagent (`explore` or `ask_oracle`) with its
+/// own `readonly` sandbox, `G_HARNESS_SUBAGENT_DEPTH=1` recursion guard, and
+/// end-to-end DLP masking.
+pub async fn run_readonly_subagent(
+    db: Arc<Db>,
+    runtime_dir: PathBuf,
+    ctx: SubagentContext,
+) -> Result<String, AppError> {
+    validate_ready(
+        &db,
+        &ctx.connection_id,
+        &ctx.model_id,
+        &probe_agent_dir(db.config_dir()),
+    )?;
+    let model = db
+        .model_connection_with_key(&ctx.connection_id)
+        .map_err(|_| AppError::Other("Model connection not found".into()))?;
+
+    let mut sandbox_paths = crate::sandbox::build(
+        db.config_dir(),
+        &runtime_dir,
+        &ctx.session_id,
+        "readonly",
+        &ctx.project_folders,
+        &[],
+        &[],
+    )?;
+    sandbox_paths.project_id = ctx.project_id.clone();
+
+    let mut system_text = build_system_text(
+        &[],
+        &ctx.system_addendum,
+        ctx.goal.as_deref(),
+        &ctx.builtin,
+        "readonly",
+        READ_ONLY_TOOLS,
+        Some(&sandbox_paths),
+    );
+    if ctx.role == "oracle" {
+        system_text.push_str(
+            "\n\n## Oracle Reasoning Mode\n\
+             You are an isolated read-only architectural & debugging specialist. \
+             Inspect the relevant code if needed using read/grep/find/ls, then deliver a decisive, \
+             concise analysis of root causes, edge cases, invariants, and concrete recommendations.\n",
+        );
+    } else {
+        system_text.push_str(
+            "\n\n## Explorer Subagent Mode\n\
+             You are an isolated read-only codebase researcher. Use read/grep/find/ls to locate \
+             exact files, symbols, and line numbers, then return a tight, structured summary \
+             without dumping entire files.\n",
+        );
+    }
+
+    let parent_workspace = runtime_dir
+        .join("pi")
+        .join(&ctx.session_id)
+        .join("workspace");
+    let _ = std::fs::create_dir_all(&parent_workspace);
+    let working_dir = ctx
+        .project_folders
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+        .unwrap_or(parent_workspace);
+    let project = match ctx.project_id.as_deref() {
+        Some(project_id) => Some(db.project(project_id)?),
+        None => None,
+    };
+
+    let sub_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let sub_key = format!("{}-sub-{}-{}", ctx.session_id, ctx.role, sub_suffix);
+    let sub_root = runtime_dir.join("pi").join(&sub_key);
+    let metadata = effective_metadata(&model, &ctx.model_id);
+    let prepared = prepare_agent_in_runtime(
+        &runtime_dir,
+        &sub_key,
+        &model,
+        &metadata,
+        &ctx.model_id,
+        Some(&working_dir),
+        db.config_dir(),
+        project.as_ref(),
+        &system_text,
+    )?;
+
+    let sandbox_file = prepared.agent_dir.join(sandbox::SANDBOX_FILE);
+    sandbox_paths.write_file(&sandbox_file)?;
+    let permission_extension = prepared.agent_dir.join(PERMISSION_EXTENSION_FILE);
+    std::fs::write(&permission_extension, PERMISSION_EXTENSION)?;
+
+    let binary = binary_path().ok_or_else(|| {
+        AppError::Other(missing_pi_detail(
+            pi_bin().as_deref(),
+            None,
+            &probe_agent_dir(db.config_dir()),
+        ))
+    })?;
+    let proxy = db.get_proxy_config().unwrap_or_default();
+
+    checked_pi_arg(binary.as_os_str())?;
+    let mut command = pi_command(&binary);
+    apply_spawn_env_with_config(&mut command, &proxy);
+    command.env("PI_CODING_AGENT_DIR", &prepared.agent_dir);
+    command.env("G_HARNESS_SUBAGENT_DEPTH", "1");
+    command
+        .arg("--mode")
+        .arg("rpc")
+        .arg("--no-session")
+        .arg("--no-builtin-tools")
+        .arg("--thinking");
+    push_pi_arg(&mut command, &ctx.thinking_level)?;
+    command.arg("--no-extensions").arg("--extension");
+    push_pi_arg(&mut command, permission_extension.as_os_str())?;
+    command
+        .arg("--no-mcp")
+        .arg("--no-skills")
+        .arg("--no-prompt-templates");
+    apply_read_only_tools(&mut command);
+    command.arg("--no-context-files").arg("--no-approve");
+    command.arg("--agent-dir");
+    push_pi_arg(&mut command, prepared.agent_dir.as_os_str())?;
+    command.arg("--provider");
+    push_pi_arg(&mut command, &prepared.provider)?;
+    command.arg("--model");
+    push_pi_arg(&mut command, &prepared.pi_model_id)?;
+    command.arg("--system-prompt");
+    push_pi_arg(&mut command, prepared.system_prompt.as_os_str())?;
+    command
+        .current_dir(&prepared.work_dir)
+        .envs(sandbox_paths.env_pairs(&sandbox_file))
+        .env("PI_MODEL_ID", &prepared.pi_model_id)
+        .env("PI_MODEL_ENDPOINT", &model.base_url)
+        .env("PI_MODEL_API", prepared.api)
+        .env("PI_LLM_API_KEY", &prepared.api_key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(env) = &prepared.api_key_env {
+        command.env(env, &prepared.api_key);
+    }
+
+    let mut child = command.spawn()?;
+    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let session_id = ctx.session_id.clone();
+        let role = ctx.role.clone();
+        let buffer = stderr_tail.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                eprintln!("[pi-sub:{role}:{session_id}] {line}");
+                let mut tail = lock(&buffer);
+                tail.push(line);
+                if tail.len() > 40 {
+                    let overflow = tail.len() - 40;
+                    tail.drain(0..overflow);
+                }
+            }
+        });
+    }
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::Other("Could not open subagent stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::Other("Could not open subagent stdout".into()))?;
+
+    let full_prompt = if ctx.history.trim().is_empty() {
+        ctx.prompt.clone()
+    } else {
+        format!(
+            "## Recent main-chat dialogue (context only)\n{}\n\n## Task\n{}",
+            ctx.history, ctx.prompt
+        )
+    };
+    let payload = json!({
+        "id": "sub-1",
+        "type": "prompt",
+        "message": full_prompt
+    });
+    write_json_line(&mut stdin, &payload).await?;
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(180),
+        collect_pi_text(BufReader::new(stdout).lines(), &ctx.masking),
+    )
+    .await
+    .map_err(|_| AppError::Other(format!("Subagent ({}) exceeded 180 seconds", ctx.role)));
+
+    drop(stdin);
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    pi_pool::kill_child_tree(&mut child);
+    let _ = std::fs::remove_dir_all(&sub_root);
+
+    let stderr_text = masked_tail(&lock(&stderr_tail).join("\n"), &ctx.masking);
+    let answer = answer??;
+    if answer.trim().is_empty() {
+        let detail = runtime_guard::truncate_output(&stderr_text, 30);
+        return Err(AppError::Other(if detail.trim().is_empty() {
+            format!("Subagent ({}) returned no answer", ctx.role)
+        } else {
+            format!(
+                "Subagent ({}) returned no answer. stderr:\n{detail}",
+                ctx.role
+            )
+        }));
+    }
+    Ok(answer.trim().to_string())
+}
+
 async fn collect_pi_text(
     mut reader: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     policy: &masking::MaskingPolicy,
@@ -4319,6 +4584,8 @@ fn masked_tool_output(
 pub const UPDATE_STEPS_TOOL: &str = "update_steps";
 pub const RUN_BG_TASK_TOOL: &str = "run_background_task";
 pub const MANAGE_BG_TASK_TOOL: &str = "manage_background_task";
+pub const EXPLORE_TOOL: &str = "explore";
+pub const ASK_ORACLE_TOOL: &str = "ask_oracle";
 
 /// Whether a call is the harness UI tool rather than an action the transcript
 /// must show. The built-in server id matters: an MCP server with a tool of the

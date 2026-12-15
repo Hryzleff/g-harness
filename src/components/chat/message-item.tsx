@@ -27,6 +27,7 @@ import { unmaskWithVault } from "@/lib/dlp";
 import { formatPlural, useT } from "@/lib/i18n";
 import { chatPlurals } from "@/lib/i18n/messages/chat";
 import { parseLearningProposal } from "@/lib/learning-proposal";
+import { parsePlanProposal } from "@/lib/plan-proposal";
 import {
   buildSelectedProposalJson,
   defaultLearningSelections,
@@ -233,6 +234,9 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
   const [selection, setSelection] = useState<Record<number, LearningSelection>>({});
   const applyProposal = useApp((state) => state.applyLearningProposal);
   const addComposerQuote = useApp((state) => state.addComposerQuote);
+  const approvedPlans = useApp((state) => state.approvedPlans);
+  const approvePlan = useApp((state) => state.approvePlan);
+  const revisePlan = useApp((state) => state.revisePlan);
   const forkSession = useApp((state) => state.forkSession);
   const regenerateAssistantMessage = useApp((state) => state.regenerateAssistantMessage);
   const rollbackCheckpoint = useApp((state) => state.rollbackCheckpoint);
@@ -275,7 +279,11 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
     !streaming && message.status !== "error" ? parseLearningProposal(content) : null;
   const parsedProposal = proposalResult?.status === "valid" ? proposalResult : null;
   const invalidProposal = proposalResult?.status === "invalid" ? proposalResult : null;
-  const displayContent = (proposalResult?.displayContent ?? content).trim();
+  const afterLearning = proposalResult?.displayContent ?? content;
+  const planResult =
+    !streaming && message.status !== "error" ? parsePlanProposal(afterLearning) : null;
+  const parsedPlan = planResult?.status === "ready" ? planResult.planMarkdown : null;
+  const displayContent = (planResult?.displayContent ?? afterLearning).trim();
   const errorText = message.error || content;
   // A turn that failed mid-stream still has an answer to show: render the text
   // and the failure note instead of replacing the whole message with the error.
@@ -594,6 +602,16 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           </div>
         ) : null}
 
+        {parsedPlan ? (
+          <PlanProposalCard
+            planMarkdown={parsedPlan}
+            approved={Boolean(approvedPlans[message.id])}
+            busy={busy}
+            onApprove={(edited) => void approvePlan(message.sessionId, message.id, edited)}
+            onRevise={(feedback) => void revisePlan(message.sessionId, feedback)}
+          />
+        ) : null}
+
         {checkpoint && checkpoint.files.length > 0 ? (
           <DiffViewer
             checkpoint={checkpoint}
@@ -636,6 +654,106 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
           />
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function PlanProposalCard({
+  planMarkdown,
+  approved,
+  busy,
+  onApprove,
+  onRevise,
+}: {
+  planMarkdown: string;
+  approved: boolean;
+  busy: boolean;
+  onApprove: (editedPlan: string) => void;
+  onRevise: (feedback: string) => void;
+}) {
+  const { t } = useT();
+  const [editing, setEditing] = useState(false);
+  const [planDraft, setPlanDraft] = useState(planMarkdown);
+  const [revision, setRevision] = useState("");
+
+  return (
+    <div className="mt-2.5 overflow-hidden rounded-lg border border-border/80 bg-card/60">
+      <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <FileText className="size-3.5 text-primary" />
+          <span className="text-xs font-semibold text-foreground">
+            {t("message.plan.title")}
+          </span>
+          {approved ? (
+            <Badge variant="success" size="xs">
+              {t("message.plan.approvedBadge")}
+            </Badge>
+          ) : null}
+        </div>
+        {!approved ? (
+          <button
+            type="button"
+            onClick={() => setEditing((v) => !v)}
+            className="rounded px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            {editing ? t("message.plan.preview") : t("message.plan.edit")}
+          </button>
+        ) : null}
+      </div>
+
+      <div className="px-3 py-2.5">
+        {editing && !approved ? (
+          <textarea
+            value={planDraft}
+            onChange={(event) => setPlanDraft(event.target.value)}
+            rows={10}
+            className="w-full resize-y rounded-md border border-border/70 bg-background/70 px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring"
+          />
+        ) : (
+          <Markdown content={planDraft} />
+        )}
+      </div>
+
+      {!approved ? (
+        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-muted/15 px-3 py-2">
+          <input
+            type="text"
+            value={revision}
+            onChange={(event) => setRevision(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && revision.trim() && !busy) {
+                event.preventDefault();
+                onRevise(revision);
+                setRevision("");
+              }
+            }}
+            placeholder={t("message.plan.revisePlaceholder")}
+            className="min-w-[12rem] flex-1 rounded-md border border-border/70 bg-background/70 px-2.5 py-1 text-xs text-foreground outline-none focus:border-ring"
+          />
+          <button
+            type="button"
+            disabled={busy || !revision.trim()}
+            onClick={() => {
+              onRevise(revision);
+              setRevision("");
+            }}
+            className="rounded-md border border-border/70 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+          >
+            {t("message.plan.revise")}
+          </button>
+          <button
+            type="button"
+            disabled={busy || !planDraft.trim()}
+            onClick={() => {
+              setEditing(false);
+              onApprove(planDraft);
+            }}
+            className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+          >
+            {t("message.plan.approve")}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

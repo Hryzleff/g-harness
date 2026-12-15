@@ -240,6 +240,8 @@ export function SettingsPanel() {
   const defaultConnectionId = useApp((state) => state.defaultConnectionId);
   const defaultModelId = useApp((state) => state.defaultModelId);
   const btwModelId = useApp((state) => state.btwModelId);
+  const fastModelSpec = useApp((state) => state.fastModelSpec);
+  const oracleModelSpec = useApp((state) => state.oracleModelSpec);
   const truncateHeadLines = useApp((state) => state.truncateHeadLines);
   const truncateTailLines = useApp((state) => state.truncateTailLines);
   const warmSpare = useApp((state) => state.warmSpare);
@@ -252,6 +254,8 @@ export function SettingsPanel() {
   const toggleBuiltinTool = useApp((state) => state.toggleBuiltinTool);
   const setDefaultModel = useApp((state) => state.setDefaultModel);
   const setBtwModel = useApp((state) => state.setBtwModel);
+  const setFastModel = useApp((state) => state.setFastModel);
+  const setOracleModel = useApp((state) => state.setOracleModel);
   const setTruncation = useApp((state) => state.setTruncation);
   const setWarmSpare = useApp((state) => state.setWarmSpare);
   const setUiScale = useApp((state) => state.setUiScale);
@@ -452,8 +456,12 @@ export function SettingsPanel() {
                   defaultConnectionId={defaultConnectionId}
                   defaultModelId={defaultModelId}
                   btwModelId={btwModelId}
+                  fastModelSpec={fastModelSpec}
+                  oracleModelSpec={oracleModelSpec}
                   onModel={(connectionId, modelId) => void setDefaultModel(connectionId, modelId)}
                   onBtwModel={(id) => void setBtwModel(id)}
+                  onFastModel={(spec) => void setFastModel(spec)}
+                  onOracleModel={(spec) => void setOracleModel(spec)}
                   head={head}
                   tail={tail}
                   onHead={setHead}

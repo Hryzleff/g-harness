@@ -10,8 +10,12 @@ export function BehaviorSection({
   defaultConnectionId,
   defaultModelId,
   btwModelId,
+  fastModelSpec,
+  oracleModelSpec,
   onModel,
   onBtwModel,
+  onFastModel,
+  onOracleModel,
   head,
   tail,
   onHead,
@@ -23,8 +27,12 @@ export function BehaviorSection({
   defaultConnectionId: string;
   defaultModelId: string;
   btwModelId: string;
+  fastModelSpec: string;
+  oracleModelSpec: string;
   onModel: (connectionId: string, modelId: string) => void;
   onBtwModel: (id: string) => void;
+  onFastModel: (spec: string) => void;
+  onOracleModel: (spec: string) => void;
   head: number;
   tail: number;
   onHead: (value: number) => void;
@@ -83,6 +91,58 @@ export function BehaviorSection({
                     {connection.name}
                   </option>
                 ))}
+              </select>
+            }
+          />
+          <SettingRow
+            label={t("settings.behavior.fastModel.label")}
+            description={t("settings.behavior.fastModel.description")}
+            control={
+              <select
+                value={fastModelSpec}
+                onChange={(event) => onFastModel(event.target.value)}
+                className="h-9 min-w-[16.25rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
+              >
+                <option value="" className="bg-popover">
+                  {t("settings.behavior.btwModel.sameAsSession")}
+                </option>
+                {connections.flatMap((connection) =>
+                  connection.models.map((model) => (
+                    <option
+                      key={`${connection.id}::${model}`}
+                      value={`${connection.id}::${model}`}
+                      className="bg-popover"
+                    >
+                      {connection.name} · {model}
+                    </option>
+                  )),
+                )}
+              </select>
+            }
+          />
+          <SettingRow
+            label={t("settings.behavior.oracleModel.label")}
+            description={t("settings.behavior.oracleModel.description")}
+            control={
+              <select
+                value={oracleModelSpec}
+                onChange={(event) => onOracleModel(event.target.value)}
+                className="h-9 min-w-[16.25rem] rounded-md border border-border bg-transparent px-2 text-sm text-foreground outline-none focus:border-ring/60"
+              >
+                <option value="" className="bg-popover">
+                  {t("settings.behavior.btwModel.sameAsSession")}
+                </option>
+                {connections.flatMap((connection) =>
+                  connection.models.map((model) => (
+                    <option
+                      key={`${connection.id}::${model}`}
+                      value={`${connection.id}::${model}`}
+                      className="bg-popover"
+                    >
+                      {connection.name} · {model}
+                    </option>
+                  )),
+                )}
               </select>
             }
           />

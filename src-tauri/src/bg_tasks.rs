@@ -7,9 +7,9 @@
 //! cleanly when their session is deleted or the app exits.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,7 @@ pub struct BgTaskManager {
     emit: EventSink,
     token: String,
     ipc_port: u16,
+    runtime_dir: OnceLock<PathBuf>,
     tasks: Mutex<HashMap<String, BgTaskRecord>>,
     next_order: Mutex<u64>,
 }
@@ -117,6 +118,12 @@ struct IpcRequest {
     task_id: Option<String>,
     #[serde(default)]
     tail_lines: Option<usize>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,10 +152,15 @@ impl BgTaskManager {
             emit,
             token: Uuid::new_v4().to_string(),
             ipc_port,
+            runtime_dir: OnceLock::new(),
             tasks: Mutex::new(HashMap::new()),
             next_order: Mutex::new(0),
         });
         Ok((manager, std_listener))
+    }
+
+    pub fn set_runtime_dir(&self, dir: PathBuf) {
+        let _ = self.runtime_dir.set(dir);
     }
 
     pub fn ipc_port(&self) -> u16 {
@@ -300,12 +312,133 @@ impl BgTaskManager {
                     },
                 }
             }
+            "subagent" => {
+                match self
+                    .run_subagent_ipc(
+                        session_id,
+                        req.role.as_deref().unwrap_or(""),
+                        req.prompt.as_deref().unwrap_or(""),
+                        req.context.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(payload) => IpcResponse {
+                        ok: true,
+                        data: Some(payload),
+                        error: None,
+                    },
+                    Err(err) => IpcResponse {
+                        ok: false,
+                        data: None,
+                        error: Some(err.to_string()),
+                    },
+                }
+            }
             other => IpcResponse {
                 ok: false,
                 data: None,
                 error: Some(format!("Unknown background task action: {other}")),
             },
         }
+    }
+
+    async fn run_subagent_ipc(
+        &self,
+        session_id: &str,
+        role: &str,
+        prompt: &str,
+        context: Option<&str>,
+    ) -> Result<serde_json::Value, AppError> {
+        let role = role.trim();
+        if role != "explore" && role != "oracle" {
+            return Err(AppError::Other(format!("Unknown subagent role: {role}")));
+        }
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Err(AppError::Other("Subagent prompt must not be empty".into()));
+        }
+        let runtime_dir = self
+            .runtime_dir
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Other("Subagent runtime_dir is not initialized".into()))?;
+
+        let session = self.db.get_session(session_id)?;
+        let project = match session.project_id.as_deref() {
+            Some(project_id) => Some(self.db.project(project_id)?),
+            None => None,
+        };
+        let masking_policy = self.db.project_masking(session.project_id.as_deref())?;
+        let empty_overrides = std::collections::BTreeMap::new();
+        let builtin_policy = crate::builtin::policy_for(
+            &self.db,
+            project
+                .as_ref()
+                .map(|project| &project.builtin_overrides)
+                .unwrap_or(&empty_overrides),
+        )?;
+        let snapshot = crate::customizations::build_session(&self.db, project.as_ref(), &[])?;
+        let project_folders = project
+            .as_ref()
+            .map(|project| project.folders.clone())
+            .unwrap_or_default();
+
+        let setting_key = if role == "oracle" {
+            "oracle_model"
+        } else {
+            "fast_model"
+        };
+        let (connection_id, model_id) = crate::commands::resolve_role_model(
+            &self.db,
+            setting_key,
+            &session.connection_id,
+            &session.model_id,
+        )?;
+
+        let combined_raw = match context.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(ctx_text) => format!("{prompt}\n\n{ctx_text}"),
+            None => prompt.to_string(),
+        };
+        let masked_prompt = masking::mask_with(&combined_raw, &masking_policy).text;
+        let thinking_level = if role == "oracle" { "high" } else { "low" }.to_string();
+
+        let answer = crate::pi_bridge::run_readonly_subagent(
+            self.db.clone(),
+            runtime_dir,
+            crate::pi_bridge::SubagentContext {
+                session_id: session_id.to_string(),
+                role: role.to_string(),
+                connection_id,
+                model_id: model_id.clone(),
+                thinking_level,
+                prompt: masked_prompt,
+                history: String::new(),
+                system_addendum: snapshot.system_prompt,
+                project_folders,
+                project_id: session.project_id.clone(),
+                goal: session.goal.clone(),
+                builtin: builtin_policy,
+                masking: masking_policy,
+            },
+        )
+        .await?;
+
+        let _ = self.db.log_audit(
+            Some(session_id),
+            session.project_id.as_deref(),
+            "subagent_run",
+            &serde_json::json!({
+                "role": role,
+                "modelId": model_id,
+            })
+            .to_string(),
+        );
+
+        Ok(serde_json::json!({
+            "role": role,
+            "modelId": model_id,
+            "answer": answer,
+        }))
     }
 
     /// Starts a new background task owned by `session_id` and streams its

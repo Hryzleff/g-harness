@@ -344,6 +344,12 @@ export const panelMessages = defineMessages({
     "settings.behavior.btwModel.description":
       "Side questions do not alter the main conversation history.",
     "settings.behavior.btwModel.sameAsSession": "Same as session",
+    "settings.behavior.fastModel.label": "Explorer / Fast model",
+    "settings.behavior.fastModel.description":
+      "Used by the isolated read-only explore subagent for multi-file codebase discovery.",
+    "settings.behavior.oracleModel.label": "Oracle / Reasoning model",
+    "settings.behavior.oracleModel.description":
+      "Used by /oracle and the ask_oracle tool for deep architectural or debugging analysis.",
     "settings.behavior.truncation.title": "Tool output truncation",
     "settings.behavior.truncation.description":
       "The runtime keeps the start and end of long stdout/stderr.",
@@ -1055,6 +1061,12 @@ export const panelMessages = defineMessages({
     "settings.behavior.btwModel.description":
       "Побочные вопросы не меняют основную историю.",
     "settings.behavior.btwModel.sameAsSession": "Как в сессии",
+    "settings.behavior.fastModel.label": "Быстрая модель (Explorer)",
+    "settings.behavior.fastModel.description":
+      "Используется изолированным read-only субагентом explore для поиска по кодовой базе.",
+    "settings.behavior.oracleModel.label": "Модель рассуждений (Oracle)",
+    "settings.behavior.oracleModel.description":
+      "Используется командой /oracle и инструментом ask_oracle для сложного анализа и отладки.",
     "settings.behavior.truncation.title": "Обрезка вывода инструментов",
     "settings.behavior.truncation.description":
       "Рантайм сохраняет начало и конец длинного stdout/stderr.",

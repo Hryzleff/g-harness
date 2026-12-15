@@ -2007,7 +2007,7 @@ fn execution_modes_gate_pi_tools() {
     let all = BuiltinPolicy::all_enabled();
     assert_eq!(
         tools_for_mode("readonly", &all).unwrap(),
-        format!("{READ_ONLY_TOOLS},codemode,mcp__*,{UPDATE_STEPS_TOOL}")
+        format!("{READ_ONLY_TOOLS},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
     );
     // The checklist is a UI tool: every mode declares it, readonly included.
     for mode in ["readonly", "manual", "smart", "auto"] {
@@ -2023,7 +2023,7 @@ fn execution_modes_gate_pi_tools() {
         assert_eq!(
             tools_for_mode(mode, &all).unwrap(),
             format!(
-                "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},codemode,mcp__*,{UPDATE_STEPS_TOOL}"
+                "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}"
             ),
             "{mode}"
         );
@@ -2034,13 +2034,13 @@ fn execution_modes_gate_pi_tools() {
     read_only_builtins.set_enabled(builtin::LIST_FILES, false);
     assert_eq!(
         tools_for_mode("readonly", &read_only_builtins).unwrap(),
-        format!("read,codemode,mcp__*,{UPDATE_STEPS_TOOL}")
+        format!("read,codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
     );
     let mut no_codemode = BuiltinPolicy::all_enabled();
     no_codemode.set_enabled(builtin::CODEMODE, false);
     assert_eq!(
         tools_for_mode("smart", &no_codemode).unwrap(),
-        format!("{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},mcp__*,{UPDATE_STEPS_TOOL}")
+        format!("{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
     );
     for tool in ["edit", "write", "bash"] {
         assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));
