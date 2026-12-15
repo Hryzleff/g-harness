@@ -1,11 +1,9 @@
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderInput,
-  Globe,
-  LogOut,
+  Moon,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -15,6 +13,7 @@ import {
   Settings,
   Settings2,
   SlidersHorizontal,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -40,7 +39,7 @@ import { PanelResizeHandle } from "@/components/layout/resize-handle";
 import type { SessionStatus } from "@/lib/session-runs";
 import { useApp } from "@/lib/store";
 import type { McpServer, Project, Session } from "@/lib/types";
-import { cn, initials, relativeTime } from "@/lib/utils";
+import { cn, relativeTime } from "@/lib/utils";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const mod = isMac ? "⌘" : "Ctrl";
@@ -55,8 +54,7 @@ export function Sidebar() {
   const search = useApp((state) => state.search);
   const filterMcp = useApp((state) => state.filterMcp);
   const projectsExpanded = useApp((state) => state.projectsExpanded);
-  const userName = useApp((state) => state.userName);
-  const userRole = useApp((state) => state.userRole);
+  const theme = useApp((state) => state.theme);
   const setSearch = useApp((state) => state.setSearch);
   const setFilterMcp = useApp((state) => state.setFilterMcp);
   const selectSession = useApp((state) => state.selectSession);
@@ -341,7 +339,7 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="space-y-0.5 border-t border-sidebar-border px-2 py-2">
+      <div className="space-y-1 border-t border-sidebar-border p-2">
         <QuickAction
           icon={<Plug className="size-3.5" />}
           label={t("sidebar.mcpConnectors")}
@@ -360,58 +358,38 @@ export function Sidebar() {
           }
           onClick={() => openPanel("mcp")}
         />
-        <QuickAction
-          icon={<Settings className="size-3.5" />}
-          label={t("sidebar.settings")}
-          onClick={() => openPanel("settings")}
-        />
-      </div>
-
-      <div className="border-t border-sidebar-border p-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
-            >
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-semibold text-background ring-1 ring-border">
-                {initials(userName) || "U"}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-foreground">{userName}</div>
-                <div className="truncate text-xs text-muted-foreground/75">{userRole}</div>
-              </div>
-              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/60" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side="right" align="end" sideOffset={8} className="w-[15rem]">
-            <DropdownMenuLabel>{t("sidebar.account")}</DropdownMenuLabel>
-            <div className="px-2 pb-1.5">
-              <div className="text-sm font-medium text-foreground">{userName}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{userRole}</div>
-            </div>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => openPanel("settings")}>
-              <Settings className="size-3.5" />
-              {t("topbar.settingsAndSecurity")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={toggleTheme}>
-              <span className="size-3.5 rounded-full border border-current opacity-60" />
-              {t("sidebar.switchTheme")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void setUiLocale(locale === "en" ? "ru" : "en")}>
-              <Globe className="size-3.5" />
-              {t("sidebar.languageSwitch", {
-                language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
-              })}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled>
-              <LogOut className="size-3.5" />
-              {t("sidebar.signOut")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openPanel("settings")}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          >
+            <Settings className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("sidebar.settings")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void setUiLocale(locale === "en" ? "ru" : "en")}
+            aria-label={t("sidebar.languageSwitch", {
+              language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
+            })}
+            title={t("sidebar.languageSwitch", {
+              language: locale === "en" ? t("common.language.en") : t("common.language.ru"),
+            })}
+            className="flex h-7 shrink-0 items-center justify-center rounded-md px-2 font-mono text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          >
+            {locale.toUpperCase()}
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={t("sidebar.switchTheme")}
+            title={t("sidebar.switchTheme")}
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          >
+            {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+          </button>
+        </div>
       </div>
     </aside>
   );

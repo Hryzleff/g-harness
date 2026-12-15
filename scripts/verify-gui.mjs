@@ -737,13 +737,11 @@ try {
   }
 
   // --- EN <-> RU live language switch & SQLite persistence ------------------
-  await page.locator("aside button", { hasText: "Local profile" }).first().click();
-  await page.getByRole("menuitem", { name: /Language: English/ }).click();
+  await page.getByRole("button", { name: /Language: English/ }).click();
   await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 10_000 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Новый чат Ctrl N" }).waitFor({ timeout: 20_000 });
-  await page.locator("aside button", { hasText: "Local profile" }).first().click();
-  await page.getByRole("menuitem", { name: /Язык: Русский/ }).click();
+  await page.getByRole("button", { name: /Язык: Русский/ }).click();
   await page.getByRole("button", { name: "New chat Ctrl N" }).waitFor({ timeout: 10_000 });
 
   console.log(
