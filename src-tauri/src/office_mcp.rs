@@ -97,7 +97,7 @@ pub fn run() {
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "harness-office", "version": "0.1.0" }
+                    "serverInfo": { "name": "harness-office", "version": env!("CARGO_PKG_VERSION") }
                 }
             })),
             "notifications/initialized" | "initialized" => None,

@@ -1,5 +1,6 @@
 import { ClipboardList, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import pkg from "../../../../package.json";
 import { Card, PathRow, SettingRow } from "@/components/panels/settings/shared";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
@@ -177,7 +178,7 @@ export function RuntimeSection({
           {!updateInfo && !updateError ? (
             <div className="text-muted-foreground">
               {t("settings.runtime.updates.currentVersion")}:{" "}
-              <span className="font-mono text-foreground">v0.1.0</span>
+              <span className="font-mono text-foreground">v{pkg.version}</span>
             </div>
           ) : null}
         </div>

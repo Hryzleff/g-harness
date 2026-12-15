@@ -63,7 +63,7 @@ pub fn run() {
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "harness-memory", "version": "0.1.0" }
+                    "serverInfo": { "name": "harness-memory", "version": env!("CARGO_PKG_VERSION") }
                 }
             })),
             "notifications/initialized" | "initialized" => None,

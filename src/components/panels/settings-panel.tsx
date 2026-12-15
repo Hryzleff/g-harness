@@ -1,4 +1,5 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import pkg from "../../../package.json";
 import {
   ClipboardList,
   Clock,
@@ -309,7 +310,7 @@ export function SettingsPanel() {
         bodyClassName="p-0"
         footer={
           <div className="flex items-center justify-between text-xs text-muted-foreground/60">
-            <span>G Harness 0.1.0 · Tauri 2 · SQLite</span>
+            <span>G Harness {pkg.version} · Tauri 2 · SQLite</span>
             <span>{t("settings.footer.savedInSqlite")}</span>
           </div>
         }
