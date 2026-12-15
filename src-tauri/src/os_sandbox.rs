@@ -158,7 +158,7 @@ pub fn validate_task_cwd(
     Ok(strip_verbatim_prefix(&canon_cwd))
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(dead_code)]
 fn escape_seatbelt_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut escaped = String::with_capacity(raw.len());
@@ -178,7 +178,7 @@ fn escape_seatbelt_path(path: &Path) -> String {
 /// writes to `write_roots`, `/tmp`, `/private/tmp`, and `/dev/null`, allowing
 /// reads on `read_roots`, `write_roots`, and standard OS runtime locations,
 /// explicitly denying `deny_roots`, and toggling `(allow network*)`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(dead_code)]
 pub fn build_seatbelt_profile(
     write_roots: &[PathBuf],
     read_roots: &[PathBuf],
