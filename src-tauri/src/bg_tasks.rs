@@ -749,6 +749,8 @@ fn build_shell_command(command: &str) -> Command {
     {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd
     }
 }
@@ -803,12 +805,19 @@ fn kill_process_tree_sync(pid: u32) {
     }
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if let Ok(pgid) = i32::try_from(pid) {
+            if pgid > 0 {
+                // Negative PID signals the entire process group created via `process_group(0)`.
+                // SIGTERM (15) then SIGKILL (9) guarantees grandchildren release stdout/stderr pipes.
+                unsafe {
+                    kill(-pgid, 15);
+                    kill(-pgid, 9);
+                }
+            }
+        }
     }
 }
 
