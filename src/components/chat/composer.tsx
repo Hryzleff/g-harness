@@ -110,12 +110,22 @@ export function Composer() {
   const compactContext = useApp((state) => state.compactContext);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelSearchInputRef = useRef<HTMLInputElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const skillsRefreshKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const frame = requestAnimationFrame(() => {
+      modelSearchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [modelMenuOpen]);
 
   // Files dropped anywhere on the window land in the same attachment list as the
   // paperclip: the backend stats each path, so a folder or a path that vanished
@@ -587,7 +597,9 @@ export function Composer() {
           <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 pt-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <DropdownMenu
+                open={modelMenuOpen}
                 onOpenChange={(open) => {
+                  setModelMenuOpen(open);
                   if (!open) setModelSearch("");
                 }}
               >
@@ -608,15 +620,51 @@ export function Composer() {
                     <ChevronDown className="size-3 shrink-0 text-muted-foreground/50" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[24rem]">
-                  <div className="p-1.5">
+                <DropdownMenuContent
+                  side="top"
+                  align="start"
+                  sideOffset={8}
+                  data-testid="model-picker-content"
+                  onKeyDown={(event) => {
+                    const input = modelSearchInputRef.current;
+                    if (!input || document.activeElement === input) return;
+                    if (event.key === "Backspace") {
+                      event.preventDefault();
+                      setModelSearch((prev) => prev.slice(0, -1));
+                      input.focus();
+                    } else if (
+                      event.key.length === 1 &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.altKey
+                    ) {
+                      event.preventDefault();
+                      setModelSearch((prev) => prev + event.key);
+                      input.focus();
+                    }
+                  }}
+                  className="flex h-[min(25rem,var(--radix-dropdown-menu-content-available-height))] w-[24rem] flex-col overflow-hidden p-0"
+                >
+                  <div className="shrink-0 border-b border-border/60 p-2">
                     <div className="relative">
-                      <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50" />
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/50" />
                       <input
-                        autoFocus
+                        ref={modelSearchInputRef}
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
                         onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            const firstMatch =
+                              (modelQuery ? groups[0]?.models[0] : recentOptions[0]) ??
+                              groups[0]?.models[0];
+                            if (firstMatch) {
+                              event.preventDefault();
+                              void setModel(firstMatch.connectionId, firstMatch.modelId);
+                              setModelMenuOpen(false);
+                              setModelSearch("");
+                            }
+                            return;
+                          }
                           if (
                             event.key !== "Escape" &&
                             event.key !== "ArrowDown" &&
@@ -626,57 +674,76 @@ export function Composer() {
                           }
                         }}
                         placeholder={t("composer.model.search")}
-                        className="h-8 w-full rounded-md border border-border bg-background/40 pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
+                        className="h-8 w-full rounded-md border border-border bg-background/50 pl-8 pr-7 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
                       />
+                      {modelSearch ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModelSearch("");
+                            modelSearchInputRef.current?.focus();
+                          }}
+                          aria-label={t("common.close")}
+                          className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
-                  {recentOptions.length > 0 && !modelQuery ? (
-                    <>
-                      <DropdownMenuLabel>{t("composer.model.recent")}</DropdownMenuLabel>
-                      {recentOptions.map((option) => (
-                        <ModelRow
-                          key={`recent-${option.connectionId}-${option.modelId}`}
-                          option={option}
-                          showProvider
-                          onSelect={() => void setModel(option.connectionId, option.modelId)}
-                        />
-                      ))}
-                      <DropdownMenuSeparator />
-                    </>
-                  ) : null}
-                  {groups.map((group) => (
-                    <div key={group.connectionId} className="pb-1">
-                      <DropdownMenuLabel className="flex items-center gap-1.5">
-                        <ProviderIcon
-                          id={group.iconId}
-                          className="size-4 text-foreground/85"
-                        />
-                        <span className="min-w-0 truncate normal-case tracking-normal text-[0.8125rem] font-medium text-foreground/80">
-                          {group.connectionName}
-                        </span>
-                        <span className="ml-auto shrink-0 font-mono text-[0.75rem] normal-case tracking-normal text-muted-foreground/50">
-                          {group.provider}
-                        </span>
-                      </DropdownMenuLabel>
-                      {group.models.map((option) => (
-                        <ModelRow
-                          key={`${option.connectionId}-${option.modelId}`}
-                          option={option}
-                          onSelect={() => void setModel(option.connectionId, option.modelId)}
-                        />
-                      ))}
-                    </div>
-                  ))}
-                  {groups.length === 0 ? (
-                    <div className="px-2 py-4 text-center text-xs text-muted-foreground">
-                      {t("composer.model.empty")}
-                    </div>
-                  ) : null}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => openPanel("settings")}>
-                    <Settings2 className="size-3.5" />
-                    {t("composer.model.configure")}
-                  </DropdownMenuItem>
+                  <div
+                    data-testid="model-picker-list"
+                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
+                  >
+                    {recentOptions.length > 0 && !modelQuery ? (
+                      <>
+                        <DropdownMenuLabel>{t("composer.model.recent")}</DropdownMenuLabel>
+                        {recentOptions.map((option) => (
+                          <ModelRow
+                            key={`recent-${option.connectionId}-${option.modelId}`}
+                            option={option}
+                            showProvider
+                            onSelect={() => void setModel(option.connectionId, option.modelId)}
+                          />
+                        ))}
+                        <DropdownMenuSeparator />
+                      </>
+                    ) : null}
+                    {groups.map((group) => (
+                      <div key={group.connectionId} className="pb-1">
+                        <DropdownMenuLabel className="flex items-center gap-1.5">
+                          <ProviderIcon
+                            id={group.iconId}
+                            className="size-4 text-foreground/85"
+                          />
+                          <span className="min-w-0 truncate normal-case tracking-normal text-[0.8125rem] font-medium text-foreground/80">
+                            {group.connectionName}
+                          </span>
+                          <span className="ml-auto shrink-0 font-mono text-[0.75rem] normal-case tracking-normal text-muted-foreground/50">
+                            {group.provider}
+                          </span>
+                        </DropdownMenuLabel>
+                        {group.models.map((option) => (
+                          <ModelRow
+                            key={`${option.connectionId}-${option.modelId}`}
+                            option={option}
+                            onSelect={() => void setModel(option.connectionId, option.modelId)}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                    {groups.length === 0 ? (
+                      <div className="px-2 py-8 text-center text-xs text-muted-foreground">
+                        {t("composer.model.empty")}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="shrink-0 border-t border-border/60 p-1">
+                    <DropdownMenuItem onSelect={() => openPanel("settings")}>
+                      <Settings2 className="size-3.5" />
+                      {t("composer.model.configure")}
+                    </DropdownMenuItem>
+                  </div>
                 </DropdownMenuContent>
               </DropdownMenu>
 

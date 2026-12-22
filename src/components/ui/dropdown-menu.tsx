@@ -9,10 +9,13 @@ export const DropdownMenuSub = DropdownMenuPrimitive.Sub;
 export const DropdownMenuSubTrigger = DropdownMenuPrimitive.SubTrigger;
 export const DropdownMenuSubContent = DropdownMenuPrimitive.SubContent;
 
+const DEFAULT_COLLISION_PADDING = { top: 48, bottom: 12, left: 12, right: 12 } as const;
+
 export function DropdownMenuContent({
   className,
   sideOffset = 6,
   align = "start",
+  collisionPadding = DEFAULT_COLLISION_PADDING,
   ...props
 }: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>) {
   return (
@@ -20,8 +23,9 @@ export function DropdownMenuContent({
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
         align={align}
+        collisionPadding={collisionPadding}
         className={cn(
-          "z-[70] min-w-[220px] overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-xl shadow-black/20 animate-pop-in",
+          "z-[70] min-w-[13.75rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-xl shadow-black/20 animate-pop-in",
           className,
         )}
         {...props}
