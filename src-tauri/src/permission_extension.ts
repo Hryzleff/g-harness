@@ -867,6 +867,16 @@ export function looksLikeShellEscape(
       sandbox.allowedFiles.some((file) => pathKey(file) === pathKey(resolved));
     if (!allowed) return "absolute drive path";
   }
+
+  if (sandbox && sandbox.denyRoots.length > 0) {
+    const posixPattern = /(?:^|[\s"'=(;])(\/[^"'\s;|&<>()]*)/g;
+    while ((match = posixPattern.exec(command)) !== null) {
+      const resolved = canonicalTarget(process.cwd(), match[1]);
+      if (sandbox.denyRoots.some((root) => within(root, resolved))) {
+        return "runtime path";
+      }
+    }
+  }
   return null;
 }
 

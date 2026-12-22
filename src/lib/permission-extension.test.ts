@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension, {
@@ -45,20 +46,20 @@ describe("bash escape guard", () => {
     expect(looksLikeShellEscape("--path=C:\\secret")).toBe("absolute drive path");
   });
 
-  it("allows absolute drive paths inside sandbox roots while blocking outside and deny roots", () => {
+  it("allows sandboxed absolute paths while blocking outside and deny roots", () => {
+    const deniedRoot = path.join(process.cwd(), ".git");
     const sandbox = {
       executionMode: "smart" as const,
       readRoots: [process.cwd()],
       writeRoots: [process.cwd()],
-      denyRoots: [`${process.cwd()}\\.git`],
+      denyRoots: [deniedRoot],
       allowedFiles: [],
       approvedScopes: [],
     };
-    const safeFile = `${process.cwd()}\\package.json`;
+    const safeFile = path.join(process.cwd(), "package.json");
+    const deniedFile = path.join(deniedRoot, "HEAD");
     expect(looksLikeShellEscape(`type ${safeFile}`, sandbox)).toBeNull();
-    expect(looksLikeShellEscape(`type ${process.cwd()}\\.git\\HEAD`, sandbox)).toBe(
-      "runtime path",
-    );
+    expect(looksLikeShellEscape(`type ${deniedFile}`, sandbox)).toBe("runtime path");
     expect(looksLikeShellEscape("type C:\\Windows\\win.ini", sandbox)).toBe("absolute drive path");
     expect(looksLikeShellEscape("cat ../secret", sandbox)).toBe("parent-directory traversal");
   });
