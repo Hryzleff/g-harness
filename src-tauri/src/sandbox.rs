@@ -28,6 +28,12 @@ pub struct SandboxPaths {
     pub session_id: String,
     #[serde(default)]
     pub project_id: Option<String>,
+    /// Tool scopes explicitly approved by the user for the remainder of this
+    /// session in `smart` mode (e.g. `"writes"`, `"bash"`, `"mcp:<server>"`).
+    /// Always cleared when switching to a stricter mode; path sandbox & denyRoots
+    /// remain enforced regardless.
+    #[serde(default)]
+    pub approved_scopes: Vec<String>,
 }
 
 /// Atomically updates only `executionMode` inside an existing `sandbox.json`.
@@ -40,7 +46,26 @@ pub fn update_execution_mode(path: &Path, execution_mode: &str) -> Result<(), Ap
     let raw = std::fs::read_to_string(path)?;
     let mut current: SandboxPaths = serde_json::from_str(&raw)?;
     current.execution_mode = execution_mode.to_string();
+    if execution_mode != "smart" {
+        current.approved_scopes.clear();
+    }
     current.write_file(path)
+}
+
+/// Atomically records an approved session scope in an existing `sandbox.json`
+/// so subsequent tool calls in the same active turn skip duplicate prompts.
+pub fn add_approved_scope(path: &Path, scope: &str) -> Result<(), AppError> {
+    let trimmed = scope.trim();
+    if trimmed.is_empty() || !path.is_file() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let mut current: SandboxPaths = serde_json::from_str(&raw)?;
+    if !current.approved_scopes.iter().any(|s| s == trimmed) {
+        current.approved_scopes.push(trimmed.to_string());
+        current.write_file(path)?;
+    }
+    Ok(())
 }
 
 impl SandboxPaths {
@@ -173,6 +198,7 @@ pub fn build(
         deny_roots,
         session_id: session_id.to_string(),
         project_id: None,
+        approved_scopes: Vec::new(),
     })
 }
 

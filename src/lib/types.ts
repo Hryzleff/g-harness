@@ -655,6 +655,15 @@ export type SendPromptResult = {
   mode: string;
 };
 
+export type PreviewPayload = {
+  sessionId: string;
+  kind: "file" | "url" | "html";
+  url?: string;
+  html?: string;
+  title: string;
+  filePath?: string | null;
+};
+
 export type PiEvent =
   | { type: "text_delta"; delta: string }
   | { type: "thinking_delta"; delta: string }
@@ -680,7 +689,14 @@ export type PiEvent =
     }
   /** The model rewrote its checklist through `update_steps`. */
   | { type: "steps_updated"; steps: PlanStep[] }
-  | { type: "tool_approval_request"; approvalId: string; title: string; message: string }
+  | {
+      type: "tool_approval_request";
+      approvalId: string;
+      title: string;
+      message: string;
+      scope?: string | null;
+    }
+  | { type: "turn_status"; status?: string | null }
   | { type: "tool_execution_update"; toolCallId: string; output: string }
   | { type: "error"; message: string }
   | { type: "usage_updated"; contextTokens: number; contextWindow?: number | null }

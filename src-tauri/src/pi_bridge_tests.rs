@@ -1107,10 +1107,51 @@ fn clearing_a_session_drops_only_its_turns() {
 #[test]
 fn approval_is_scoped_to_session_and_consumed_once() {
     let bridge = PiBridge::default();
-    bridge.register_approval("session-a", "approval-1");
-    assert!(!bridge.take_approval("session-b", "approval-1"));
-    assert!(bridge.take_approval("session-a", "approval-1"));
-    assert!(!bridge.take_approval("session-a", "approval-1"));
+    bridge.register_approval("session-a", "approval-1", Some("writes".into()));
+    assert!(bridge.take_approval("session-b", "approval-1").is_none());
+    assert_eq!(
+        bridge.take_approval("session-a", "approval-1"),
+        Some(Some("writes".into()))
+    );
+    assert!(bridge.take_approval("session-a", "approval-1").is_none());
+}
+
+#[test]
+fn approval_scope_derivation_and_batch_draining() {
+    assert_eq!(
+        approval_scope_from_title("Allow tool: edit (smart)"),
+        Some("writes".into())
+    );
+    assert_eq!(
+        approval_scope_from_title("Allow tool: write (smart)"),
+        Some("writes".into())
+    );
+    assert_eq!(
+        approval_scope_from_title("Allow tool: bash (smart)"),
+        Some("bash".into())
+    );
+    assert_eq!(
+        approval_scope_from_title("Allow tool: mcp__jira__create_issue (smart)"),
+        Some("mcp:jira".into())
+    );
+    assert_eq!(
+        approval_scope_from_title("Allow MCP tool: mcp__linear__list_issues"),
+        Some("mcp:linear".into())
+    );
+    // Manual mode never offers session-wide auto-approval.
+    assert_eq!(approval_scope_from_title("Allow tool: edit (manual)"), None);
+
+    let bridge = PiBridge::default();
+    bridge.register_approval("s1", "a1", Some("writes".into()));
+    bridge.register_approval("s1", "a2", Some("writes".into()));
+    bridge.register_approval("s1", "a3", Some("bash".into()));
+    bridge.register_approval("s2", "a4", Some("writes".into()));
+
+    let mut matched = bridge.take_matching_approvals("s1", "writes");
+    matched.sort();
+    assert_eq!(matched, vec!["a1".to_string(), "a2".to_string()]);
+    assert_eq!(bridge.take_all_approvals("s1"), vec!["a3".to_string()]);
+    assert_eq!(bridge.take_all_approvals("s2"), vec!["a4".to_string()]);
 }
 
 #[test]
@@ -1638,6 +1679,7 @@ fn probe_pooled_and_side_question_commands_pin_agent_dir_and_isolate_mcp() {
             deny_roots: vec![],
             session_id: "sess-1".into(),
             project_id: None,
+            approved_scopes: vec![],
         },
         masking: masking::MaskingPolicy::default(),
     };
@@ -2007,15 +2049,19 @@ fn execution_modes_gate_pi_tools() {
     let all = BuiltinPolicy::all_enabled();
     assert_eq!(
         tools_for_mode("readonly", &all).unwrap(),
-        format!("{READ_ONLY_TOOLS},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
+        format!(
+            "{READ_ONLY_TOOLS},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL},{SHOW_PREVIEW_TOOL}"
+        )
     );
-    // The checklist is a UI tool: every mode declares it, readonly included.
+    // Checklist and preview are UI-only tools: every mode declares them, readonly included.
     for mode in ["readonly", "manual", "smart", "auto"] {
+        let declared = tools_for_mode(mode, &all).unwrap();
         assert!(
-            tools_for_mode(mode, &all)
-                .unwrap()
-                .split(',')
-                .any(|tool| tool == UPDATE_STEPS_TOOL),
+            declared.split(',').any(|tool| tool == UPDATE_STEPS_TOOL),
+            "{mode}"
+        );
+        assert!(
+            declared.split(',').any(|tool| tool == SHOW_PREVIEW_TOOL),
             "{mode}"
         );
     }
@@ -2023,7 +2069,7 @@ fn execution_modes_gate_pi_tools() {
         assert_eq!(
             tools_for_mode(mode, &all).unwrap(),
             format!(
-                "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}"
+                "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL},{SHOW_PREVIEW_TOOL}"
             ),
             "{mode}"
         );
@@ -2034,13 +2080,17 @@ fn execution_modes_gate_pi_tools() {
     read_only_builtins.set_enabled(builtin::LIST_FILES, false);
     assert_eq!(
         tools_for_mode("readonly", &read_only_builtins).unwrap(),
-        format!("read,codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
+        format!(
+            "read,codemode,mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL},{SHOW_PREVIEW_TOOL}"
+        )
     );
     let mut no_codemode = BuiltinPolicy::all_enabled();
     no_codemode.set_enabled(builtin::CODEMODE, false);
     assert_eq!(
         tools_for_mode("smart", &no_codemode).unwrap(),
-        format!("{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL}")
+        format!(
+            "{FULL_TOOLS},{RUN_BG_TASK_TOOL},{MANAGE_BG_TASK_TOOL},mcp__*,{EXPLORE_TOOL},{ASK_ORACLE_TOOL},{UPDATE_STEPS_TOOL},{SHOW_PREVIEW_TOOL}"
+        )
     );
     for tool in ["edit", "write", "bash"] {
         assert!(!READ_ONLY_TOOLS.split(',').any(|value| value == tool));

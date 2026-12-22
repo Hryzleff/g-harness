@@ -656,6 +656,9 @@ pub fn set_session_execution_mode(
         return Err(AppError::Other("Unknown execution mode".into()));
     }
     state.db.set_session_execution_mode(&session_id, &mode)?;
+    if mode != "smart" {
+        state.bridge.clear_approved_scopes(&session_id);
+    }
     // Update the live sandbox document immediately so the very next tool call
     // inside an active turn takes the new mode without interrupting the turn.
     if let Some(runtime) = state.pool.get(&session_id) {
@@ -3378,15 +3381,35 @@ pub async fn respond_tool_approval(
     session_id: String,
     approval_id: String,
     approved: bool,
-) -> Result<(), AppError> {
-    if !state.bridge.take_approval(&session_id, &approval_id) {
+    remember_scope: Option<bool>,
+) -> Result<Vec<String>, AppError> {
+    let Some(scope) = state.bridge.take_approval(&session_id, &approval_id) else {
         return Err(AppError::Other(
             "Tool approval is no longer active for this session".into(),
         ));
+    };
+    let mut resolved_ids = vec![approval_id.clone()];
+    if approved && remember_scope.unwrap_or(false) {
+        if let Some(scope) = scope {
+            state.bridge.add_approved_scope(&session_id, &scope);
+            if let Some(runtime) = state.pool.get(&session_id) {
+                crate::sandbox::add_approved_scope(&runtime.sandbox_file(), &scope)?;
+            }
+            for extra_id in state.bridge.take_matching_approvals(&session_id, &scope) {
+                if state
+                    .bridge
+                    .respond_confirmation(&state.pool, &session_id, &extra_id, true)
+                    .is_ok()
+                {
+                    resolved_ids.push(extra_id);
+                }
+            }
+        }
     }
     state
         .bridge
-        .respond_confirmation(&state.pool, &session_id, &approval_id, approved)
+        .respond_confirmation(&state.pool, &session_id, &approval_id, approved)?;
+    Ok(resolved_ids)
 }
 
 fn emit_pi(app: &AppHandle, session_id: &str, event: PiEvent) {
@@ -3590,6 +3613,76 @@ pub fn open_project_path(
     // `resolve_openable` canonicalizes, which on Windows produces `\\?\C:\…`;
     // the launcher must see the plain form.
     open_with_os(&strip_verbatim(&resolved))
+}
+
+/// Resolves a local project/workspace file or validated `http(s)` URL for the
+/// built-in Preview pane and emits `preview-open` so the drawer opens cleanly.
+#[tauri::command]
+pub fn open_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    target: String,
+    title: Option<String>,
+) -> Result<crate::preview_server::PreviewPayload, AppError> {
+    let payload = state.preview.resolve_target(
+        &state.db,
+        &state.runtime_dir,
+        &session_id,
+        &target,
+        title.as_deref(),
+        None,
+    )?;
+    let _ = tauri::Emitter::emit(&app, crate::preview_server::PREVIEW_OPEN_EVENT, &payload);
+    Ok(payload)
+}
+
+/// Opens a validated `http://` or `https://` URL in the OS default browser.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), AppError> {
+    let parsed = crate::preview_server::validate_http_url(&url)?;
+    open_url_with_os(parsed.as_str())
+}
+
+#[cfg(target_os = "windows")]
+fn open_url_with_os(url: &str) -> Result<(), AppError> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("explorer.exe")
+        .arg(url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| AppError::Other(format!("failed to open {url}: {err}")))
+}
+
+#[cfg(target_os = "macos")]
+fn open_url_with_os(url: &str) -> Result<(), AppError> {
+    let status = std::process::Command::new("open")
+        .arg(url)
+        .status()
+        .map_err(|err| AppError::Other(format!("failed to launch open for {url}: {err}")))?;
+    if !status.success() {
+        return Err(AppError::Other(format!(
+            "open exited with {status} for {url}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_url_with_os(url: &str) -> Result<(), AppError> {
+    let status = std::process::Command::new("xdg-open")
+        .arg(url)
+        .status()
+        .map_err(|err| AppError::Other(format!("failed to launch xdg-open for {url}: {err}")))?;
+    if !status.success() {
+        return Err(AppError::Other(format!(
+            "xdg-open exited with {status} for {url}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

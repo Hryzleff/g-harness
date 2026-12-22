@@ -20,6 +20,8 @@ export interface SessionRun {
   thinking: string;
   approvals: Approval[];
   lastError?: string;
+  /** Transient runtime status inside an active turn (retry backoff / compaction). */
+  turnStatus?: string;
 }
 
 export type Runs = Record<string, SessionRun>;
@@ -99,6 +101,7 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
         approvalId: event.approvalId,
         title: event.title,
         message: event.message,
+        ...(event.scope ? { scope: event.scope } : {}),
       };
       const rest = run.approvals.filter((item) => item.approvalId !== approval.approvalId);
       return {
@@ -108,6 +111,11 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
         approvals: [...rest, approval],
       };
     }
+    case "turn_status":
+      return {
+        ...run,
+        turnStatus: event.status ?? undefined,
+      };
     case "usage_updated":
       // Context accounting lives in the store; the run itself does not change.
       return run;
@@ -133,6 +141,7 @@ function reduceRun(run: SessionRun, event: PiEvent): SessionRun {
         status: run.lastError ? "error" : "idle",
         streamingMessageId: null,
         approvals: [],
+        turnStatus: undefined,
       };
   }
 }
@@ -149,5 +158,6 @@ function working(run: SessionRun): SessionRun {
  */
 function recovered(run: SessionRun): SessionRun {
   const live = working(run);
-  return live.lastError === undefined ? live : { ...live, lastError: undefined };
+  if (live.lastError === undefined && live.turnStatus === undefined) return live;
+  return { ...live, lastError: undefined, turnStatus: undefined };
 }

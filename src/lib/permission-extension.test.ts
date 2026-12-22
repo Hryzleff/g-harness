@@ -11,9 +11,13 @@ import extension, {
   OBSERVATION_KEEP_RECENT,
   OBSERVATION_MIN_CHARS,
   OBSERVATION_TAIL_LINES,
+  OBSERVATION_TOTAL_BUDGET_CHARS,
   PRE_COMPLETION_VERIFICATION_NUDGE,
+  SHOW_PREVIEW_TOOL,
   applyHashlineEdits,
+  approvalScopeFor,
   formatHashlines,
+  isSafeReadOnlyBash,
   lineHash,
   looksLikeShellEscape,
   maskOldObservations,
@@ -39,6 +43,57 @@ describe("bash escape guard", () => {
     expect(looksLikeShellEscape("type C:\\Windows\\win.ini")).toBe("absolute drive path");
     expect(looksLikeShellEscape("dir D:/data")).toBe("absolute drive path");
     expect(looksLikeShellEscape("--path=C:\\secret")).toBe("absolute drive path");
+  });
+
+  it("allows absolute drive paths inside sandbox roots while blocking outside and deny roots", () => {
+    const sandbox = {
+      executionMode: "smart" as const,
+      readRoots: [process.cwd()],
+      writeRoots: [process.cwd()],
+      denyRoots: [`${process.cwd()}\\.git`],
+      allowedFiles: [],
+      approvedScopes: [],
+    };
+    const safeFile = `${process.cwd()}\\package.json`;
+    expect(looksLikeShellEscape(`type ${safeFile}`, sandbox)).toBeNull();
+    expect(looksLikeShellEscape(`type ${process.cwd()}\\.git\\HEAD`, sandbox)).toBe(
+      "runtime path",
+    );
+    expect(looksLikeShellEscape("type C:\\Windows\\win.ini", sandbox)).toBe("absolute drive path");
+    expect(looksLikeShellEscape("cat ../secret", sandbox)).toBe("parent-directory traversal");
+  });
+});
+
+describe("smart mode read-only bash allowlist and approval scopes", () => {
+  it("allows safe read-only inspection commands and safe pipes", () => {
+    expect(isSafeReadOnlyBash("git status")).toBe(true);
+    expect(isSafeReadOnlyBash("git diff --stat")).toBe(true);
+    expect(isSafeReadOnlyBash("git log -n 10 --oneline")).toBe(true);
+    expect(isSafeReadOnlyBash("ls -la | head -n 20")).toBe(true);
+    expect(isSafeReadOnlyBash("rg TODO src | wc -l")).toBe(true);
+    expect(isSafeReadOnlyBash("node --version")).toBe(true);
+    expect(isSafeReadOnlyBash("python3 --version")).toBe(true);
+  });
+
+  it("rejects redirects, chaining, subshells, and mutating commands", () => {
+    expect(isSafeReadOnlyBash("echo hi > out.txt")).toBe(false);
+    expect(isSafeReadOnlyBash("git status && rm -rf .")).toBe(false);
+    expect(isSafeReadOnlyBash("git status; whoami")).toBe(false);
+    expect(isSafeReadOnlyBash("cat $(whoami)")).toBe(false);
+    expect(isSafeReadOnlyBash("git branch -D feature")).toBe(false);
+    expect(isSafeReadOnlyBash("git tag -d v1")).toBe(false);
+    expect(isSafeReadOnlyBash("find . -delete")).toBe(false);
+    expect(isSafeReadOnlyBash("find . -exec rm {} +")).toBe(false);
+    expect(isSafeReadOnlyBash("npm test")).toBe(false);
+    expect(isSafeReadOnlyBash("rm -rf dist")).toBe(false);
+  });
+
+  it("derives stable session approval scopes", () => {
+    expect(approvalScopeFor("edit")).toBe("writes");
+    expect(approvalScopeFor("write")).toBe("writes");
+    expect(approvalScopeFor("bash")).toBe("bash");
+    expect(approvalScopeFor("mcp__jira__create_issue")).toBe("mcp:jira");
+    expect(approvalScopeFor("custom_tool")).toBe("tool:custom_tool");
   });
 });
 
@@ -340,17 +395,32 @@ describe("loop detector and pre-completion verification gate", () => {
 });
 
 describe("observation masking and subagent registration", () => {
-  function bigOutput(lines = 20): string {
-    return Array.from({ length: lines }, (_, i) => `line-${i + 1}: ${"x".repeat(60)}`).join("\n");
+  function bigOutput(lines = 45): string {
+    return Array.from({ length: lines }, (_, i) => `line-${i + 1}: ${"x".repeat(70)}`).join("\n");
   }
 
-  it("masks bulky toolResult entries older than OBSERVATION_KEEP_RECENT and keeps recent verbatim", () => {
+  it("preserves all tool outputs while total chars stay within OBSERVATION_TOTAL_BUDGET_CHARS", () => {
+    const messages = Array.from({ length: OBSERVATION_KEEP_RECENT + 3 }, (_, i) => ({
+      role: "toolResult",
+      toolName: "read",
+      content: [{ type: "text", text: `line-1: small output ${i}` }],
+    }));
+
+    const { messages: kept, maskedCount } = maskOldObservations(messages);
+    expect(maskedCount).toBe(0);
+    expect(kept).toBe(messages);
+  });
+
+  it("masks oldest bulky toolResult entries when over budget and keeps recent verbatim", () => {
     const total = OBSERVATION_KEEP_RECENT + 2;
     const messages = Array.from({ length: total }, (_, i) => ({
       role: "toolResult",
       toolName: "read",
-      content: [{ type: "text", text: bigOutput(20) + `\nmarker-${i}` }],
+      content: [{ type: "text", text: bigOutput(45) + `\nmarker-${i}` }],
     }));
+    // Sanity check that fixture actually exceeds budget
+    const totalChars = messages.reduce((sum, m) => sum + m.content[0].text.length, 0);
+    expect(totalChars).toBeGreaterThan(OBSERVATION_TOTAL_BUDGET_CHARS);
 
     const { messages: masked, maskedCount } = maskOldObservations(messages);
     expect(maskedCount).toBe(2);
@@ -374,12 +444,12 @@ describe("observation masking and subagent registration", () => {
       {
         role: "toolResult",
         toolName: "update_steps",
-        content: [{ type: "text", text: bigOutput(20) }],
+        content: [{ type: "text", text: bigOutput(45) }],
       },
       {
         role: "toolResult",
         toolName: "explore",
-        content: [{ type: "text", text: bigOutput(20) }],
+        content: [{ type: "text", text: bigOutput(45) }],
       },
       {
         role: "toolResult",
@@ -390,14 +460,14 @@ describe("observation masking and subagent registration", () => {
         role: "toolResult",
         toolName: "read",
         content: [
-          { type: "text", text: bigOutput(20) },
+          { type: "text", text: bigOutput(45) },
           { type: "image", data: "abc", mimeType: "image/png" },
         ],
       },
       ...Array.from({ length: OBSERVATION_KEEP_RECENT }, () => ({
         role: "toolResult",
         toolName: "read",
-        content: [{ type: "text", text: "recent" }],
+        content: [{ type: "text", text: bigOutput(40) }],
       })),
     ];
 
@@ -412,16 +482,18 @@ describe("observation masking and subagent registration", () => {
     expect(secondPass.maskedCount).toBe(0);
   });
 
-  it("registers explore and ask_oracle only when G_HARNESS_SUBAGENT_DEPTH is unset", () => {
+  it("registers show_preview unconditionally and explore/ask_oracle only at top depth", () => {
     const prev = process.env.G_HARNESS_SUBAGENT_DEPTH;
     try {
       delete process.env.G_HARNESS_SUBAGENT_DEPTH;
       const top = harness();
+      expect(top.tools.some((t) => t.name === SHOW_PREVIEW_TOOL)).toBe(true);
       expect(top.tools.some((t) => t.name === "explore")).toBe(true);
       expect(top.tools.some((t) => t.name === "ask_oracle")).toBe(true);
 
       process.env.G_HARNESS_SUBAGENT_DEPTH = "1";
       const nested = harness();
+      expect(nested.tools.some((t) => t.name === SHOW_PREVIEW_TOOL)).toBe(true);
       expect(nested.tools.some((t) => t.name === "explore")).toBe(false);
       expect(nested.tools.some((t) => t.name === "ask_oracle")).toBe(false);
     } finally {

@@ -91,6 +91,7 @@ struct BgTaskRecord {
 }
 
 pub type EventSink = Arc<dyn Fn(BgTaskEvent) + Send + Sync>;
+pub type PreviewSink = Arc<dyn Fn(crate::preview_server::PreviewPayload) + Send + Sync>;
 
 pub struct BgTaskManager {
     db: Arc<Db>,
@@ -98,6 +99,7 @@ pub struct BgTaskManager {
     token: String,
     ipc_port: u16,
     runtime_dir: OnceLock<PathBuf>,
+    preview: OnceLock<(Arc<crate::preview_server::PreviewServer>, PreviewSink)>,
     tasks: Mutex<HashMap<String, BgTaskRecord>>,
     next_order: Mutex<u64>,
 }
@@ -126,6 +128,8 @@ struct IpcRequest {
     context: Option<String>,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +159,7 @@ impl BgTaskManager {
             token: Uuid::new_v4().to_string(),
             ipc_port,
             runtime_dir: OnceLock::new(),
+            preview: OnceLock::new(),
             tasks: Mutex::new(HashMap::new()),
             next_order: Mutex::new(0),
         });
@@ -163,6 +168,14 @@ impl BgTaskManager {
 
     pub fn set_runtime_dir(&self, dir: PathBuf) {
         let _ = self.runtime_dir.set(dir);
+    }
+
+    pub fn set_preview(
+        &self,
+        server: Arc<crate::preview_server::PreviewServer>,
+        emit: PreviewSink,
+    ) {
+        let _ = self.preview.set((server, emit));
     }
 
     pub fn ipc_port(&self) -> u16 {
@@ -353,6 +366,25 @@ impl BgTaskManager {
                     },
                 }
             }
+            "preview" => {
+                match self.run_preview_ipc(
+                    session_id,
+                    req.target.as_deref().unwrap_or(""),
+                    req.title.as_deref(),
+                    req.cwd.as_deref(),
+                ) {
+                    Ok(payload) => IpcResponse {
+                        ok: true,
+                        data: serde_json::to_value(payload).ok(),
+                        error: None,
+                    },
+                    Err(err) => IpcResponse {
+                        ok: false,
+                        data: None,
+                        error: Some(err.to_string()),
+                    },
+                }
+            }
             other => IpcResponse {
                 ok: false,
                 data: None,
@@ -496,6 +528,28 @@ impl BgTaskManager {
         .await
         .map_err(|err| AppError::Other(format!("Diagnostics worker failed: {err}")))?;
         Ok(raw_diag.map(|text| masking::mask_with(&text, &masking_policy).text))
+    }
+
+    fn run_preview_ipc(
+        &self,
+        session_id: &str,
+        raw_target: &str,
+        title: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<crate::preview_server::PreviewPayload, AppError> {
+        let runtime_dir = self
+            .runtime_dir
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Other("Preview runtime_dir is not initialized".into()))?;
+        let (server, emit_preview) = self
+            .preview
+            .get()
+            .ok_or_else(|| AppError::Other("Built-in preview server is not running".into()))?;
+        let payload =
+            server.resolve_target(&self.db, &runtime_dir, session_id, raw_target, title, cwd)?;
+        (emit_preview)(payload.clone());
+        Ok(payload)
     }
 
     /// Starts a new background task owned by `session_id` and streams its

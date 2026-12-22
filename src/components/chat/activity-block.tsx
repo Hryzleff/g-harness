@@ -174,10 +174,11 @@ export function ActivityBlock({
   const { t, locale } = useT();
   const [open, setOpen] = useState(false);
   const showThinking = useApp((state) => state.showActivityThinking);
+  const turnStatus = useApp((state) => state.runStates[message.sessionId]?.turnStatus);
   const items = itemsOf(message);
   const summary = summarizeActivity(message, locale);
   const thinking = (message.thinking ?? "").trim();
-  if (items.length === 0 && !thinking) return null;
+  if (items.length === 0 && !thinking && !(streaming && turnStatus)) return null;
 
   const visible = showThinking ? items : items.filter((item) => item.kind !== "thought");
   const showLiveThinking = showThinking && thinking.length > 0;
@@ -205,7 +206,7 @@ export function ActivityBlock({
               {live ? (
                 <>
                   <span className="text-foreground/80">
-                    {liveActivityLabel(message, locale)}
+                    {liveActivityLabel(message, locale, turnStatus)}
                   </span>
                   {stepCount > 0 ? (
                     <span className="text-muted-foreground/60">

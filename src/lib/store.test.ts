@@ -58,6 +58,9 @@ const mocks = vi.hoisted(() => ({
   setDefaultModel: vi.fn(),
   applyLearningProposal: vi.fn(),
   onPiEvents: vi.fn(),
+  onPreviewOpen: vi.fn(),
+  openPreview: vi.fn(),
+  openExternalUrl: vi.fn(),
   checkAppUpdate: vi.fn(),
   installAppUpdate: vi.fn(),
   restartApp: vi.fn(),
@@ -265,6 +268,7 @@ beforeEach(() => {
   mocks.listPrompts.mockResolvedValue([]);
   mocks.getProjectCustomizations.mockResolvedValue(breakdown("p1"));
   mocks.getContextPreview.mockResolvedValue(null);
+  mocks.onPreviewOpen.mockResolvedValue(() => {});
   setLocale("en");
   useApp.setState({
     runStates: {},
@@ -274,6 +278,12 @@ beforeEach(() => {
     messages: [],
     messagesBySession: {},
     loadingMessages: false,
+    taskDrawerOpen: false,
+    previewDrawerOpen: false,
+    previewDrawerWide: false,
+    previewItem: null,
+    previewHistory: [],
+    previewHistoryIndex: -1,
     draft: "",
     attachments: [],
     projects: [],
@@ -2356,5 +2366,78 @@ describe("app auto-updater", () => {
     mocks.restartApp.mockResolvedValue(undefined);
     await useApp.getState().restartToApplyUpdate();
     expect(mocks.restartApp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("session-scoped approvals, turn status, and preview drawer store", () => {
+  it("forwards rememberScope and clears queued approvals sharing the same scope", async () => {
+    mocks.respondToolApproval.mockResolvedValue(["ap-1", "ap-2"]);
+    useApp.setState({
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          approvals: [
+            { approvalId: "ap-1", title: "Allow tool: edit", message: "a.ts", scope: "writes" },
+            { approvalId: "ap-2", title: "Allow tool: write", message: "b.ts", scope: "writes" },
+            { approvalId: "ap-3", title: "Allow tool: bash", message: "npm test", scope: "bash" },
+          ],
+        },
+      },
+    });
+
+    await useApp.getState().approveTool("a", "ap-1", true, true);
+    expect(mocks.respondToolApproval).toHaveBeenCalledWith("a", "ap-1", true, true);
+    expect(useApp.getState().runStates.a.approvals).toEqual([
+      { approvalId: "ap-3", title: "Allow tool: bash", message: "npm test", scope: "bash" },
+    ]);
+    expect(useApp.getState().runStates.a.status).toBe("waiting-approval");
+  });
+
+  it("tracks transient turn_status and clears it on delta or done", () => {
+    useApp.setState({ sessions: [sessionA] });
+    handlePiEvent(
+      { sessionId: "a", event: { type: "turn_status", status: "Retrying (1/3)…" } },
+      useApp.getState,
+      useApp.setState,
+    );
+    expect(useApp.getState().runStates.a?.turnStatus).toBe("Retrying (1/3)…");
+
+    handlePiEvent(
+      { sessionId: "a", event: { type: "text_delta", delta: "ok" } },
+      useApp.getState,
+      useApp.setState,
+    );
+    expect(useApp.getState().runStates.a?.turnStatus).toBeUndefined();
+  });
+
+  it("manages preview history, back/forward navigation, and mutual exclusion with TaskOutputDrawer", async () => {
+    mocks.openPreview.mockResolvedValue({
+      sessionId: "a",
+      kind: "file",
+      url: "http://127.0.0.1:43210/preview/tok/index.html",
+      title: "index.html",
+      filePath: "C:\\work\\index.html",
+    });
+    useApp.setState({ activeSessionId: "a", taskDrawerOpen: true });
+
+    await useApp.getState().openPreviewTarget("index.html");
+    expect(useApp.getState().previewDrawerOpen).toBe(true);
+    expect(useApp.getState().taskDrawerOpen).toBe(false);
+    expect(useApp.getState().previewItem?.title).toBe("index.html");
+
+    useApp.getState().openInlineHtmlPreview("<h1>Demo</h1>", "Demo");
+    expect(useApp.getState().previewItem?.kind).toBe("html");
+    expect(useApp.getState().previewHistory).toHaveLength(2);
+    expect(useApp.getState().previewHistoryIndex).toBe(1);
+
+    useApp.getState().previewBack();
+    expect(useApp.getState().previewItem?.title).toBe("index.html");
+    expect(useApp.getState().previewHistoryIndex).toBe(0);
+
+    useApp.getState().previewForward();
+    expect(useApp.getState().previewItem?.title).toBe("Demo");
+    expect(useApp.getState().previewHistoryIndex).toBe(1);
   });
 });

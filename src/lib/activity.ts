@@ -157,7 +157,9 @@ export function currentActionLabel(message: ChatMessage): string | null {
 export function liveActivityLabel(
   message: ChatMessage,
   locale: Locale = getLocale(),
+  turnStatus?: string,
 ): string {
+  if (turnStatus?.trim()) return turnStatus.trim();
   const running = currentActionLabel(message);
   if (running) return running;
   if ((message.thinking ?? "").trim().length > 0) {

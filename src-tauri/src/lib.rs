@@ -25,6 +25,7 @@ mod office_mcp;
 mod os_sandbox;
 mod pi_bridge;
 mod pi_pool;
+mod preview_server;
 mod provider_presets;
 mod proxy_env;
 mod repo_map;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub bridge: Arc<PiBridge>,
     pub pool: Arc<PiPool>,
     pub bg_tasks: Arc<bg_tasks::BgTaskManager>,
+    pub preview: Arc<preview_server::PreviewServer>,
     pub oauth: Arc<oauth::OAuthManager>,
     pub pending_update: Arc<updater::PendingUpdate>,
     pub config_dir: PathBuf,
@@ -96,6 +98,17 @@ pub fn run() {
             )
             .map_err(|e| std::io::Error::other(e.to_string()))?;
             bg_tasks.set_runtime_dir(runtime_dir.clone());
+            let (preview, preview_listener) = preview_server::PreviewServer::bind()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let preview_handle = app.handle().clone();
+            bg_tasks.set_preview(
+                preview.clone(),
+                Arc::new(move |payload| {
+                    use tauri::Emitter;
+                    let _ = preview_handle.emit(preview_server::PREVIEW_OPEN_EVENT, payload);
+                }),
+            );
+            tauri::async_runtime::spawn(preview.clone().run_http_loop(preview_listener));
             tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
             scheduler::spawn_scheduler_loop(db.clone(), bg_tasks.clone());
 
@@ -104,6 +117,7 @@ pub fn run() {
                 bridge: Arc::new(PiBridge::default()),
                 pool: Arc::new(pool),
                 bg_tasks,
+                preview,
                 oauth: Arc::new(oauth::OAuthManager::default()),
                 pending_update: Arc::new(updater::PendingUpdate::default()),
                 config_dir: data_dir,
@@ -229,6 +243,8 @@ pub fn run() {
             commands::cancel_generation,
             commands::respond_tool_approval,
             commands::open_project_path,
+            commands::open_preview,
+            commands::open_external_url,
             commands::export_project_bundle,
             commands::import_project_bundle,
             commands::list_scheduled_jobs,
@@ -280,7 +296,10 @@ pub mod test_support {
     pub use crate::oauth::OAuthManager;
     pub use crate::pi_bridge::{GenerationContext, PiBridge};
     pub use crate::pi_pool::PiPool;
-    pub use crate::sandbox::{build as build_sandbox, update_execution_mode, SandboxPaths};
+    pub use crate::preview_server::{PreviewPayload, PreviewServer, PREVIEW_OPEN_EVENT};
+    pub use crate::sandbox::{
+        add_approved_scope, build as build_sandbox, update_execution_mode, SandboxPaths,
+    };
     pub use crate::slash::list as list_slash_commands;
     pub use crate::updater::PendingUpdate;
 }

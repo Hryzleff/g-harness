@@ -515,6 +515,16 @@ pub enum PiEvent {
         approval_id: String,
         title: String,
         message: String,
+        /// Optional session-approval scope in `smart` mode (e.g. `"writes"`,
+        /// `"bash"`, `"mcp:<server>"`). Absent in `manual` mode.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
+    /// Transient runtime phase inside an active turn (e.g. retry backoff or
+    /// auto-compaction). `None` clears the banner once normal streaming resumes.
+    TurnStatus {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
     },
     Error {
         message: String,

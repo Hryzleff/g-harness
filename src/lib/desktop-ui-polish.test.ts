@@ -7,7 +7,7 @@ function readJson<T>(relative: string): T {
 }
 
 const tauriConfig = readJson<{
-  app: { windows: Array<Record<string, unknown>> };
+  app: { windows: Array<Record<string, unknown>>; security?: { csp?: string } };
   bundle: { createUpdaterArtifacts?: boolean };
   plugins?: {
     updater?: {
@@ -66,5 +66,13 @@ describe("platform desktop window configuration", () => {
       "https://github.com/Hryzleff/g-harness/releases/latest/download/latest.json",
     );
     expect(updater?.windows?.installMode).toBe("passive");
+  });
+
+  it("allows loopback and web frames in Tauri CSP for the built-in Preview pane", () => {
+    const csp = tauriConfig.app.security?.csp ?? "";
+    expect(csp).toContain("frame-src");
+    expect(csp).toContain("http://127.0.0.1:*");
+    expect(csp).toContain("http://localhost:*");
+    expect(csp).toContain("https:");
   });
 });

@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Folder,
+  Globe,
   Minus,
   Search,
   Square,
@@ -51,6 +52,9 @@ export function TitleBar({ platformOverride }: { platformOverride?: string } = {
   const projects = useApp((state) => state.projects);
   const openCommandPalette = useApp((state) => state.openCommandPalette);
   const openExportChat = useApp((state) => state.openExportChat);
+  const previewDrawerOpen = useApp((state) => state.previewDrawerOpen);
+  const openPreviewDrawer = useApp((state) => state.openPreviewDrawer);
+  const closePreviewDrawer = useApp((state) => state.closePreviewDrawer);
   const openProjectSettings = useApp((state) => state.openProjectSettings);
   const closeProjectSettings = useApp((state) => state.closeProjectSettings);
   const selectProject = useApp((state) => state.selectProject);
@@ -167,6 +171,19 @@ export function TitleBar({ platformOverride }: { platformOverride?: string } = {
               </Button>
             </Tooltip>
           ) : null}
+          <Tooltip content={t("preview.toggleTooltip")}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-testid="titlebar-preview-toggle"
+              onClick={previewDrawerOpen ? closePreviewDrawer : openPreviewDrawer}
+              aria-label={t("preview.toggleTooltip")}
+              aria-pressed={previewDrawerOpen}
+              className={cn(previewDrawerOpen && "bg-accent text-foreground")}
+            >
+              <Globe className="size-3.5" />
+            </Button>
+          </Tooltip>
           <ThemeToggle />
         </div>
 

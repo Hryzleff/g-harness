@@ -19,6 +19,7 @@ import type {
   PiEvent,
   PiEventsEnvelope,
   PiStatus,
+  PreviewPayload,
   Project,
   ProjectContextBreakdown,
   PromptRecord,
@@ -326,6 +327,12 @@ type AppStore = {
   openTaskId: string | null;
   taskDrawerOpen: boolean;
   taskDrawerWide: boolean;
+  /** Built-in Preview / Browser right-hand panel state. */
+  previewDrawerOpen: boolean;
+  previewDrawerWide: boolean;
+  previewItem: PreviewPayload | null;
+  previewHistory: PreviewPayload[];
+  previewHistoryIndex: number;
   /** Display-only switch for the model's thinking inside the activity block. */
   showActivityThinking: boolean;
   draft: string;
@@ -473,8 +480,21 @@ type AppStore = {
   killBackgroundTask: (sessionId: string, taskId: string) => Promise<void>;
   closeTaskDrawer: () => void;
   toggleTaskDrawerWide: () => void;
+  openPreviewDrawer: () => void;
+  closePreviewDrawer: () => void;
+  setPreviewDrawerWide: (wide: boolean) => void;
+  togglePreviewDrawerWide: () => void;
+  openPreviewTarget: (target: string, title?: string, sessionId?: string) => Promise<void>;
+  openInlineHtmlPreview: (html: string, title?: string) => void;
+  previewBack: () => void;
+  previewForward: () => void;
   setShowActivityThinking: (visible: boolean) => void;
-  approveTool: (sessionId: string, approvalId: string, approved: boolean) => Promise<void>;
+  approveTool: (
+    sessionId: string,
+    approvalId: string,
+    approved: boolean,
+    rememberScope?: boolean,
+  ) => Promise<void>;
   /** The approval that blocks this chat, if any. Scoped per session. */
   currentApproval: (id: string) => Approval | null;
   sessionStatus: (id: string) => SessionStatus;
@@ -529,6 +549,7 @@ let unsubscribeVault: (() => void) | null = null;
 let unsubscribeBgTasks: (() => void) | null = null;
 let unsubscribeCheckpoints: (() => void) | null = null;
 let unsubscribeAppUpdate: (() => void) | null = null;
+let unsubscribePreviewOpen: (() => void) | null = null;
 let initializing = false;
 
 function notifyDesktop(title: string, body: string, enabled: boolean): void {
@@ -718,6 +739,11 @@ export const useApp = create<AppStore>()((set, get) => ({
   openTaskId: null,
   taskDrawerOpen: false,
   taskDrawerWide: false,
+  previewDrawerOpen: false,
+  previewDrawerWide: false,
+  previewItem: null,
+  previewHistory: [],
+  previewHistoryIndex: -1,
   showActivityThinking: initialShowThinking(),
   draft: "",
   composerQuotes: [],
@@ -834,6 +860,29 @@ export const useApp = create<AppStore>()((set, get) => ({
               error: null,
             },
           }));
+        });
+      }
+      if (!unsubscribePreviewOpen && typeof api.onPreviewOpen === "function") {
+        unsubscribePreviewOpen = await api.onPreviewOpen((payload) => {
+          set((state) => {
+            const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
+            const last = head[head.length - 1];
+            const same =
+              last &&
+              last.kind === payload.kind &&
+              last.url === payload.url &&
+              last.filePath === payload.filePath;
+            const nextHistory = same
+              ? [...head.slice(0, -1), payload]
+              : [...head, payload].slice(-30);
+            return {
+              previewItem: payload,
+              previewHistory: nextHistory,
+              previewHistoryIndex: nextHistory.length - 1,
+              previewDrawerOpen: true,
+              taskDrawerOpen: false,
+            };
+          });
         });
       }
     } catch (error) {
@@ -1317,7 +1366,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   openTask: (sessionId, taskId) => {
     const bgTasks = get().bgTasksBySession[sessionId] ?? [];
     if (bgTasks.some((task) => task.id === taskId)) {
-      set({ openTaskId: taskId, taskDrawerOpen: true });
+      set({ openTaskId: taskId, taskDrawerOpen: true, previewDrawerOpen: false });
       return;
     }
     const tasks = get().tasksBySession[sessionId] ?? [];
@@ -1340,7 +1389,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         tasksBySession: { ...get().tasksBySession, [sessionId]: [...tasks, rebuilt] },
       });
     }
-    set({ openTaskId: taskId, taskDrawerOpen: true });
+    set({ openTaskId: taskId, taskDrawerOpen: true, previewDrawerOpen: false });
   },
   refreshBackgroundTasks: async (sessionId) => {
     try {
@@ -1364,6 +1413,97 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
   closeTaskDrawer: () => set({ taskDrawerOpen: false }),
   toggleTaskDrawerWide: () => set({ taskDrawerWide: !get().taskDrawerWide }),
+  openPreviewDrawer: () => set({ previewDrawerOpen: true, taskDrawerOpen: false }),
+  closePreviewDrawer: () => set({ previewDrawerOpen: false }),
+  setPreviewDrawerWide: (wide) => set({ previewDrawerWide: wide }),
+  togglePreviewDrawerWide: () => set({ previewDrawerWide: !get().previewDrawerWide }),
+  openPreviewTarget: async (rawTarget, title, explicitSessionId) => {
+    const target = rawTarget.trim();
+    if (!target) return;
+    const pushItem = (payload: PreviewPayload) => {
+      set((state) => {
+        const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
+        const nextHistory = [...head, payload].slice(-30);
+        return {
+          previewItem: payload,
+          previewHistory: nextHistory,
+          previewHistoryIndex: nextHistory.length - 1,
+          previewDrawerOpen: true,
+          taskDrawerOpen: false,
+        };
+      });
+    };
+    const isHttp = /^https?:\/\//i.test(target);
+    const sessionId = explicitSessionId ?? get().activeSessionId;
+    if (isHttp && !sessionId) {
+      let displayTitle = title?.trim() || target;
+      try {
+        const parsed = new URL(target);
+        if (!title?.trim()) displayTitle = parsed.host || target;
+      } catch {
+        toast.error(t("preview.invalidUrl"));
+        return;
+      }
+      pushItem({
+        sessionId: "",
+        kind: "url",
+        url: target,
+        title: displayTitle,
+        filePath: null,
+      });
+      return;
+    }
+    if (!sessionId) {
+      toast.error(t("preview.requiresSession"));
+      return;
+    }
+    try {
+      const payload = await api.openPreview(sessionId, target, title);
+      pushItem(payload);
+    } catch (error) {
+      toast.error(t("preview.openError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  openInlineHtmlPreview: (html, title) => {
+    const payload: PreviewPayload = {
+      sessionId: get().activeSessionId ?? "",
+      kind: "html",
+      html,
+      title: title?.trim() || t("preview.inlineHtmlTitle"),
+      filePath: null,
+    };
+    set((state) => {
+      const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
+      const nextHistory = [...head, payload].slice(-30);
+      return {
+        previewItem: payload,
+        previewHistory: nextHistory,
+        previewHistoryIndex: nextHistory.length - 1,
+        previewDrawerOpen: true,
+        taskDrawerOpen: false,
+      };
+    });
+  },
+  previewBack: () => {
+    const { previewHistory, previewHistoryIndex } = get();
+    if (previewHistoryIndex <= 0) return;
+    const nextIndex = previewHistoryIndex - 1;
+    set({
+      previewHistoryIndex: nextIndex,
+      previewItem: previewHistory[nextIndex] ?? null,
+    });
+  },
+  previewForward: () => {
+    const { previewHistory, previewHistoryIndex } = get();
+    if (previewHistoryIndex < 0 || previewHistoryIndex >= previewHistory.length - 1) return;
+    const nextIndex = previewHistoryIndex + 1;
+    set({
+      previewHistoryIndex: nextIndex,
+      previewItem: previewHistory[nextIndex] ?? null,
+    });
+  },
   setSidebarWidth: (width) => {
     const next = clampSidebarWidth(width, get().viewportWidth);
     if (next === get().sidebarWidth) return;
@@ -2627,15 +2767,20 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
-  approveTool: async (sessionId, approvalId, approved) => {
+  approveTool: async (sessionId, approvalId, approved, rememberScope = false) => {
     const run = get().runStates[sessionId];
     const approval = run ? approvalFor(get().runStates, sessionId, approvalId) : undefined;
     if (!run || !approval) return;
     const index = run.approvals.findIndex((item) => item.approvalId === approvalId);
-    // Optimistic and strictly one session: only this approval leaves this run,
-    // a background chat's own approval is untouched, and the turn goes back to
-    // streaming when it still has work (a second approval, or a live turn).
-    const approvals = run.approvals.filter((item) => item.approvalId !== approvalId);
+    const scopeToRemember = approved && rememberScope && approval.scope ? approval.scope : null;
+    // Optimistic and strictly one session: only this approval (plus queued
+    // approvals of the same session scope when "Allow for session" was clicked)
+    // leaves this run.
+    const approvals = run.approvals.filter(
+      (item) =>
+        item.approvalId !== approvalId &&
+        (!scopeToRemember || item.scope !== scopeToRemember),
+    );
     const status: SessionStatus =
       approvals.length > 0
         ? "waiting-approval"
@@ -2651,7 +2796,11 @@ export const useApp = create<AppStore>()((set, get) => ({
       },
     });
     try {
-      await api.respondToolApproval(sessionId, approvalId, approved);
+      if (scopeToRemember) {
+        await api.respondToolApproval(sessionId, approvalId, approved, true);
+      } else {
+        await api.respondToolApproval(sessionId, approvalId, approved);
+      }
     } catch (error) {
       // The decision never reached pi: put the approval back where it was so
       // the user can answer it again instead of losing the turn silently. Only a

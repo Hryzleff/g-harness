@@ -56,6 +56,7 @@ fn test_state(db: Db) -> AppState {
         bridge: Arc::new(PiBridge::default()),
         pool: Arc::new(pi_pool::PiPool::new()),
         bg_tasks,
+        preview: Arc::new(crate::preview_server::PreviewServer::new_unstarted()),
         oauth: Arc::new(crate::oauth::OAuthManager::default()),
         pending_update: Arc::new(crate::updater::PendingUpdate::default()),
         config_dir: config_dir.clone(),

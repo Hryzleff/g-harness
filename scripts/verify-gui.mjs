@@ -407,7 +407,8 @@ try {
   if ((await page.getByText("I will write the file first.").count()) !== 0) {
     throw new Error("The intermediate step leaked outside the collapsed activity block");
   }
-  await page.getByRole("button", { name: "Allow" }).click();
+  await page.locator('[data-testid="approval-allow-session"]').waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
 
   const written = join(projectDir, "e2e.txt");
   const writeDeadline = Date.now() + 30_000;
@@ -491,7 +492,7 @@ try {
     throw new Error("The verify prompt never reached the loopback model");
   }
   await page.getByText("requires approval").first().waitFor({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Allow" }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
   await page.getByText("verified").first().waitFor({ timeout: 60_000 });
 
   // Regular foreground bash commands must NOT appear in the background tasks
@@ -736,6 +737,21 @@ try {
     await page.screenshot({ path: process.env.G_HARNESS_GUI_SCREENSHOT });
   }
 
+  // --- built-in Preview / Browser drawer ------------------------------------
+  writeFileSync(join(projectDir, "preview-check.html"), "<!doctype html><h1>GUI Preview OK</h1>");
+  await page.locator('[data-testid="titlebar-preview-toggle"]').click();
+  await page.locator('[data-testid="preview-drawer"]').waitFor({ timeout: 10_000 });
+  await page.locator('[data-testid="preview-address"]').fill("preview-check.html");
+  await page.locator('[data-testid="preview-go"]').click();
+  const previewFrame = page.frameLocator('[data-testid="preview-iframe"]');
+  await previewFrame.getByText("GUI Preview OK").waitFor({ timeout: 15_000 });
+  const previewSrc = await page.locator('[data-testid="preview-iframe"]').getAttribute("src");
+  if (!previewSrc || !previewSrc.startsWith("http://127.0.0.1:")) {
+    throw new Error(`Expected loopback preview server URL, got: ${previewSrc}`);
+  }
+  await page.locator('[data-testid="preview-close"]').click();
+  await page.locator('[data-testid="preview-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
   // --- EN <-> RU live language switch & SQLite persistence ------------------
   await page.locator("aside").getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: /Appearance/ }).click();
@@ -784,6 +800,10 @@ try {
             sidebar: reloadedSidebar.width,
             taskDrawer: reloadedDrawer.width,
           },
+        },
+        previewDrawer: {
+          loaded: previewSrc,
+          renderedText: "GUI Preview OK",
         },
       },
       null,

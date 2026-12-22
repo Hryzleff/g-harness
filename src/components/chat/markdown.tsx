@@ -1,4 +1,4 @@
-import { Check, Code2, Copy, Eye, TriangleAlert } from "lucide-react";
+import { Check, Code2, Copy, Eye, PanelRightOpen, TriangleAlert } from "lucide-react";
 import {
   createContext,
   isValidElement,
@@ -28,6 +28,7 @@ import {
   sanitizeSchema,
 } from "@/lib/markdown-safety";
 import { fileLinkTarget, remarkFilePaths } from "@/lib/remark-file-paths";
+import { useApp } from "@/lib/store";
 import { cn, copyText } from "@/lib/utils";
 import { OpenUiBlock } from "./openui-block";
 
@@ -227,6 +228,15 @@ function MermaidBlock({ code }: { code: string }) {
         </span>
         <div className="flex items-center gap-2">
           <ViewToggle view={view} onChange={setView} />
+          <button
+            type="button"
+            data-testid="html-open-preview"
+            onClick={() => useApp.getState().openInlineHtmlPreview(code)}
+            className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <PanelRightOpen className="size-3.5" />
+            {t("preview.openInPanel")}
+          </button>
           <CopyButton text={code} />
         </div>
       </div>
@@ -267,6 +277,15 @@ function HtmlBlock({ code }: { code: string }) {
         </span>
         <div className="flex items-center gap-2">
           <ViewToggle view={view} onChange={setView} />
+          <button
+            type="button"
+            data-testid="html-open-preview"
+            onClick={() => useApp.getState().openInlineHtmlPreview(code)}
+            className="flex h-8 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <PanelRightOpen className="size-3.5" />
+            {t("preview.openInPanel")}
+          </button>
           <CopyButton text={code} />
         </div>
       </div>
@@ -352,10 +371,11 @@ const componentsFor = (sessionId: string, t: ReturnType<typeof useT>["t"]): Comp
   a: ({ href, children }) => {
     const target = fileLinkTarget(href);
     if (target) {
+      const previewable = /\.(?:html?|svg)$/i.test(target.path.trim());
       // The `gh-file:` grammar keeps a `:line` suffix, but `open_project_path`
       // takes a path only: advertising a jump the command cannot perform would be
-      // a lie, so the tooltip (and the click) stay path-only. The chat id scopes
-      // the open to that chat's project folders.
+      // a lie, so the tooltip (and the click) stay path-only. HTML/SVG paths
+      // open inside the built-in Preview pane; other files open via OS handler.
       return (
         <a
           href={href}
@@ -363,6 +383,12 @@ const componentsFor = (sessionId: string, t: ReturnType<typeof useT>["t"]): Comp
           title={t("markdown.openPath", { path: target.path })}
           onClick={(event) => {
             event.preventDefault();
+            if (previewable) {
+              void useApp
+                .getState()
+                .openPreviewTarget(target.path, undefined, sessionId || undefined);
+              return;
+            }
             void openProjectPath(target.path, sessionId).catch((cause) => {
               toast.error(cause instanceof Error ? cause.message : String(cause));
             });

@@ -10,7 +10,7 @@ import type { Options as SanitizeSchema } from "rehype-sanitize";
  * on an opaque origin.
  */
 export const HTML_PREVIEW_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'";
 
 /**
  * Sandbox flags for the ` ```html ` preview. `allow-scripts` without

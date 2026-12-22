@@ -125,8 +125,14 @@ export async function respondToolApproval(
   sessionId: string,
   approvalId: string,
   approved: boolean,
-): Promise<void> {
-  await call<void>("respond_tool_approval", { sessionId, approvalId, approved });
+  rememberScope?: boolean,
+): Promise<string[]> {
+  return call<string[]>("respond_tool_approval", {
+    sessionId,
+    approvalId,
+    approved,
+    ...(rememberScope ? { rememberScope: true } : {}),
+  });
 }
 
 export async function togglePin(sessionId: string, pinned: boolean): Promise<void> {
@@ -555,6 +561,24 @@ export async function openProjectPath(path: string, sessionId: string): Promise<
   await call<void>("open_project_path", { path, sessionId });
 }
 
+/** Resolves a local HTML/SVG file or http(s) URL in the built-in Preview panel. */
+export async function openPreview(
+  sessionId: string,
+  target: string,
+  title?: string,
+): Promise<import("./types").PreviewPayload> {
+  return call<import("./types").PreviewPayload>("open_preview", {
+    sessionId,
+    target,
+    title: title ?? null,
+  });
+}
+
+/** Opens a validated http:// or https:// URL in the OS default browser. */
+export async function openExternalUrl(url: string): Promise<void> {
+  await call<void>("open_external_url", { url });
+}
+
 export async function getPiStatus(): Promise<PiStatus> {
   return call<PiStatus>("get_pi_status");
 }
@@ -818,6 +842,15 @@ export async function onAppUpdateProgress(
 ): Promise<() => void> {
   requireTauri();
   return listen<import("./types").AppUpdateProgress>("app-update-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
+export async function onPreviewOpen(
+  handler: (payload: import("./types").PreviewPayload) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<import("./types").PreviewPayload>("preview-open", (event) =>
     handler(event.payload),
   );
 }

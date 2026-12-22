@@ -23,9 +23,10 @@ const BASH_TOOLS = new Set(["bash", RUN_BG_TASK_TOOL]);
 const CODEMODE_TOOL = "codemode";
 const BG_PORT_ENV = "G_HARNESS_BG_PORT";
 const BG_TOKEN_ENV = "G_HARNESS_BG_TOKEN";
-// The checklist tool. It only reports progress to the host, so it is allowed in
-// every mode before any sandbox or approval rule runs.
+// The checklist & preview tools. They only interact with the host UI (never
+// mutate disk), so they are allowed in every mode without approval prompts.
 const UPDATE_STEPS_TOOL = "update_steps";
+export const SHOW_PREVIEW_TOOL = "show_preview";
 const STEP_STATUSES = ["pending", "in_progress", "done", "failed", "skipped"] as const;
 const MAX_STEPS = 12;
 /**
@@ -48,12 +49,18 @@ export const LOOP_DETECTOR_NUDGE =
 export const PRE_COMPLETION_VERIFICATION_NUDGE =
   "[Verification gate: all checklist steps were closed after modifying files without running a bash verification command (tests/build/lint). Verify your changes before reporting done, or confirm no automated check applies.]";
 
-export const OBSERVATION_KEEP_RECENT = 6;
-export const OBSERVATION_MIN_CHARS = 800;
-export const OBSERVATION_HEAD_LINES = 4;
-export const OBSERVATION_TAIL_LINES = 2;
+export const OBSERVATION_KEEP_RECENT = 14;
+export const OBSERVATION_MIN_CHARS = 2_400;
+export const OBSERVATION_TOTAL_BUDGET_CHARS = 32_000;
+export const OBSERVATION_HEAD_LINES = 8;
+export const OBSERVATION_TAIL_LINES = 4;
 const OBSERVATION_MASK_PREFIX = "[Observation masked:";
-const OBSERVATION_EXEMPT_TOOLS = new Set(["update_steps", EXPLORE_TOOL, ASK_ORACLE_TOOL]);
+const OBSERVATION_EXEMPT_TOOLS = new Set([
+  UPDATE_STEPS_TOOL,
+  SHOW_PREVIEW_TOOL,
+  EXPLORE_TOOL,
+  ASK_ORACLE_TOOL,
+]);
 
 function extractMessageText(content: ToolResultContent[] | string | undefined): string {
   if (typeof content === "string") return content;
@@ -78,37 +85,47 @@ function buildMaskedObservation(toolName: string, text: string): string {
 }
 
 /**
- * Collapses bulky tool results older than `OBSERVATION_KEEP_RECENT` before
- * sending messages to the model so stale tool logs do not crowd out active reasoning.
+ * Collapses bulky tool results older than `OBSERVATION_KEEP_RECENT` ONLY when
+ * total tool-result volume exceeds `OBSERVATION_TOTAL_BUDGET_CHARS`, masking
+ * oldest outputs first until context drops back within budget. This prevents
+ * short/medium chains from losing `read` line:hash anchors or query data.
  */
 export function maskOldObservations<T extends ContextMessage>(messages: T[]): {
   messages: T[];
   maskedCount: number;
 } {
-  const toolResultIndices: number[] = [];
+  const toolResultEntries: Array<{ idx: number; text: string; toolName: string }> = [];
+  let totalChars = 0;
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i]?.role === "toolResult") {
-      toolResultIndices.push(i);
+      const msg = messages[i];
+      const toolName = typeof msg.toolName === "string" && msg.toolName ? msg.toolName : "tool";
+      const text = extractMessageText(msg.content);
+      totalChars += text.length;
+      toolResultEntries.push({ idx: i, text, toolName });
     }
   }
-  if (toolResultIndices.length <= OBSERVATION_KEEP_RECENT) {
+  if (
+    toolResultEntries.length <= OBSERVATION_KEEP_RECENT ||
+    totalChars <= OBSERVATION_TOTAL_BUDGET_CHARS
+  ) {
     return { messages, maskedCount: 0 };
   }
 
-  const candidates = toolResultIndices.slice(0, toolResultIndices.length - OBSERVATION_KEEP_RECENT);
+  const candidates = toolResultEntries.slice(0, toolResultEntries.length - OBSERVATION_KEEP_RECENT);
   let cloned: T[] | null = null;
   let maskedCount = 0;
+  let remainingChars = totalChars;
 
-  for (const idx of candidates) {
-    const msg = messages[idx];
-    const toolName = typeof msg.toolName === "string" && msg.toolName ? msg.toolName : "tool";
+  for (const { idx, text, toolName } of candidates) {
+    if (remainingChars <= OBSERVATION_TOTAL_BUDGET_CHARS) break;
     if (OBSERVATION_EXEMPT_TOOLS.has(toolName)) continue;
 
-    const text = extractMessageText(msg.content);
     if (text.length < OBSERVATION_MIN_CHARS || text.startsWith(OBSERVATION_MASK_PREFIX)) {
       continue;
     }
 
+    const msg = messages[idx];
     const condensed = buildMaskedObservation(toolName, text);
     if (!cloned) cloned = [...messages];
     const nextContent =
@@ -119,6 +136,7 @@ export function maskOldObservations<T extends ContextMessage>(messages: T[]): {
             ...(Array.isArray(msg.content) ? msg.content.filter((block) => block.type !== "text") : []),
           ];
     cloned[idx] = { ...msg, content: nextContent };
+    remainingChars -= Math.max(0, text.length - condensed.length);
     maskedCount += 1;
   }
 
@@ -421,6 +439,7 @@ type SandboxConfig = {
   allowedFiles: string[];
   denyRoots: string[];
   sessionId: string;
+  approvedScopes: string[];
 };
 
 type ChecklistStep = { title: string; status: string };
@@ -467,8 +486,17 @@ function readSandbox(): SandboxConfig | null {
     const allowedFiles = stringList(parsed.allowedFiles);
     const denyRoots = stringList(parsed.denyRoots);
     const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : "";
+    const approvedScopes = stringList(parsed.approvedScopes) ?? [];
     if (!executionMode || !writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
-    return { executionMode, writeRoots, readRoots, allowedFiles, denyRoots, sessionId };
+    return {
+      executionMode,
+      writeRoots,
+      readRoots,
+      allowedFiles,
+      denyRoots,
+      sessionId,
+      approvedScopes,
+    };
   } catch {
     return null;
   }
@@ -658,13 +686,187 @@ function codemodePreview(input: unknown): string {
   return `JavaScript:\n${bounded}`;
 }
 
-export function looksLikeShellEscape(command: string): string | null {
+export function approvalScopeFor(toolName: string): string {
+  if (WRITE_TOOLS.has(toolName) || isOfficeWriteTool(toolName)) return "writes";
+  if (BASH_TOOLS.has(toolName)) return "bash";
+  if (isExternalMcp(toolName)) {
+    const rest = toolName.slice("mcp__".length);
+    const sep = rest.indexOf("__");
+    const server = sep > 0 ? rest.slice(0, sep) : rest;
+    return `mcp:${server}`;
+  }
+  return `tool:${toolName}`;
+}
+
+const READONLY_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "rev-parse",
+  "ls-files",
+  "describe",
+  "shortlog",
+  "blame",
+]);
+
+const READONLY_BASH_COMMANDS = new Set([
+  "ls",
+  "dir",
+  "pwd",
+  "which",
+  "where",
+  "whoami",
+  "uname",
+  "cat",
+  "type",
+  "head",
+  "tail",
+  "wc",
+  "stat",
+  "file",
+  "tree",
+  "rg",
+  "grep",
+  "findstr",
+  "fd",
+  "du",
+  "df",
+]);
+
+const READONLY_PIPE_FILTERS = new Set([
+  "head",
+  "tail",
+  "wc",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "grep",
+  "rg",
+  "findstr",
+  "select-object",
+  "measure-object",
+]);
+
+const VERSION_PROBE_TOOLS = new Set([
+  "node",
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "python",
+  "python3",
+  "pip",
+  "pip3",
+  "rustc",
+  "cargo",
+  "go",
+  "java",
+  "javac",
+  "tsc",
+  "git",
+  "pytest",
+  "vitest",
+]);
+
+/**
+ * Returns true ONLY for strictly read-only inspection shell commands with no
+ * chaining, redirection, command substitution, or mutating flags. Used in
+ * `smart` mode to avoid interrupting long chains on `git status`, `rg`, etc.
+ */
+export function isSafeReadOnlyBash(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  // Reject newlines, chaining, redirection, backgrounding, or subshell expansion.
+  if (/[\r\n;&<>`]|\$\(|\|\|/.test(trimmed)) return false;
+
+  const stages = trimmed.split("|").map((part) => part.trim());
+  if (stages.some((part) => part.length === 0)) return false;
+
+  for (let i = 0; i < stages.length; i += 1) {
+    const tokens = stages[i].split(/\s+/);
+    const bin = (tokens[0] ?? "").toLowerCase();
+    if (!bin) return false;
+
+    if (i > 0) {
+      if (!READONLY_PIPE_FILTERS.has(bin)) return false;
+      continue;
+    }
+
+    if (
+      tokens.length === 2 &&
+      VERSION_PROBE_TOOLS.has(bin) &&
+      (tokens[1] === "--version" || tokens[1] === "-v" || tokens[1] === "-V")
+    ) {
+      continue;
+    }
+
+    if (bin === "git") {
+      const sub = (tokens[1] ?? "").toLowerCase();
+      if (READONLY_GIT_SUBCOMMANDS.has(sub)) continue;
+      if (sub === "branch") {
+        const rest = tokens.slice(2);
+        const safeBranchFlags = rest.every(
+          (arg) =>
+            arg === "-a" ||
+            arg === "--all" ||
+            arg === "-r" ||
+            arg === "--remotes" ||
+            arg === "-v" ||
+            arg === "-vv" ||
+            arg === "--list" ||
+            arg === "--show-current",
+        );
+        if (safeBranchFlags) continue;
+      }
+      if (sub === "remote" && tokens.length <= 3 && (!tokens[2] || tokens[2] === "-v")) {
+        continue;
+      }
+      return false;
+    }
+
+    if (bin === "find") {
+      const hasMutator = tokens
+        .slice(1)
+        .some((arg) => /^-?(exec|execdir|ok|okdir|delete|fls|fprint)/i.test(arg));
+      if (!hasMutator) continue;
+      return false;
+    }
+
+    if (READONLY_BASH_COMMANDS.has(bin)) continue;
+    return false;
+  }
+
+  return true;
+}
+
+export function looksLikeShellEscape(
+  command: string,
+  sandbox?: Pick<SandboxConfig, "readRoots" | "writeRoots" | "allowedFiles" | "denyRoots">,
+): string | null {
   if (/(^|[\s"'\\/])\.\.([\\/\s"']|$)/.test(command)) return "parent-directory traversal";
-  if (/(^|[\s"'=(;])[A-Za-z]:[\\/]/.test(command)) return "absolute drive path";
   if (/\\\\[^\\]/.test(command)) return "UNC path";
   if (/(^|\s)~([\\/]|\s|$)/.test(command)) return "home-directory shorthand";
   if (/\$(HOME|USERPROFILE)|\$\{(HOME|USERPROFILE)\}/i.test(command)) return "home environment variable";
   if (/%USERPROFILE%/i.test(command)) return "home environment variable";
+
+  const drivePattern = /(?:^|[\s"'=(;])([A-Za-z]:[\\/][^"'\s;|&<>()]*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = drivePattern.exec(command)) !== null) {
+    const rawPath = match[1];
+    if (!sandbox) return "absolute drive path";
+    const resolved = canonicalTarget(process.cwd(), rawPath);
+    if (sandbox.denyRoots.some((root) => within(root, resolved))) {
+      return "runtime path";
+    }
+    const allowed =
+      sandbox.readRoots.some((root) => within(root, resolved)) ||
+      sandbox.writeRoots.some((root) => within(root, resolved)) ||
+      sandbox.allowedFiles.some((file) => pathKey(file) === pathKey(resolved));
+    if (!allowed) return "absolute drive path";
+  }
   return null;
 }
 
@@ -984,6 +1186,48 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerTool<{ target: string; title?: string }>({
+    name: SHOW_PREVIEW_TOOL,
+    label: "Show preview",
+    description:
+      "Open a local HTML/SVG file from the project/workspace or an http(s) URL (such as a local dev server) in the built-in G Harness Preview panel.",
+    promptSnippet: "Open an HTML file or local/web URL in the built-in Preview panel",
+    promptGuidelines: [
+      "After writing an interactive HTML report, mockup, or dashboard to disk — or starting a local web server — call show_preview so the user sees it immediately inside G Harness.",
+      "target may be a relative or absolute path inside the workspace/project (e.g. report.html) or an http:// / https:// URL.",
+    ],
+    parameters: Type.Object({
+      target: Type.String({
+        description: "Local HTML/SVG file path inside the workspace/project, or an http(s) URL",
+      }),
+      title: Type.Optional(
+        Type.String({
+          description: "Short display title for the preview panel",
+        }),
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const data = (await callBgIpc(
+        {
+          action: "preview",
+          target: params.target,
+          title: params.title,
+          cwd: process.cwd(),
+        },
+        10_000,
+      )) as { url: string; title: string; kind: string; filePath?: string | null };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Opened in Preview panel: ${data.title} (${data.filePath ?? data.url})`,
+          },
+        ],
+        details: data,
+      };
+    },
+  });
+
   pi.registerTool<{ command: string; title?: string }>({
     name: RUN_BG_TASK_TOOL,
     label: "Run background task",
@@ -1168,9 +1412,8 @@ export default function (pi: ExtensionAPI) {
       typeof rawInput === "object" && rawInput !== null ? rawInput : {}
     ) as Record<string, unknown>;
 
-    // The checklist is a UI tool: it is allowed in readonly, manual, smart and
-    // auto alike, and it must not depend on the sandbox file being readable.
-    if (toolName === UPDATE_STEPS_TOOL) return undefined;
+    // UI-only tools mutate nothing on disk and never need approval prompts.
+    if (toolName === UPDATE_STEPS_TOOL || toolName === SHOW_PREVIEW_TOOL) return undefined;
 
     const sandbox = readSandbox();
     if (!sandbox) {
@@ -1185,7 +1428,7 @@ export default function (pi: ExtensionAPI) {
 
     if (BASH_TOOLS.has(toolName)) {
       const command = String(input.command ?? "");
-      const escape = looksLikeShellEscape(command);
+      const escape = looksLikeShellEscape(command, sandbox);
       if (escape) return blocked(`Sandbox denies bash ${escape}`);
     }
 
@@ -1227,8 +1470,16 @@ export default function (pi: ExtensionAPI) {
       READ_TOOLS.has(toolName) || isOfficeReadTool(toolName) || SUBAGENT_TOOLS.has(toolName);
     const memory = isMemoryTool(toolName);
 
-    if (mode === "smart" && (isRead || memory || toolName === MANAGE_BG_TASK_TOOL)) {
-      return undefined;
+    if (mode === "smart") {
+      if (isRead || memory || toolName === MANAGE_BG_TASK_TOOL) {
+        return undefined;
+      }
+      if (toolName === "bash" && isSafeReadOnlyBash(String(input.command ?? ""))) {
+        return undefined;
+      }
+      if (sandbox.approvedScopes.includes(approvalScopeFor(toolName))) {
+        return undefined;
+      }
     }
     if (mode === "readonly") {
       if (isRead || memory) return undefined;

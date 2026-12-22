@@ -414,12 +414,27 @@ impl TestEnv {
             g_harness_lib::test_support::BgTaskManager::bind(db.clone(), Arc::new(|_| {}))
                 .expect("bg tasks");
         bg_tasks.set_runtime_dir(runtime_dir.clone());
+        let (preview, preview_listener) =
+            g_harness_lib::test_support::PreviewServer::bind().expect("preview server");
+        let preview_handle = app.handle().clone();
+        bg_tasks.set_preview(
+            preview.clone(),
+            Arc::new(move |payload| {
+                let _ = tauri::Emitter::emit(
+                    &preview_handle,
+                    g_harness_lib::test_support::PREVIEW_OPEN_EVENT,
+                    payload,
+                );
+            }),
+        );
+        tauri::async_runtime::spawn(preview.clone().run_http_loop(preview_listener));
         tauri::async_runtime::spawn(bg_tasks.clone().run_ipc_loop(bg_listener));
         app.manage(AppState {
             db: db.clone(),
             bridge: Arc::new(PiBridge::default()),
             pool,
             bg_tasks,
+            preview,
             oauth: Arc::new(g_harness_lib::test_support::OAuthManager::default()),
             pending_update: Arc::new(g_harness_lib::test_support::PendingUpdate::default()),
             config_dir: config_dir.clone(),
@@ -2475,4 +2490,108 @@ fn repo_map_and_post_edit_json_diagnostics_e2e() {
         std::fs::read_to_string(workspace.join("config.json")).unwrap(),
         "{broken\n  \"ok\": true\n}\n"
     );
+}
+
+#[test]
+fn smart_mode_readonly_bash_session_scope_and_show_preview_e2e() {
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool("bash", json!({ "command": "pwd" })),
+        1 => MockReply::tool(
+            "write",
+            json!({ "path": "demo.html", "content": "<!doctype html><h1>Hello Preview</h1>" }),
+        ),
+        2 => MockReply::tool(
+            "write",
+            json!({ "path": "second.html", "content": "<p>Second</p>" }),
+        ),
+        3 => MockReply::tool(
+            "show_preview",
+            json!({ "target": "demo.html", "title": "Demo Page" }),
+        ),
+        _ => MockReply::text("preview-and-smart-ok"),
+    });
+    let env = TestEnv::new("smart-preview", &server);
+    let session = env.session("smart", "medium", None);
+    let workspace = env
+        .runtime_dir
+        .join("pi")
+        .join(&session.id)
+        .join("workspace");
+
+    let preview_events = Arc::new(Mutex::new(
+        Vec::<g_harness_lib::test_support::PreviewPayload>::new(),
+    ));
+    let preview_events_for_listener = preview_events.clone();
+    env.app.listen(
+        g_harness_lib::test_support::PREVIEW_OPEN_EVENT,
+        move |event| {
+            if let Ok(payload) =
+                serde_json::from_str::<g_harness_lib::test_support::PreviewPayload>(event.payload())
+            {
+                preview_events_for_listener.lock().unwrap().push(payload);
+            }
+        },
+    );
+
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let approvals_for_listener = approvals.clone();
+    let pool_for_listener = env.app.state::<AppState>().pool.clone();
+    let bridge_for_listener = env.app.state::<AppState>().bridge.clone();
+    let sid = session.id.clone();
+    env.install_approval_listener(
+        &session.id,
+        Arc::new(move |title, _message| {
+            approvals_for_listener.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                title.to_lowercase().contains("write"),
+                "only the first write should prompt (not read-only pwd or show_preview): {title}"
+            );
+            bridge_for_listener.add_approved_scope(&sid, "writes");
+            let runtime = pool_for_listener.get(&sid).expect("live runtime");
+            g_harness_lib::test_support::add_approved_scope(&runtime.sandbox_file(), "writes")
+                .expect("persist writes scope");
+            true
+        }),
+    );
+
+    let content = {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(env.send(&session.id, "inspect, write html, preview", Vec::new()))
+    };
+    assert_eq!(content.trim(), "preview-and-smart-ok");
+    assert_eq!(
+        approvals.load(Ordering::SeqCst),
+        1,
+        "read-only pwd, second write (session-approved), and show_preview must not prompt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("second.html")).unwrap(),
+        "<p>Second</p>"
+    );
+
+    let events = preview_events.lock().unwrap().clone();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected 1 preview-open event: {events:#?}"
+    );
+    assert_eq!(events[0].kind, "file");
+    assert_eq!(events[0].title, "Demo Page");
+    let url = events[0].url.as_str();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+
+    // Verify the live loopback PreviewServer actually serves demo.html over HTTP.
+    let without_scheme = url.strip_prefix("http://").unwrap();
+    let (host_port, path) = without_scheme.split_once('/').unwrap();
+    let mut stream = TcpStream::connect(host_port).expect("connect preview server");
+    stream
+        .write_all(
+            format!("GET /{path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    assert!(response.contains("<h1>Hello Preview</h1>"), "{response}");
 }

@@ -77,6 +77,7 @@ fn action_for(event: &PiEvent) -> BatchAction {
         PiEvent::ToolCallStart { .. }
         | PiEvent::ToolCallResult { .. }
         | PiEvent::ToolApprovalRequest { .. }
+        | PiEvent::TurnStatus { .. }
         | PiEvent::SegmentClosed { .. }
         | PiEvent::StepsUpdated { .. }
         | PiEvent::Error { .. }

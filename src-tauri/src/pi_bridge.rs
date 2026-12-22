@@ -77,8 +77,12 @@ pub struct PiBridge {
     /// Generation flag per session; the reader uses it to tell "stopped by the
     /// user" from "finished on its own" and to avoid clearing a newer turn.
     cancellation: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    /// Approval id -> session id for tool confirmations still waiting for the UI.
-    approvals: Mutex<HashMap<String, String>>,
+    /// Approval id -> (session id, optional smart-mode scope) for tool
+    /// confirmations still waiting for the UI.
+    approvals: Mutex<HashMap<String, (String, Option<String>)>>,
+    /// Session id -> tool scopes approved for the remainder of this session in
+    /// `smart` mode (e.g. `"writes"`, `"bash"`, `"mcp:<server>"`).
+    approved_scopes: Mutex<HashMap<String, Vec<String>>>,
     /// Owner process -> the turn streaming on it. Keyed by process identity, so
     /// a turn can only ever be resolved by the runtime that owns it.
     turns: Mutex<HashMap<OwnerId, Arc<TurnContext>>>,
@@ -134,24 +138,81 @@ impl PiBridge {
         lock(&self.turns).remove(&owner)
     }
 
-    pub fn register_approval(&self, session_id: &str, approval_id: &str) {
-        lock(&self.approvals).insert(approval_id.to_string(), session_id.to_string());
+    pub fn register_approval(&self, session_id: &str, approval_id: &str, scope: Option<String>) {
+        lock(&self.approvals).insert(approval_id.to_string(), (session_id.to_string(), scope));
     }
 
     pub fn clear_approvals(&self, session_id: &str) {
-        lock(&self.approvals).retain(|_, owner| owner != session_id);
+        lock(&self.approvals).retain(|_, (owner, _)| owner != session_id);
     }
 
     /// Consumes the approval so a stale click cannot write into a newer run.
-    pub fn take_approval(&self, session_id: &str, approval_id: &str) -> bool {
+    /// Returns `Some(scope)` when the approval belonged to `session_id`.
+    pub fn take_approval(&self, session_id: &str, approval_id: &str) -> Option<Option<String>> {
         let mut approvals = lock(&self.approvals);
         match approvals.get(approval_id) {
-            Some(owner) if owner == session_id => {
-                approvals.remove(approval_id);
-                true
+            Some((owner, _)) if owner == session_id => {
+                approvals.remove(approval_id).map(|(_, scope)| scope)
             }
-            _ => false,
+            _ => None,
         }
+    }
+
+    /// Consumes every other queued approval of `session_id` matching `scope`.
+    pub fn take_matching_approvals(&self, session_id: &str, scope: &str) -> Vec<String> {
+        let mut approvals = lock(&self.approvals);
+        let matched: Vec<String> = approvals
+            .iter()
+            .filter_map(|(id, (owner, item_scope))| {
+                if owner == session_id && item_scope.as_deref() == Some(scope) {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in &matched {
+            approvals.remove(id);
+        }
+        matched
+    }
+
+    /// Drains every pending approval of `session_id` (used when aborting a turn
+    /// so blocked `ctx.ui.confirm` promises unblock immediately).
+    pub fn take_all_approvals(&self, session_id: &str) -> Vec<String> {
+        let mut approvals = lock(&self.approvals);
+        let ids: Vec<String> = approvals
+            .iter()
+            .filter(|(_, (owner, _))| owner == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            approvals.remove(id);
+        }
+        ids
+    }
+
+    pub fn approved_scopes(&self, session_id: &str) -> Vec<String> {
+        lock(&self.approved_scopes)
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn add_approved_scope(&self, session_id: &str, scope: &str) {
+        let trimmed = scope.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut map = lock(&self.approved_scopes);
+        let list = map.entry(session_id.to_string()).or_default();
+        if !list.iter().any(|existing| existing == trimmed) {
+            list.push(trimmed.to_string());
+        }
+    }
+
+    pub fn clear_approved_scopes(&self, session_id: &str) {
+        lock(&self.approved_scopes).remove(session_id);
     }
 
     /// Ask the live process to abort the current turn. The process is not
@@ -185,6 +246,20 @@ impl PiBridge {
             // later send instead of waiting for a reply that will never come.
             pool.drop_session(session_id);
             return Ok(());
+        }
+        // Unblock any pending `ctx.ui.confirm` dialog BEFORE sending `abort`:
+        // pi's `session.abort()` waits for an in-flight `tool_call` hook to
+        // settle, so an unanswered confirm dialog would otherwise hang until
+        // the 10 s RPC abort timeout.
+        for approval_id in self.take_all_approvals(session_id) {
+            let _ = pool.write(
+                session_id,
+                &json!({
+                    "type": "extension_ui_response",
+                    "id": approval_id,
+                    "cancelled": true
+                }),
+            );
         }
         request(&runtime, json!({ "type": "abort" })).await?;
         // pi is idle now, but the settle task may still be closing the old
@@ -222,6 +297,7 @@ impl PiBridge {
         lock(&self.turns).retain(|_, turn| turn.session_id != session_id);
         lock(&self.setup).remove(session_id);
         self.clear_approvals(session_id);
+        self.clear_approved_scopes(session_id);
     }
 
     /// Clears state only when it belongs to the current generation.
@@ -398,9 +474,10 @@ pub(crate) fn tools_for_mode(mode: &str, builtin: &BuiltinPolicy) -> Result<Stri
     // Isolated read-only subagent tools are safe in every mode, readonly included.
     tools.push(EXPLORE_TOOL);
     tools.push(ASK_ORACLE_TOOL);
-    // The checklist is a UI tool: `--tools` selects what the model may call, so
-    // it must be named in every mode or the model could not report progress.
+    // The checklist & preview tools are UI-only: `--tools` selects what the
+    // model may call, so both must be named in every mode.
     tools.push(UPDATE_STEPS_TOOL);
+    tools.push(SHOW_PREVIEW_TOOL);
     Ok(tools.join(","))
 }
 
@@ -1171,6 +1248,9 @@ fn prepare_turn_for(
         &plan.attachment_paths,
     )?;
     sandbox_paths.project_id = plan.project_id.clone();
+    if plan.execution_mode == "smart" {
+        sandbox_paths.approved_scopes = state.bridge.approved_scopes(&plan.session_id);
+    }
     let tools = tools_for_mode(&plan.execution_mode, &builtin_policy)?;
     let codemode_enabled = builtin_policy.enabled(builtin::CODEMODE);
     let mut system_text = build_system_text(
@@ -1329,6 +1409,10 @@ fn tool_description(name: &str) -> &'static str {
         "ask_oracle" => {
             "consult an isolated read-only Oracle reasoning subagent for architectural or debugging analysis"
         }
+        "show_preview" => {
+            "open a local HTML/SVG file from the workspace/project or an http(s) URL in the built-in G Harness Preview panel"
+        }
+        "update_steps" => "update the live progress checklist shown in the UI",
         _ => "pi tool",
     }
 }
@@ -1423,7 +1507,7 @@ fn system_prompt(
             "Auto: all policy-allowed tools run without a confirmation dialog, but every path stays inside the sandbox below."
         }
         _ => {
-            "Smart: read/grep/find/ls and the read-only memory search run automatically; edit, write, bash and external MCP tools require confirmation."
+            "Smart: read/grep/find/ls, safe read-only shell checks (git status/diff/log, ls, rg), and memory search run automatically; writes, mutating bash, and external MCP tools ask for confirmation (or can be approved for the session)."
         }
     };
 
@@ -3037,12 +3121,15 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         // newer run could answer through.
                         continue;
                     };
-                    context.bridge.register_approval(&session_id, approval_id);
                     let title = value
                         .get("title")
                         .and_then(Value::as_str)
                         .unwrap_or("Tool approval required")
                         .to_string();
+                    let scope = approval_scope_from_title(&title);
+                    context
+                        .bridge
+                        .register_approval(&session_id, approval_id, scope.clone());
                     let message = value
                         .get("message")
                         .and_then(Value::as_str)
@@ -3053,6 +3140,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                             approval_id: approval_id.to_string(),
                             title: masking::mask_with(&title, &turn.masking).text,
                             message: masking::mask_with(message, &turn.masking).text,
+                            scope,
                         },
                     );
                 }
@@ -3274,7 +3362,71 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         "aborted" => {
                             // The settle that follows carries the same verdict.
                         }
+                        "stop" | "toolUse" => {
+                            // A subsequent successful model response proves any
+                            // earlier transient error (e.g. 429/502 before
+                            // auto-retry) recovered cleanly.
+                            buffers.failed = false;
+                            buffers.last_error = None;
+                        }
                         _ => {}
+                    }
+                }
+                "auto_retry_start" => {
+                    if turn.is_some() {
+                        let attempt = value.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+                        let max = value
+                            .get("maxAttempts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(3);
+                        context.events.push(
+                            &session_id,
+                            PiEvent::TurnStatus {
+                                status: Some(format!("Retrying ({attempt}/{max})…")),
+                            },
+                        );
+                    }
+                }
+                "auto_retry_end" => {
+                    if value
+                        .get("success")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        buffers.failed = false;
+                        buffers.last_error = None;
+                    }
+                    if turn.is_some() {
+                        context
+                            .events
+                            .push(&session_id, PiEvent::TurnStatus { status: None });
+                    }
+                }
+                "compaction_start" => {
+                    if turn.is_some() {
+                        context.events.push(
+                            &session_id,
+                            PiEvent::TurnStatus {
+                                status: Some("Compacting context…".to_string()),
+                            },
+                        );
+                    }
+                }
+                "compaction_end" => {
+                    if let Some(first_kept) = value
+                        .pointer("/result/firstKeptEntryId")
+                        .and_then(Value::as_str)
+                    {
+                        if let Err(err) =
+                            context.db.set_first_kept_entry_id(&session_id, first_kept)
+                        {
+                            eprintln!("[g-harness] auto-compaction cursor was not saved: {err}");
+                        }
+                    }
+                    if turn.is_some() {
+                        context
+                            .events
+                            .push(&session_id, PiEvent::TurnStatus { status: None });
                     }
                 }
                 "agent_settled" => {
@@ -3418,7 +3570,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
 
     // A final stats request catches window changes that happened after the turn.
     let stats = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         request(
             &runtime,
             json!({ "id": runtime.next_request_id("stats"), "type": "get_session_stats" }),
@@ -3456,7 +3608,7 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
 
     // The leaf after this turn is the anchor the next cold start verifies.
     match tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         request(
             &runtime,
             json!({ "id": runtime.next_request_id("entries"), "type": "get_entries" }),
@@ -4594,10 +4746,46 @@ fn masked_tool_output(
 /// `permission_extension.ts` and is the only tool that never reaches the file
 /// sandbox.
 pub const UPDATE_STEPS_TOOL: &str = "update_steps";
+pub const SHOW_PREVIEW_TOOL: &str = "show_preview";
 pub const RUN_BG_TASK_TOOL: &str = "run_background_task";
 pub const MANAGE_BG_TASK_TOOL: &str = "manage_background_task";
 pub const EXPLORE_TOOL: &str = "explore";
 pub const ASK_ORACLE_TOOL: &str = "ask_oracle";
+
+/// Derives the session-approval scope from a `ctx.ui.confirm` title in `smart`
+/// mode (e.g. `"Allow tool: edit (smart)"` -> `Some("writes")`). Returns `None`
+/// for `manual` mode so explicit per-call confirmation stays strict.
+pub(crate) fn approval_scope_from_title(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.ends_with("(manual)") {
+        return None;
+    }
+    let tool = trimmed
+        .strip_prefix("Allow tool:")
+        .map(str::trim)
+        .and_then(|rest| rest.strip_suffix("(smart)").map(str::trim))
+        .or_else(|| trimmed.strip_prefix("Allow MCP tool:").map(str::trim))?;
+    if tool.is_empty() {
+        return None;
+    }
+    match tool {
+        "edit"
+        | "write"
+        | "write_xlsx"
+        | "write_docx"
+        | "unmask_file"
+        | "mcp__harness_office__write_xlsx"
+        | "mcp__harness_office__write_docx"
+        | "mcp__harness_office__unmask_file" => Some("writes".to_string()),
+        "bash" | "run_background_task" => Some("bash".to_string()),
+        other if other.starts_with("mcp__") => {
+            let rest = &other["mcp__".len()..];
+            let server = rest.split("__").next().unwrap_or(rest);
+            (!server.is_empty()).then(|| format!("mcp:{server}"))
+        }
+        other => Some(format!("tool:{other}")),
+    }
+}
 
 /// Whether a call is the harness UI tool rather than an action the transcript
 /// must show. The built-in server id matters: an MCP server with a tool of the
