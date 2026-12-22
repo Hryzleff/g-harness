@@ -1678,6 +1678,43 @@ impl Db {
         Ok(())
     }
 
+    /// Updates encrypted `original` for existing `(session_id, token)` entries
+    /// (e.g., when a clustered person mention upgrades to a fuller FIO), or
+    /// inserts missing rows.
+    pub fn upsert_vault_entries(
+        &self,
+        entries: &[crate::models::VaultEntry],
+    ) -> Result<(), AppError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut update_stmt = conn.prepare(
+            "UPDATE session_vault SET original = ?3 WHERE session_id = ?1 AND token = ?2",
+        )?;
+        let mut insert_stmt = conn.prepare(
+            "INSERT OR IGNORE INTO session_vault
+                (session_id, token, original, category, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for entry in entries {
+            let encrypted = self.cipher.encrypt(&entry.original)?;
+            let changed =
+                update_stmt.execute(params![entry.session_id, entry.token, encrypted])?;
+            if changed == 0 {
+                insert_stmt.execute(params![
+                    entry.session_id,
+                    entry.token,
+                    encrypted,
+                    entry.category,
+                    entry.source,
+                    entry.created_at
+                ])?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove_vault_entry(&self, session_id: &str, token: &str) -> Result<(), AppError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

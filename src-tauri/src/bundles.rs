@@ -65,6 +65,8 @@ pub struct ProjectBundle {
     #[serde(default)]
     pub dlp_glossary: Vec<(String, String)>,
     #[serde(default)]
+    pub dlp_packs: Vec<crate::dlp_packs::DlpPack>,
+    #[serde(default)]
     pub skills: Vec<BundleSkill>,
     #[serde(default)]
     pub prompts: Vec<BundlePrompt>,
@@ -115,6 +117,11 @@ pub fn export_project_bundle(
     let project = db.project(project_id)?;
     let masking_policy = db.project_masking(Some(project_id))?;
     let dlp_glossary = office_engine::load_project_dlp_glossary(&project.folders);
+    let dlp_packs = crate::dlp_packs::collect_bundle_packs(
+        config_dir,
+        &masking_policy.enabled_packs,
+        &project.folders,
+    );
 
     let enabled_ids: HashSet<&str> = project
         .enabled_skill_ids
@@ -151,6 +158,7 @@ pub fn export_project_bundle(
     let prompts_count = prompts.len();
     let mcp_count = mcp_templates.len();
     let glossary_count = dlp_glossary.len();
+    let dlp_packs_count = dlp_packs.len();
 
     let bundle = ProjectBundle {
         schema_version: BUNDLE_SCHEMA_VERSION,
@@ -159,6 +167,7 @@ pub fn export_project_bundle(
         rules_markdown: project.rules_markdown,
         masking_policy,
         dlp_glossary,
+        dlp_packs,
         skills,
         prompts,
         mcp_templates,
@@ -179,6 +188,7 @@ pub fn export_project_bundle(
         "promptsCount": prompts_count,
         "mcpCount": mcp_count,
         "glossaryCount": glossary_count,
+        "dlpPacksCount": dlp_packs_count,
     }))
 }
 
@@ -330,6 +340,22 @@ pub fn import_project_bundle(
         }
     }
 
+    let mut dlp_packs_imported = 0usize;
+    if !bundle.dlp_packs.is_empty() {
+        let project_root = project
+            .folders
+            .first()
+            .map(Path::new)
+            .filter(|p| p.is_dir());
+        for pack in &bundle.dlp_packs {
+            if let Ok(raw_pack) = serde_json::to_string_pretty(pack) {
+                if crate::dlp_packs::save_custom_pack(config_dir, project_root, &raw_pack).is_ok() {
+                    dlp_packs_imported += 1;
+                }
+            }
+        }
+    }
+
     db.log_audit(
         None,
         Some(project_id),
@@ -342,6 +368,7 @@ pub fn import_project_bundle(
         "promptsImported": prompts_imported,
         "mcpTemplatesAdded": mcp_templates_added,
         "glossaryWritten": glossary_written,
+        "dlpPacksImported": dlp_packs_imported,
     }))
 }
 
@@ -492,6 +519,67 @@ mod tests {
         .unwrap();
         assert!(import_project_bundle(&db, db.config_dir(), &dst.id, &bad_path).is_err());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn project_bundle_exports_and_imports_custom_dlp_packs() {
+        let db = Db::open_in_memory().expect("db");
+        let tmp =
+            std::env::temp_dir().join(format!("g-harness-bundle-dlp-{}", uuid::Uuid::new_v4()));
+        let src_dir = tmp.join("src_proj");
+        let dst_dir = tmp.join("dst_proj");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let src = db
+            .insert_project(&CreateProjectInput {
+                name: "Legal".into(),
+                description: String::new(),
+                folders: vec![src_dir.display().to_string()],
+                mcp_ids: Vec::new(),
+            })
+            .unwrap();
+        let pack_json = r#"{
+            "schemaVersion": 1,
+            "id": "legal-contracts",
+            "name": "Legal Contracts",
+            "rules": [{"id": "c1", "category": "CONTRACT", "pattern": "(DOG-\\d{4})", "captureGroup": 1}]
+        }"#;
+        crate::dlp_packs::save_custom_pack(db.config_dir(), Some(&src_dir), pack_json).unwrap();
+        db.set_project_masking(
+            &src.id,
+            &MaskingPolicy {
+                reversible: true,
+                enabled_packs: vec!["universal-financial".into(), "legal-contracts".into()],
+                ..MaskingPolicy::default()
+            },
+        )
+        .unwrap();
+
+        let bundle_path = tmp.join("legal.bundle.json");
+        let exported = export_project_bundle(&db, db.config_dir(), &src.id, &bundle_path).unwrap();
+        assert_eq!(exported["dlpPacksCount"], 1);
+
+        let dst = db
+            .insert_project(&CreateProjectInput {
+                name: "Legal Copy".into(),
+                description: String::new(),
+                folders: vec![dst_dir.display().to_string()],
+                mcp_ids: Vec::new(),
+            })
+            .unwrap();
+        let imported = import_project_bundle(&db, db.config_dir(), &dst.id, &bundle_path).unwrap();
+        assert_eq!(imported["dlpPacksImported"], 1);
+        assert!(dst_dir
+            .join(".g-harness")
+            .join("dlp-packs")
+            .join("legal-contracts.json")
+            .is_file());
+        let dst_policy = db.project_masking(Some(&dst.id)).unwrap();
+        assert!(dst_policy
+            .enabled_packs
+            .contains(&"legal-contracts".to_string()));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

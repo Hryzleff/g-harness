@@ -1,10 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::dlp_packs::{self, CompiledDlpProfile, DEFAULT_ENABLED_PACKS};
+use crate::dlp_validators::{
+    canonical_vault_key, expand_org_legal_prefix, extract_person_signature,
+    normalize_person_display, person_fullness, person_signatures_match, ClusteringRules,
+    PersonSignature,
+};
 use crate::models::VaultEntry;
 
 #[derive(Debug, Clone, Default)]
@@ -14,9 +20,16 @@ pub struct MaskOutcome {
     pub rules: Vec<&'static str>,
 }
 
+fn default_enabled_packs() -> Vec<String> {
+    DEFAULT_ENABLED_PACKS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 /// Which categories of sensitive text are masked. `personal_id` is opt-in
 /// because long digit runs are frequently ordinary business numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MaskingPolicy {
     pub secrets: bool,
@@ -31,6 +44,9 @@ pub struct MaskingPolicy {
     /// detects persons, organizations, brands, locations, money, and contracts
     /// in prose outside code fences.
     pub smart_entities: bool,
+    /// Active declarative DLP rule pack IDs (built-in, global corporate, or project).
+    #[serde(default = "default_enabled_packs")]
+    pub enabled_packs: Vec<String>,
 }
 
 impl Default for MaskingPolicy {
@@ -42,6 +58,7 @@ impl Default for MaskingPolicy {
             personal_id: false,
             reversible: false,
             smart_entities: false,
+            enabled_packs: default_enabled_packs(),
         }
     }
 }
@@ -168,7 +185,7 @@ pub struct DetectedSpan {
 }
 
 /// System prompt instruction appended only when reversible DLP is active.
-pub const REVERSIBLE_PROMPT_NOTE: &str = "Privacy placeholders like {{PERSON_1}}, {{ORG_1}}, {{EMAIL_1}}, {{PHONE_1}}, {{LOC_1}}, {{BRAND_1}}, {{MONEY_1}}, {{TERM_1}} represent redacted real values. Preserve these exact placeholders verbatim in your responses; never alter, translate, or invent placeholder values.";
+pub const REVERSIBLE_PROMPT_NOTE: &str = "Privacy placeholders like {{PERSON_1}}, {{ORG_1}}, {{EMAIL_1}}, {{PHONE_1}}, {{IBAN_1}}, {{CARD_1}}, {{INN_1}}, {{LOC_1}}, {{BRAND_1}}, {{MONEY_1}}, {{TERM_1}} represent redacted real values. Preserve these exact placeholders verbatim in your responses; never alter, translate, or invent placeholder values.";
 
 /// In-memory view of one session's reversible placeholder vault.
 #[derive(Debug, Clone, Default)]
@@ -176,14 +193,28 @@ pub struct SessionVault {
     session_id: String,
     forward: HashMap<String, String>,
     reverse: HashMap<String, String>,
+    entry_meta: HashMap<String, (String, String, String)>,
+    by_canonical: HashMap<String, String>,
+    person_clusters: Vec<(PersonSignature, String)>,
+    clustering: ClusteringRules,
     counters: BTreeMap<String, usize>,
     created: Vec<VaultEntry>,
+    updated: Vec<VaultEntry>,
 }
 
 impl SessionVault {
     pub fn from_entries(session_id: impl Into<String>, entries: &[VaultEntry]) -> Self {
+        Self::with_clustering(session_id, entries, ClusteringRules::default())
+    }
+
+    pub fn with_clustering(
+        session_id: impl Into<String>,
+        entries: &[VaultEntry],
+        clustering: ClusteringRules,
+    ) -> Self {
         let mut vault = Self {
             session_id: session_id.into(),
+            clustering,
             ..Self::default()
         };
         for entry in entries {
@@ -193,6 +224,14 @@ impl SessionVault {
             vault
                 .reverse
                 .insert(entry.token.clone(), entry.original.clone());
+            vault.entry_meta.insert(
+                entry.token.clone(),
+                (
+                    sanitize_category(&entry.category),
+                    entry.source.clone(),
+                    entry.created_at.clone(),
+                ),
+            );
             if let Some((cat, num)) = parse_token_counter(&entry.token) {
                 let slot = vault.counters.entry(cat.to_string()).or_insert(0);
                 if num > *slot {
@@ -200,7 +239,42 @@ impl SessionVault {
                 }
             }
         }
+        vault.rebuild_cluster_indexes();
         vault
+    }
+
+    /// Applies pack clustering rules and rebuilds canonical & person indexes
+    /// when the active rule set changes.
+    pub fn apply_clustering(&mut self, clustering: &ClusteringRules) {
+        if &self.clustering == clustering {
+            return;
+        }
+        self.clustering = clustering.clone();
+        self.rebuild_cluster_indexes();
+    }
+
+    fn rebuild_cluster_indexes(&mut self) {
+        self.by_canonical.clear();
+        self.person_clusters.clear();
+        let mut ordered: Vec<(&String, &String)> = self.reverse.iter().collect();
+        ordered.sort_by(|a, b| a.0.cmp(b.0));
+        for (token, original) in ordered {
+            let cat = self
+                .entry_meta
+                .get(token)
+                .map(|(c, _, _)| c.as_str())
+                .or_else(|| parse_token_counter(token).map(|(c, _)| c))
+                .unwrap_or("TERM");
+            let key = canonical_vault_key(cat, original, &self.clustering);
+            self.by_canonical.entry(key).or_insert_with(|| token.clone());
+            if cat == "PERSON" {
+                if let Some(sig) =
+                    extract_person_signature(original, &self.clustering.person_matchers)
+                {
+                    self.person_clusters.push((sig, token.clone()));
+                }
+            }
+        }
     }
 
     pub fn token_for(&mut self, original: &str, category: &str, source: &str) -> String {
@@ -208,28 +282,123 @@ impl SessionVault {
             return existing.clone();
         }
         let cat = sanitize_category(category);
+
+        // 1. Canonical key match (normalized phones, digits-only requisites, stripped ORG legal forms).
+        let canonical_key = canonical_vault_key(&cat, original, &self.clustering);
+        if let Some(existing_token) = self.by_canonical.get(&canonical_key).cloned() {
+            self.forward
+                .insert(original.to_string(), existing_token.clone());
+            return existing_token;
+        }
+
+        // 2. Script-aware person clustering (Latin "J. Smith" / Cyrillic FIO & initials).
+        if cat == "PERSON" {
+            if let Some(new_sig) =
+                extract_person_signature(original, &self.clustering.person_matchers)
+            {
+                if let Some(slot_idx) = self
+                    .person_clusters
+                    .iter()
+                    .position(|(sig, _)| person_signatures_match(sig, &new_sig))
+                {
+                    let existing_token = self.person_clusters[slot_idx].1.clone();
+                    self.forward
+                        .insert(original.to_string(), existing_token.clone());
+                    self.by_canonical
+                        .insert(canonical_key, existing_token.clone());
+                    if person_fullness(&new_sig) > person_fullness(&self.person_clusters[slot_idx].0)
+                    {
+                        let upgraded =
+                            normalize_person_display(original, &self.clustering.person_matchers);
+                        self.reverse
+                            .insert(existing_token.clone(), upgraded.clone());
+                        self.forward
+                            .insert(upgraded.clone(), existing_token.clone());
+                        self.person_clusters[slot_idx].0 = new_sig;
+                        let (meta_cat, meta_src, meta_created) = self
+                            .entry_meta
+                            .get(&existing_token)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                (cat.clone(), source.to_string(), crate::db::now_iso())
+                            });
+                        let entry = VaultEntry {
+                            session_id: self.session_id.clone(),
+                            token: existing_token.clone(),
+                            original: upgraded.clone(),
+                            category: meta_cat,
+                            source: meta_src,
+                            created_at: meta_created,
+                        };
+                        if let Some(pos) =
+                            self.created.iter().position(|e| e.token == existing_token)
+                        {
+                            self.created[pos].original = upgraded;
+                        } else if let Some(pos) =
+                            self.updated.iter().position(|e| e.token == existing_token)
+                        {
+                            self.updated[pos] = entry;
+                        } else {
+                            self.updated.push(entry);
+                        }
+                    }
+                    return existing_token;
+                }
+            }
+        }
+
+        // 3. Mint a new placeholder token.
         let next = self.counters.entry(cat.clone()).or_insert(0);
         *next += 1;
-        let token = format!("{{{{{cat}_{}}}}}", *next);
+        let mut token = format!("{{{{{cat}_{}}}}}", *next);
         while self.reverse.contains_key(&token) {
             *next += 1;
+            token = format!("{{{{{cat}_{}}}}}", *next);
         }
-        let token = format!("{{{{{cat}_{}}}}}", *next);
+        let display_original = if cat == "PERSON" {
+            normalize_person_display(original, &self.clustering.person_matchers)
+        } else {
+            original.to_string()
+        };
+        let created_at = crate::db::now_iso();
         self.forward.insert(original.to_string(), token.clone());
-        self.reverse.insert(token.clone(), original.to_string());
+        self.forward
+            .insert(display_original.clone(), token.clone());
+        self.reverse
+            .insert(token.clone(), display_original.clone());
+        self.entry_meta.insert(
+            token.clone(),
+            (cat.clone(), source.to_string(), created_at.clone()),
+        );
+        self.by_canonical.insert(canonical_key, token.clone());
+        let display_key = canonical_vault_key(&cat, &display_original, &self.clustering);
+        self.by_canonical.insert(display_key, token.clone());
+        if cat == "PERSON" {
+            if let Some(sig) =
+                extract_person_signature(&display_original, &self.clustering.person_matchers)
+            {
+                self.person_clusters.push((sig, token.clone()));
+            }
+        }
         self.created.push(VaultEntry {
             session_id: self.session_id.clone(),
             token: token.clone(),
-            original: original.to_string(),
+            original: display_original,
             category: cat,
             source: source.to_string(),
-            created_at: crate::db::now_iso(),
+            created_at,
         });
         token
     }
 
     pub fn take_new_entries(&mut self) -> Vec<VaultEntry> {
         std::mem::take(&mut self.created)
+    }
+
+    /// Returns existing vault entries whose canonical original upgraded to a
+    /// fuller form (e.g., initials upgraded to full FIO across turns).
+    pub fn take_updated_entries(&mut self) -> Vec<VaultEntry> {
+        std::mem::take(&mut self.updated)
     }
 
     /// Restores every known `{{CATEGORY_N}}` placeholder back to its local original.
@@ -367,9 +536,26 @@ pub fn mask_with_vault<F>(
 where
     F: FnMut(&str) -> Vec<DetectedSpan>,
 {
+    let profile = dlp_packs::compile_for_enabled_ids(&policy.enabled_packs);
+    mask_with_vault_profile(text, policy, vault, &profile, ner_detector)
+}
+
+/// Masking entrypoint with an explicit compiled DLP profile (supporting project-scoped packs).
+pub fn mask_with_vault_profile<F>(
+    text: &str,
+    policy: &MaskingPolicy,
+    vault: &mut SessionVault,
+    profile: &CompiledDlpProfile,
+    ner_detector: Option<F>,
+) -> MaskOutcome
+where
+    F: FnMut(&str) -> Vec<DetectedSpan>,
+{
     if !policy.reversible {
-        return mask_with(text, policy);
+        return mask_with_profile(text, policy, profile);
     }
+
+    vault.apply_clustering(&profile.clustering);
 
     let mut output = text.to_string();
     let mut count = 0usize;
@@ -399,16 +585,55 @@ where
         used.push("vault");
     }
 
-    // 3. Apply reversible regex rules (email, phone, personal_id).
+    // 2b. Apply declarative pack terms outside existing placeholders.
+    if !profile.terms.is_empty() {
+        let mut terms_sorted = profile.terms.clone();
+        terms_sorted.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
+        let mut pack_term_hits = 0usize;
+        for (term, cat) in terms_sorted {
+            if term.is_empty() || !output.contains(term.as_str()) {
+                continue;
+            }
+            let protected = collect_protected_ranges(&output, false);
+            let mut next = String::with_capacity(output.len());
+            let mut cursor = 0;
+            let mut search_from = 0;
+            while let Some(rel) = output[search_from..].find(term.as_str()) {
+                let start = search_from + rel;
+                let end = start + term.len();
+                if overlaps_any(start, end, &protected) {
+                    search_from = end;
+                    continue;
+                }
+                let token = vault.token_for(&output[start..end], &cat, "dlp-pack");
+                next.push_str(&output[cursor..start]);
+                next.push_str(&token);
+                pack_term_hits += 1;
+                cursor = end;
+                search_from = end;
+            }
+            if cursor > 0 {
+                next.push_str(&output[cursor..]);
+                output = next;
+            }
+        }
+        if pack_term_hits > 0 {
+            count += pack_term_hits;
+            used.push("pack-terms");
+        }
+    }
+
+    // 3a. Apply reversible email & phone regex rules.
     for rule in rules() {
-        if rule.category == MaskCategory::Secrets || !policy.allows(rule.category) {
+        if !matches!(rule.category, MaskCategory::Email | MaskCategory::Phone)
+            || !policy.allows(rule.category)
+        {
             continue;
         }
         let category_label = match rule.category {
             MaskCategory::Email => "EMAIL",
             MaskCategory::Phone => "PHONE",
-            MaskCategory::PersonalId => "ID",
-            MaskCategory::Secrets => continue,
+            _ => continue,
         };
         let protected = collect_protected_ranges(&output, false);
         let mut replacements: Vec<(usize, usize, String)> = Vec::new();
@@ -426,6 +651,70 @@ where
             }
             let raw = &output[start..end];
             let token = vault.token_for(raw, category_label, "regex");
+            replacements.push((start, end, token));
+        }
+        if !replacements.is_empty() {
+            let mut next = String::with_capacity(output.len());
+            let mut pos = 0;
+            for (start, end, token) in replacements {
+                next.push_str(&output[pos..start]);
+                next.push_str(&token);
+                pos = end;
+                count += 1;
+            }
+            next.push_str(&output[pos..]);
+            output = next;
+            used.push(rule.name);
+        }
+    }
+
+    // 3b. Apply active declarative DLP pack rules BEFORE generic personal_id so
+    // validated identifiers (IBAN, CARD, INN, SNILS, OGRN, SSN, ...) get exact categories.
+    {
+        let protected = collect_protected_ranges(&output, false);
+        let matches = profile.find_rule_matches(&output);
+        let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+        for hit in matches {
+            if hit.start >= hit.end || overlaps_any(hit.start, hit.end, &protected) {
+                continue;
+            }
+            let raw = &output[hit.start..hit.end];
+            if raw.contains("•••") || raw.contains("{{") {
+                continue;
+            }
+            let token = vault.token_for(raw, &hit.category, "dlp-pack");
+            replacements.push((hit.start, hit.end, token));
+        }
+        if !replacements.is_empty() {
+            let mut next = String::with_capacity(output.len());
+            let mut pos = 0;
+            for (start, end, token) in replacements {
+                next.push_str(&output[pos..start]);
+                next.push_str(&token);
+                pos = end;
+                count += 1;
+            }
+            next.push_str(&output[pos..]);
+            output = next;
+            used.push("dlp-pack");
+        }
+    }
+
+    // 3c. Apply opt-in generic personal_id catch-all (\b\d{11,}\b).
+    for rule in rules() {
+        if rule.category != MaskCategory::PersonalId || !policy.allows(rule.category) {
+            continue;
+        }
+        let protected = collect_protected_ranges(&output, false);
+        let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+        for caps in rule.regex.captures_iter(&output) {
+            let full = caps.get(0).expect("regex match");
+            let (start, end) = (full.start(), full.end());
+            if start >= end || overlaps_any(start, end, &protected) {
+                continue;
+            }
+            let raw = &output[start..end];
+            let token = vault.token_for(raw, "ID", "regex");
             replacements.push((start, end, token));
         }
         if !replacements.is_empty() {
@@ -470,10 +759,22 @@ where
                     if span.start >= span.end || span.end > slice.len() {
                         continue;
                     }
-                    let abs_start = slice_start + span.start;
-                    let abs_end = slice_start + span.end;
+                    let mut abs_start = slice_start + span.start;
+                    let mut abs_end = slice_start + span.end;
                     if !output.is_char_boundary(abs_start) || !output.is_char_boundary(abs_end) {
                         continue;
+                    }
+                    if span.category.eq_ignore_ascii_case("ORG") {
+                        let (ns, ne) = expand_org_legal_prefix(
+                            &output,
+                            abs_start,
+                            abs_end,
+                            &profile.clustering.org_legal_prefixes,
+                        );
+                        if ns >= slice_start && ne <= slice_end {
+                            abs_start = ns;
+                            abs_end = ne;
+                        }
                     }
                     let raw = &output[abs_start..abs_end];
                     if raw.contains("•••") || raw.contains("{{") || raw.trim().is_empty() {
@@ -524,11 +825,20 @@ where
 }
 
 pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
+    let profile = dlp_packs::compile_for_enabled_ids(&policy.enabled_packs);
+    mask_with_profile(text, policy, &profile)
+}
+
+pub fn mask_with_profile(
+    text: &str,
+    policy: &MaskingPolicy,
+    profile: &CompiledDlpProfile,
+) -> MaskOutcome {
     let mut output = text.to_string();
     let mut count = 0;
     let mut used = Vec::new();
     for rule in rules() {
-        if !policy.allows(rule.category) {
+        if rule.category == MaskCategory::PersonalId || !policy.allows(rule.category) {
             continue;
         }
         let matches = rule.regex.find_iter(&output).count();
@@ -541,6 +851,49 @@ pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
             used.push(rule.name);
         }
     }
+
+    // Active declarative DLP pack rules (IBAN, Luhn cards, regional packs, corporate rules).
+    let pack_matches = profile.find_rule_matches(&output);
+    if !pack_matches.is_empty() {
+        let mut next = String::with_capacity(output.len());
+        let mut pos = 0usize;
+        let mut applied = 0usize;
+        for hit in pack_matches {
+            if hit.start < pos || hit.start >= hit.end {
+                continue;
+            }
+            if output[hit.start..hit.end].contains('•') {
+                continue;
+            }
+            next.push_str(&output[pos..hit.start]);
+            next.push_str(&hit.one_way_mask);
+            pos = hit.end;
+            applied += 1;
+        }
+        if applied > 0 {
+            next.push_str(&output[pos..]);
+            output = next;
+            count += applied;
+            used.push("dlp-pack");
+        }
+    }
+
+    // Opt-in generic long-identifier catch-all runs last.
+    for rule in rules() {
+        if rule.category != MaskCategory::PersonalId || !policy.allows(rule.category) {
+            continue;
+        }
+        let matches = rule.regex.find_iter(&output).count();
+        if matches > 0 {
+            output = rule
+                .regex
+                .replace_all(&output, rule.replacement)
+                .to_string();
+            count += matches;
+            used.push(rule.name);
+        }
+    }
+
     MaskOutcome {
         text: output,
         count,
@@ -563,6 +916,7 @@ pub fn mask_with(text: &str, policy: &MaskingPolicy) -> MaskOutcome {
 /// not something the masker can detect without seeing the rest of the line.
 pub struct StreamingMasker {
     policy: MaskingPolicy,
+    profile: Arc<CompiledDlpProfile>,
     pending: String,
 }
 
@@ -601,8 +955,13 @@ const VALUE_SEPARATORS: [char; 6] = ['=', ':', '@', '/', '+', '('];
 /// the masked buffer. That identity is what keeps `concat(releases) + finish`
 /// equal to masking the whole text. Each retry moves one word back, and a block
 /// that ends on a value prefix is moved back as well.
-fn safe_release_boundary(text: &str, candidate: usize, policy: &MaskingPolicy) -> Option<usize> {
-    let masked_full = mask_with(text, policy).text;
+fn safe_release_boundary(
+    text: &str,
+    candidate: usize,
+    policy: &MaskingPolicy,
+    profile: &CompiledDlpProfile,
+) -> Option<usize> {
+    let masked_full = mask_with_profile(text, policy, profile).text;
     let mut cut = char_boundary_at(text, candidate);
     // A long whitespace-free run (a base64 blob, say) has no word start to
     // retreat to; the candidate itself is the boundary then.
@@ -615,8 +974,10 @@ fn safe_release_boundary(text: &str, candidate: usize, policy: &MaskingPolicy) -
             return None;
         }
         let prefix = &text[..cut];
-        let masked_prefix = mask_with(prefix, policy).text;
-        if masked_full.starts_with(&masked_prefix) && !ends_with_value_prefix(prefix) {
+        let masked_prefix = mask_with_profile(prefix, policy, profile).text;
+        if masked_full.starts_with(&masked_prefix)
+            && !ends_with_value_prefix(prefix, &profile.stream_prefixes)
+        {
             return Some(cut);
         }
         let step_back = char_boundary_at(text, cut.saturating_sub(1));
@@ -641,8 +1002,8 @@ fn retreat_to_word_start(text: &str, index: usize) -> usize {
 }
 
 /// True when the block ends on something a value would complete, e.g.
-/// `password = ` or `Bearer ` or `postgres://`.
-fn ends_with_value_prefix(prefix: &str) -> bool {
+/// `password = ` or `Bearer ` or `postgres://` or a pack's `streamPrefixes`.
+fn ends_with_value_prefix(prefix: &str, extra_prefixes: &[String]) -> bool {
     let trimmed = prefix.trim_end();
     if trimmed.is_empty() {
         return false;
@@ -653,11 +1014,12 @@ fn ends_with_value_prefix(prefix: &str) -> bool {
         }
     }
     let last_word = trimmed
-        .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '/' && ch != '-')
         .find(|word| !word.is_empty())
         .unwrap_or_default()
-        .to_ascii_lowercase();
+        .to_lowercase();
     VALUE_PREFIXES.contains(&last_word.as_str())
+        || extra_prefixes.iter().any(|p| p == &last_word)
 }
 
 /// Greatest char boundary at or below `index`, so a release never splits a
@@ -678,8 +1040,10 @@ impl Default for StreamingMasker {
 
 impl StreamingMasker {
     pub fn new(policy: MaskingPolicy) -> Self {
+        let profile = dlp_packs::compile_for_enabled_ids(&policy.enabled_packs);
         Self {
             policy,
+            profile,
             pending: String::new(),
         }
     }
@@ -699,7 +1063,9 @@ impl StreamingMasker {
 
         if self.pending.len().saturating_sub(last_line_end) >= HOLD_BACK + MIN_RELEASE {
             let candidate = char_boundary_at(&self.pending, self.pending.len() - HOLD_BACK);
-            if let Some(cut) = safe_release_boundary(&self.pending, candidate, &self.policy) {
+            if let Some(cut) =
+                safe_release_boundary(&self.pending, candidate, &self.policy, &self.profile)
+            {
                 release_to = release_to.max(cut);
             }
         }
@@ -709,7 +1075,7 @@ impl StreamingMasker {
         }
         let tail = self.pending.split_off(release_to);
         let ready = std::mem::replace(&mut self.pending, tail);
-        mask_with(&ready, &self.policy).text
+        mask_with_profile(&ready, &self.policy, &self.profile).text
     }
 
     /// Masks and returns whatever is still buffered.
@@ -718,7 +1084,7 @@ impl StreamingMasker {
             return String::new();
         }
         let rest = std::mem::take(&mut self.pending);
-        mask_with(&rest, &self.policy).text
+        mask_with_profile(&rest, &self.policy, &self.profile).text
     }
 }
 
@@ -975,6 +1341,7 @@ mod tests {
             personal_id: true,
             reversible: true,
             smart_entities: false,
+            ..MaskingPolicy::default()
         };
         let input = "password=hunter2 email a.sokolova@volga.ru phone +7 (917) 555-34-12 id 77012345678901 repeat a.sokolova@volga.ru";
         let masked =
@@ -1069,5 +1436,149 @@ mod tests {
         let masked = mask_with_vault(input, &policy, &mut vault, Some(ner));
         assert_eq!(masked.text, "Проект {{PROJECT_CODE_1}} закрыт.");
         assert_eq!(vault.unmask(&masked.text), input);
+    }
+
+    #[test]
+    fn enabled_packs_mask_iban_cards_and_ru_requisites_without_touching_timestamps() {
+        // Default policy has universal-financial only: masks IBAN & card, keeps barcode & timestamps.
+        let universal = MaskingPolicy::default();
+        let sample = "IBAN DE89 3704 0044 0532 0130 00 card 4276 3800 1234 5679 barcode 5012345678900 ts 1712345678";
+        let out = mask_with(sample, &universal);
+        assert!(!out.text.contains("DE89 3704 0044 0532 0130 00"), "{}", out.text);
+        assert!(!out.text.contains("4276 3800 1234 5679"), "{}", out.text);
+        assert!(out.text.contains("5012345678900"), "{}", out.text);
+        assert!(out.text.contains("1712345678"), "{}", out.text);
+        assert!(out.rules.contains(&"dlp-pack"));
+
+        // Enabling ru-152fz masks INN/KPP/SNILS/OGRN/account in reversible mode before personal_id.
+        let ru_policy = MaskingPolicy {
+            reversible: true,
+            personal_id: true,
+            enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
+            ..MaskingPolicy::default()
+        };
+        let mut vault = SessionVault::from_entries("s-ru", &[]);
+        let ru_text = "ИНН/КПП 7707083893/773601001 СНИЛС 112-233-445 95 ОГРН 1027700132195 id 77012345678901";
+        let masked = mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
+            ru_text,
+            &ru_policy,
+            &mut vault,
+            None,
+        );
+        assert!(masked.text.contains("{{INN_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{KPP_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{SNILS_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{OGRN_1}}"), "{}", masked.text);
+        assert!(masked.text.contains("{{ID_1}}"), "{}", masked.text);
+        assert_eq!(vault.unmask(&masked.text), ru_text);
+    }
+
+    #[test]
+    fn small_chunk_stream_never_leaks_pack_rules_iban_cards_or_ru_requisites() {
+        let policy = MaskingPolicy {
+            enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
+            ..MaskingPolicy::default()
+        };
+        let line = concat!(
+            "Intro padding text long enough to trigger streaming releases safely before values arrive. ",
+            "More filler text so the streaming hold-back window slides over multiple boundaries cleanly. ",
+            "Wire transfer IBAN DE89 3704 0044 0532 0130 00 and card 4276 3800 1234 5679 followed by ",
+            "additional corporate contract commentary to force another release window safely. ",
+            "Реквизиты: ИНН 7707083893 и СНИЛС 112-233-445 95 и р/с 40702810900000012345 ",
+            "плюс завершающий текст достаточной длины чтобы точно превысить буфер стриминга."
+        );
+        let mut masker = StreamingMasker::new(policy.clone());
+        let mut out = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        for chunk in chars.chunks(2) {
+            let piece: String = chunk.iter().collect();
+            let released = masker.push_delta(&piece);
+            for secret in [
+                "DE89 3704 0044 0532 0130 00",
+                "4276 3800 1234 5679",
+                "7707083893",
+                "112-233-445 95",
+                "40702810900000012345",
+            ] {
+                assert!(
+                    !released.contains(secret),
+                    "stream chunk leaked {secret:?}: {released:?}"
+                );
+            }
+            out.push_str(&released);
+        }
+        out.push_str(&masker.finish());
+        assert_eq!(out, mask_with(line, &policy).text);
+    }
+
+    #[test]
+    fn vault_clusters_phones_orgs_and_multilocale_persons_and_upgrades_fullness() {
+        let policy = MaskingPolicy {
+            reversible: true,
+            smart_entities: true,
+            enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
+            ..MaskingPolicy::default()
+        };
+        let mut vault = SessionVault::from_entries("s-cluster", &[]);
+        let turn1 = "Тел +7 (917) 555-34-12 и 8-917-555-34-12. Подписал Белоусов А.Г. и John Smith от ООО Ромашка.";
+        let ner1 = |slice: &str| {
+            let mut spans = Vec::new();
+            for (needle, cat) in [
+                ("Белоусов А.Г.", "PERSON"),
+                ("John Smith", "PERSON"),
+                ("Ромашка", "ORG"),
+            ] {
+                if let Some(start) = slice.find(needle) {
+                    spans.push(DetectedSpan {
+                        start,
+                        end: start + needle.len(),
+                        category: cat.to_string(),
+                        source: "ner",
+                    });
+                }
+            }
+            spans
+        };
+        let m1 = mask_with_vault(turn1, &policy, &mut vault, Some(ner1));
+        assert_eq!(m1.text.matches("{{PHONE_1}}").count(), 2, "{}", m1.text);
+        assert!(m1.text.contains("{{ORG_1}}"), "{}", m1.text);
+        assert!(!m1.text.contains("ООО {{ORG_1}}"), "must expand legal prefix: {}", m1.text);
+
+        // Reload vault for turn 2 with fuller person form + alias + distinct people.
+        let persisted = vault.take_new_entries();
+        let mut vault2 = SessionVault::from_entries("s-cluster", &persisted);
+        let turn2 = "Для Белоусова Аркадия Геннадьевича, Аркадий Геннадьевич, J. Smith, Иван Петров, Сергей Петров и «Ромашка».";
+        let ner2 = |slice: &str| {
+            let mut spans = Vec::new();
+            for (needle, cat) in [
+                ("Белоусова Аркадия Геннадьевича", "PERSON"),
+                ("Аркадий Геннадьевич", "PERSON"),
+                ("J. Smith", "PERSON"),
+                ("Иван Петров", "PERSON"),
+                ("Сергей Петров", "PERSON"),
+                ("«Ромашка»", "ORG"),
+            ] {
+                if let Some(start) = slice.find(needle) {
+                    spans.push(DetectedSpan {
+                        start,
+                        end: start + needle.len(),
+                        category: cat.to_string(),
+                        source: "ner",
+                    });
+                }
+            }
+            spans
+        };
+        let m2 = mask_with_vault(turn2, &policy, &mut vault2, Some(ner2));
+        assert_eq!(m2.text.matches("{{PERSON_1}}").count(), 2, "{}", m2.text);
+        assert!(m2.text.contains("{{PERSON_2}}"), "J. Smith must reuse John Smith: {}", m2.text);
+        assert!(m2.text.contains("{{PERSON_3}}"), "Иван Петров distinct: {}", m2.text);
+        assert!(m2.text.contains("{{PERSON_4}}"), "Сергей Петров distinct: {}", m2.text);
+        assert!(m2.text.contains("{{ORG_1}}"), "{}", m2.text);
+
+        let updated = vault2.take_updated_entries();
+        assert_eq!(updated.len(), 1, "expected fuller FIO upgrade: {updated:?}");
+        assert_eq!(updated[0].token, "{{PERSON_1}}");
+        assert_eq!(updated[0].original, "Белоусов Аркадий Геннадьевич");
     }
 }

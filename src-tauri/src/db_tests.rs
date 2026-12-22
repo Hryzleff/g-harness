@@ -1092,6 +1092,7 @@ fn masking_policy_round_trips_per_project() {
         personal_id: true,
         reversible: true,
         smart_entities: false,
+        enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
     };
     db.set_project_masking(&masked.id, &policy)
         .expect("save project policy");
@@ -1124,7 +1125,47 @@ fn masking_policy_round_trips_per_project() {
     // A partial document fills the missing categories from the defaults.
     db.set_setting(MASKING_SETTING, r#"{"personalId":true}"#)
         .expect("partial global");
-    assert!(db.project_masking(None).expect("partial read").personal_id);
+    let partial = db.project_masking(None).expect("partial read");
+    assert!(partial.personal_id);
+    assert_eq!(partial.enabled_packs, vec!["universal-financial".to_string()]);
+}
+
+#[test]
+fn upsert_vault_entries_updates_canonical_original_for_existing_token() {
+    let db = Db::open_in_memory().expect("db");
+    let session = db
+        .insert_session(&NewSession {
+            title: "Vault upgrade test",
+            project_id: None,
+            connection_id: "c1",
+            model_id: "m1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+        })
+        .expect("session");
+    let initial = vec![crate::models::VaultEntry {
+        session_id: session.id.clone(),
+        token: "{{PERSON_1}}".into(),
+        original: "Белоусов А.Г.".into(),
+        category: "PERSON".into(),
+        source: "ner".into(),
+        created_at: now_iso(),
+    }];
+    db.insert_vault_entries(&initial).expect("insert initial");
+    let upgraded = vec![crate::models::VaultEntry {
+        session_id: session.id.clone(),
+        token: "{{PERSON_1}}".into(),
+        original: "Белоусов Аркадий Геннадьевич".into(),
+        category: "PERSON".into(),
+        source: "ner".into(),
+        created_at: now_iso(),
+    }];
+    db.upsert_vault_entries(&upgraded).expect("upsert upgraded");
+    let loaded = db.list_session_vault(&session.id).expect("list");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].token, "{{PERSON_1}}");
+    assert_eq!(loaded[0].original, "Белоусов Аркадий Геннадьевич");
 }
 
 #[test]

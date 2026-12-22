@@ -1837,8 +1837,10 @@ pub fn batch_dlp_folder(
         &mut vault,
     )?;
     let created = vault.take_new_entries();
-    if !created.is_empty() {
+    let updated = vault.take_updated_entries();
+    if !created.is_empty() || !updated.is_empty() {
         state.db.insert_vault_entries(&created)?;
+        state.db.upsert_vault_entries(&updated)?;
         let all = state.db.list_session_vault(&session.id)?;
         let _ = tauri::Emitter::emit(
             &app,
@@ -2676,7 +2678,7 @@ async fn mask_for_session(
     let cfg = config_dir.to_path_buf();
     let sid = session_id.to_string();
     let input = raw.to_string();
-    let pol = *policy;
+    let pol = policy.clone();
 
     let (outcome, all_entries, created_any) = tokio::task::spawn_blocking(move || {
         let existing = db_clone.list_session_vault(&sid)?;
@@ -2734,9 +2736,13 @@ async fn mask_for_session(
             return Err(err);
         }
         let created = vault.take_new_entries();
-        let created_any = !created.is_empty();
-        if created_any {
+        let updated = vault.take_updated_entries();
+        let created_any = !created.is_empty() || !updated.is_empty();
+        if !created.is_empty() {
             db_clone.insert_vault_entries(&created)?;
+        }
+        if !updated.is_empty() {
+            db_clone.upsert_vault_entries(&updated)?;
         }
         let all = if created_any {
             db_clone.list_session_vault(&sid)?
@@ -3213,8 +3219,10 @@ pub async fn send_prompt(
         );
         if masking_policy.reversible {
             let created = vault.take_new_entries();
-            if !created.is_empty() {
+            let updated = vault.take_updated_entries();
+            if !created.is_empty() || !updated.is_empty() {
                 db.insert_vault_entries(&created)?;
+                db.upsert_vault_entries(&updated)?;
                 let all = db.list_session_vault(&session.id)?;
                 let _ = tauri::Emitter::emit(
                     &app,

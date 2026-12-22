@@ -2704,8 +2704,8 @@ struct TurnBuffers {
 impl TurnBuffers {
     fn with_policy(policy: masking::MaskingPolicy) -> Self {
         Self {
-            text_stream: masking::StreamingMasker::new(policy),
-            thinking_stream: masking::StreamingMasker::new(policy),
+            text_stream: masking::StreamingMasker::new(policy.clone()),
+            thinking_stream: masking::StreamingMasker::new(policy.clone()),
             masking: policy,
             ..Self::default()
         }
@@ -3024,7 +3024,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
             let turn = context.bridge.turn_for(&runtime);
             if let Some(turn) = &turn {
                 if buffer_turn.as_deref() != Some(turn.assistant_message_id.as_str()) {
-                    buffers = TurnBuffers::with_policy(turn.masking);
+                    buffers = TurnBuffers::with_policy(turn.masking.clone());
                     buffer_turn = Some(turn.assistant_message_id.clone());
                 }
             }
@@ -3298,7 +3298,10 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     // send the masked tail first so the UI never loses its last
                     // partial line.
                     buffers.flush_streamed(&context.events, &session_id, turn.is_some());
-                    let policy = turn.as_ref().map(|turn| turn.masking).unwrap_or_default();
+                    let policy = turn
+                        .as_ref()
+                        .map(|turn| turn.masking.clone())
+                        .unwrap_or_default();
                     let (segment_text, segment_thinking) = authoritative_segments(message, &policy);
                     // A provider that reports thinking only in `message_end` (no
                     // `thinking_end` event at all) still gets its own segment; one
@@ -3859,7 +3862,7 @@ impl PiBridge {
         let head_lines = prepared.head_lines;
         let tail_lines = prepared.tail_lines;
         let context_window = prepared.effective_context_window;
-        let masking = prepared.masking;
+        let masking = prepared.masking.clone();
         let checkpoint_scope = if prepared.sandbox_paths.execution_mode != "readonly" {
             let write_roots = prepared.sandbox_paths.write_roots.clone();
             let deny_roots = prepared.sandbox_paths.deny_roots.clone();
@@ -3884,7 +3887,7 @@ impl PiBridge {
             head_lines,
             tail_lines,
             servers: ctx.servers.clone(),
-            masking,
+            masking: masking.clone(),
             checkpoint_scope: Arc::new(Mutex::new(checkpoint_scope)),
         });
         if !self.begin_turn(turn) {
@@ -4646,6 +4649,7 @@ fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
         personal_id: false,
         reversible: false,
         smart_entities: false,
+        enabled_packs: Vec::new(),
     };
     match value
         .get("type")
