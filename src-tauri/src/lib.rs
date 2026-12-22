@@ -8,6 +8,7 @@ mod connections;
 mod customizations;
 mod db;
 mod diagnostics;
+mod dlp_validators;
 mod error;
 mod event_batcher;
 mod export;
