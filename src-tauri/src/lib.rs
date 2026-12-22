@@ -77,6 +77,8 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db = Db::open(&data_dir.join("g-harness.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            dlp_packs::sync_global_packs(&data_dir);
+            let _ = db.purge_expired_vault_entries(chrono::Utc::now());
             skills::seed_builtin_skills(&db, &data_dir)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let runtime_dir = data_dir.join("runtime");
@@ -215,6 +217,15 @@ pub fn run() {
             commands::get_session_vault,
             commands::add_vault_term,
             commands::remove_vault_entry,
+            commands::clear_session_vault,
+            commands::get_vault_ttl_days,
+            commands::set_vault_ttl_days,
+            commands::purge_expired_vaults,
+            commands::list_dlp_packs,
+            commands::import_dlp_pack,
+            commands::delete_dlp_pack,
+            commands::export_dlp_pack,
+            commands::test_dlp_profile,
             commands::get_smart_dlp_status,
             commands::install_smart_dlp_model,
             commands::select_smart_dlp_model,

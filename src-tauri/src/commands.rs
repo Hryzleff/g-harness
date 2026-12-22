@@ -2275,6 +2275,173 @@ pub fn remove_vault_entry(
 }
 
 #[tauri::command]
+pub fn clear_session_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<crate::models::VaultEntry>, AppError> {
+    state.db.clear_session_vault(&session_id)?;
+    let _ = tauri::Emitter::emit(
+        &app,
+        "session-vault-updated",
+        serde_json::json!({
+            "sessionId": session_id,
+            "entries": Vec::<crate::models::VaultEntry>::new(),
+        }),
+    );
+    Ok(Vec::new())
+}
+
+#[tauri::command]
+pub fn get_vault_ttl_days(state: State<'_, AppState>) -> Result<u32, AppError> {
+    state.db.get_vault_ttl_days()
+}
+
+#[tauri::command]
+pub fn set_vault_ttl_days(state: State<'_, AppState>, days: u32) -> Result<u32, AppError> {
+    let saved = state.db.set_vault_ttl_days(days)?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "vault_ttl_updated",
+        &serde_json::json!({ "ttlDays": saved }).to_string(),
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn purge_expired_vaults(state: State<'_, AppState>) -> Result<usize, AppError> {
+    state.db.purge_expired_vault_entries(chrono::Utc::now())
+}
+
+#[tauri::command]
+pub fn list_dlp_packs(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<crate::dlp_packs::DlpPackInfo>, AppError> {
+    let policy = state.db.project_masking(project_id.as_deref())?;
+    let folders = project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    Ok(crate::dlp_packs::list_packs(
+        &state.config_dir,
+        &folders,
+        &policy.enabled_packs,
+    ))
+}
+
+#[tauri::command]
+pub fn import_dlp_pack(
+    state: State<'_, AppState>,
+    raw_json: Option<String>,
+    file_path: Option<String>,
+    project_id: Option<String>,
+) -> Result<crate::dlp_packs::DlpPackInfo, AppError> {
+    let body = match (raw_json, file_path) {
+        (Some(raw), _) if !raw.trim().is_empty() => raw,
+        (_, Some(path)) if !path.trim().is_empty() => std::fs::read_to_string(path.trim())
+            .map_err(|err| AppError::Other(format!("Failed to read DLP pack file: {err}")))?,
+        _ => {
+            return Err(AppError::Other(
+                "Provide either rawJson or filePath to import a DLP pack".into(),
+            ))
+        }
+    };
+    let project_folder = match project_id.as_deref() {
+        Some(pid) => {
+            let proj = state.db.project(pid)?;
+            let first = proj.folders.first().ok_or_else(|| {
+                AppError::Other(
+                    "Project must have at least one folder to store project DLP packs".into(),
+                )
+            })?;
+            Some(std::path::PathBuf::from(first))
+        }
+        None => None,
+    };
+    let info =
+        crate::dlp_packs::save_custom_pack(&state.config_dir, project_folder.as_deref(), &body)?;
+    let _ = state.db.log_audit(
+        None,
+        project_id.as_deref(),
+        "dlp_pack_imported",
+        &serde_json::json!({ "packId": info.id, "scope": info.scope }).to_string(),
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn delete_dlp_pack(
+    state: State<'_, AppState>,
+    pack_id: String,
+    project_id: Option<String>,
+) -> Result<Vec<crate::dlp_packs::DlpPackInfo>, AppError> {
+    let project_folders = project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    let project_folder = project_folders.first().map(std::path::PathBuf::from);
+    crate::dlp_packs::delete_custom_pack(
+        &state.config_dir,
+        if project_id.is_some() {
+            project_folder.as_deref()
+        } else {
+            None
+        },
+        &pack_id,
+    )?;
+    let _ = state.db.log_audit(
+        None,
+        project_id.as_deref(),
+        "dlp_pack_deleted",
+        &serde_json::json!({ "packId": pack_id }).to_string(),
+    );
+    let policy = state.db.project_masking(project_id.as_deref())?;
+    Ok(crate::dlp_packs::list_packs(
+        &state.config_dir,
+        &project_folders,
+        &policy.enabled_packs,
+    ))
+}
+
+#[tauri::command]
+pub fn export_dlp_pack(
+    state: State<'_, AppState>,
+    pack_id: String,
+    project_id: Option<String>,
+) -> Result<String, AppError> {
+    let folders = project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    crate::dlp_packs::export_pack_json(&state.config_dir, &folders, &pack_id)
+}
+
+#[tauri::command]
+pub async fn test_dlp_profile(
+    state: State<'_, AppState>,
+    sample_text: String,
+    project_id: Option<String>,
+) -> Result<crate::models::DlpTestResult, AppError> {
+    let config_dir = state.config_dir.clone();
+    let policy = state.db.project_masking(project_id.as_deref())?;
+    let folders = project_id
+        .as_deref()
+        .and_then(|pid| state.db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        crate::smart_dlp::test_profile(&config_dir, &policy, &folders, &sample_text)
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("DLP profile test task failed: {e}")))?
+}
+
+#[tauri::command]
 pub fn get_smart_dlp_status(
     state: State<'_, AppState>,
 ) -> Result<crate::models::SmartDlpStatus, AppError> {

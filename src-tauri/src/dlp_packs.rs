@@ -497,7 +497,8 @@ pub fn collect_bundle_packs(
     discover_all_packs(config_dir, project_folders)
         .into_iter()
         .filter(|d| {
-            d.scope == "project" || (d.scope == "global" && enabled_set.contains(d.pack.id.as_str()))
+            d.scope == "project"
+                || (d.scope == "global" && enabled_set.contains(d.pack.id.as_str()))
         })
         .map(|d| d.pack)
         .collect()
@@ -678,7 +679,9 @@ pub fn compile_for_context(
 // Execution: rules, prose augmentation, and NER noise filtering
 // ---------------------------------------------------------------------------
 
-const STOP_TRIM_CHARS: &[char] = &['«', '»', '"', '\'', '„', '“', '”', '(', ')', ',', '.', ';', ':'];
+const STOP_TRIM_CHARS: &[char] = &[
+    '«', '»', '"', '\'', '„', '“', '”', '(', ')', ',', '.', ';', ':',
+];
 
 fn normalize_stop_phrase(raw: &str) -> String {
     raw.trim()
@@ -845,13 +848,9 @@ impl CompiledDlpProfile {
                 }
             }
         }
-        if self.ignore_digits_categories.contains(&cat)
+        self.ignore_digits_categories.contains(&cat)
             && norm.chars().any(|c| c.is_ascii_digit())
             && !has_legal_org_marker(raw, &self.clustering.org_legal_prefixes)
-        {
-            return true;
-        }
-        false
     }
 
     /// Unified NER post-processor: expands legal org prefixes, filters noisy

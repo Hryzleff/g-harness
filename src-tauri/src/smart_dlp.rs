@@ -2410,8 +2410,7 @@ mod tests {
 
     #[test]
     fn test_profile_runs_active_packs_without_installed_onnx_model() {
-        let tmp =
-            std::env::temp_dir().join(format!("g-harness-dlp-prof-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("g-harness-dlp-prof-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
 
         let policy = MaskingPolicy {
@@ -2420,20 +2419,33 @@ mod tests {
             enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
             ..MaskingPolicy::default()
         };
-        let sample = "ИНН 7707083893, IBAN DE89 3704 0044 0532 0130 00, ООО «Волга-Трейд» и ИП Соколов А.В.";
+        let sample =
+            "ИНН 7707083893, IBAN DE89 3704 0044 0532 0130 00, ООО «Волга-Трейд» и ИП Соколов А.В.";
         let res = test_profile(&tmp, &policy, &[], sample).expect("test_profile without ONNX");
         assert_eq!(res.model_id, "dlp-packs");
         assert!(res.masked_text.contains("{{INN_1}}"), "{}", res.masked_text);
-        assert!(res.masked_text.contains("{{IBAN_1}}"), "{}", res.masked_text);
-        assert!(res.masked_text.contains("{{ORG_1}}"), "{}", res.masked_text);
-        assert!(res.masked_text.contains("ИП {{PERSON_1}}"), "{}", res.masked_text);
         assert!(
-            res.spans.iter().any(|s| s.category == "INN" && s.text == "7707083893"),
+            res.masked_text.contains("{{IBAN_1}}"),
+            "{}",
+            res.masked_text
+        );
+        assert!(res.masked_text.contains("{{ORG_1}}"), "{}", res.masked_text);
+        assert!(
+            res.masked_text.contains("ИП {{PERSON_1}}"),
+            "{}",
+            res.masked_text
+        );
+        assert!(
+            res.spans
+                .iter()
+                .any(|s| s.category == "INN" && s.text == "7707083893"),
             "{:?}",
             res.spans
         );
         assert!(
-            res.spans.iter().any(|s| s.category == "ORG" && s.text == "ООО «Волга-Трейд»"),
+            res.spans
+                .iter()
+                .any(|s| s.category == "ORG" && s.text == "ООО «Волга-Трейд»"),
             "{:?}",
             res.spans
         );

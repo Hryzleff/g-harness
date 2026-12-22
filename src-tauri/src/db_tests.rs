@@ -1127,7 +1127,10 @@ fn masking_policy_round_trips_per_project() {
         .expect("partial global");
     let partial = db.project_masking(None).expect("partial read");
     assert!(partial.personal_id);
-    assert_eq!(partial.enabled_packs, vec!["universal-financial".to_string()]);
+    assert_eq!(
+        partial.enabled_packs,
+        vec!["universal-financial".to_string()]
+    );
 }
 
 #[test]
@@ -1166,6 +1169,195 @@ fn upsert_vault_entries_updates_canonical_original_for_existing_token() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].token, "{{PERSON_1}}");
     assert_eq!(loaded[0].original, "Белоусов Аркадий Геннадьевич");
+}
+
+#[test]
+fn vault_ttl_defaults_to_7_and_rejects_out_of_range() {
+    let db = Db::open_in_memory().expect("db");
+    assert_eq!(db.get_vault_ttl_days().expect("default ttl"), 7);
+    assert_eq!(db.set_vault_ttl_days(0).expect("disable ttl"), 0);
+    assert_eq!(db.get_vault_ttl_days().expect("read 0"), 0);
+    assert_eq!(db.set_vault_ttl_days(30).expect("set 30"), 30);
+    assert_eq!(db.get_vault_ttl_days().expect("read 30"), 30);
+    assert!(db.set_vault_ttl_days(366).is_err());
+}
+
+#[test]
+fn purge_expired_vault_entries_keeps_active_sessions_purges_idle_and_audits_without_pii() {
+    let db = Db::open_in_memory().expect("db");
+    let now = chrono::Utc::now();
+    let active_updated =
+        (now - chrono::Duration::days(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let old_created =
+        (now - chrono::Duration::days(15)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let idle_updated =
+        (now - chrono::Duration::days(10)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    let active_session = db
+        .insert_session(&NewSession {
+            title: "Active chat",
+            project_id: None,
+            connection_id: "c1",
+            model_id: "m1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+        })
+        .expect("active");
+    let idle_session = db
+        .insert_session(&NewSession {
+            title: "Idle chat",
+            project_id: None,
+            connection_id: "c1",
+            model_id: "m1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+        })
+        .expect("idle");
+
+    db.insert_vault_entries(&[
+        crate::models::VaultEntry {
+            session_id: active_session.id.clone(),
+            token: "{{ORG_1}}".into(),
+            original: "Секретная ООО".into(),
+            category: "ORG".into(),
+            source: "ner".into(),
+            created_at: old_created.clone(),
+        },
+        crate::models::VaultEntry {
+            session_id: idle_session.id.clone(),
+            token: "{{PERSON_1}}".into(),
+            original: "Иван Петров".into(),
+            category: "PERSON".into(),
+            source: "ner".into(),
+            created_at: idle_updated.clone(),
+        },
+    ])
+    .expect("seed vault");
+
+    // Backdate sessions.updated_at directly to simulate real elapsed age.
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+            params![active_session.id, active_updated],
+        )
+        .expect("update active ts");
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+            params![idle_session.id, idle_updated],
+        )
+        .expect("update idle ts");
+    }
+
+    let purged = db.purge_expired_vault_entries(now).expect("purge");
+    assert_eq!(purged, 1);
+    assert_eq!(
+        db.list_session_vault(&active_session.id)
+            .expect("active")
+            .len(),
+        1
+    );
+    assert!(db
+        .list_session_vault(&idle_session.id)
+        .expect("idle")
+        .is_empty());
+
+    let events: Vec<_> = db
+        .audit_events(10)
+        .expect("audit")
+        .into_iter()
+        .filter(|e| e.kind == "vault_purged")
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert!(
+        events[0].payload.contains("\"purgedEntries\":1"),
+        "{}",
+        events[0].payload
+    );
+    assert!(
+        events[0].payload.contains("\"ttlDays\":7"),
+        "{}",
+        events[0].payload
+    );
+    assert!(!events[0].payload.contains("Иван Петров"));
+    assert!(!events[0].payload.contains("Секретная ООО"));
+
+    // TTL = 0 disables automatic expiration.
+    db.set_vault_ttl_days(0).expect("disable ttl");
+    assert_eq!(
+        db.purge_expired_vault_entries(now + chrono::Duration::days(100))
+            .expect("disabled purge"),
+        0
+    );
+    assert_eq!(
+        db.list_session_vault(&active_session.id)
+            .expect("still kept")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn clear_session_vault_deletes_only_target_session_and_logs_count() {
+    let db = Db::open_in_memory().expect("db");
+    let s1 = db
+        .insert_session(&NewSession {
+            title: "S1",
+            project_id: None,
+            connection_id: "c1",
+            model_id: "m1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+        })
+        .expect("s1");
+    let s2 = db
+        .insert_session(&NewSession {
+            title: "S2",
+            project_id: None,
+            connection_id: "c1",
+            model_id: "m1",
+            thinking_level: "medium",
+            execution_mode: "smart",
+            mcp_ids: &[],
+        })
+        .expect("s2");
+    db.insert_vault_entries(&[
+        crate::models::VaultEntry {
+            session_id: s1.id.clone(),
+            token: "{{TERM_1}}".into(),
+            original: "AlphaSecret".into(),
+            category: "TERM".into(),
+            source: "manual".into(),
+            created_at: now_iso(),
+        },
+        crate::models::VaultEntry {
+            session_id: s2.id.clone(),
+            token: "{{TERM_1}}".into(),
+            original: "BetaSecret".into(),
+            category: "TERM".into(),
+            source: "manual".into(),
+            created_at: now_iso(),
+        },
+    ])
+    .expect("seed");
+
+    let cleared = db.clear_session_vault(&s1.id).expect("clear s1");
+    assert_eq!(cleared, 1);
+    assert!(db.list_session_vault(&s1.id).expect("s1 empty").is_empty());
+    assert_eq!(db.list_session_vault(&s2.id).expect("s2 intact").len(), 1);
+
+    let events: Vec<_> = db
+        .audit_events(10)
+        .expect("audit")
+        .into_iter()
+        .filter(|e| e.kind == "vault_cleared" && e.session_id.as_deref() == Some(s1.id.as_str()))
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].payload.contains("\"clearedEntries\":1"));
+    assert!(!events[0].payload.contains("AlphaSecret"));
 }
 
 #[test]

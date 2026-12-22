@@ -37,6 +37,11 @@ pub const DESKTOP_NOTIFICATIONS_SETTING: &str = "desktop_notifications";
 /// The `app_settings` key holding optional monthly spending alert budget in USD.
 pub const MONTHLY_BUDGET_SETTING: &str = "monthly_budget_usd";
 
+/// The `app_settings` key holding session-vault retention TTL in days (`0` = disabled).
+pub const VAULT_TTL_DAYS_SETTING: &str = "vault_ttl_days";
+pub const DEFAULT_VAULT_TTL_DAYS: u32 = 7;
+pub const MAX_VAULT_TTL_DAYS: u32 = 365;
+
 /// Supported UI locales (BCP 47 tags).
 pub const SUPPORTED_UI_LOCALES: &[&str] = &["en", "ru", "zh-CN", "fr", "de", "es-ES", "es-419"];
 
@@ -1699,8 +1704,7 @@ impl Db {
         )?;
         for entry in entries {
             let encrypted = self.cipher.encrypt(&entry.original)?;
-            let changed =
-                update_stmt.execute(params![entry.session_id, entry.token, encrypted])?;
+            let changed = update_stmt.execute(params![entry.session_id, entry.token, encrypted])?;
             if changed == 0 {
                 insert_stmt.execute(params![
                     entry.session_id,
@@ -1722,6 +1726,86 @@ impl Db {
             params![session_id, token],
         )?;
         Ok(())
+    }
+
+    pub fn get_vault_ttl_days(&self) -> Result<u32, AppError> {
+        let Some(raw) = self.get_setting(VAULT_TTL_DAYS_SETTING)? else {
+            return Ok(DEFAULT_VAULT_TTL_DAYS);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(DEFAULT_VAULT_TTL_DAYS);
+        }
+        let days: u32 = trimmed
+            .parse()
+            .map_err(|_| AppError::Other("Stored vault_ttl_days is invalid".into()))?;
+        if days > MAX_VAULT_TTL_DAYS {
+            return Err(AppError::Other(format!(
+                "Stored vault_ttl_days {days} exceeds maximum {MAX_VAULT_TTL_DAYS}"
+            )));
+        }
+        Ok(days)
+    }
+
+    pub fn set_vault_ttl_days(&self, days: u32) -> Result<u32, AppError> {
+        if days > MAX_VAULT_TTL_DAYS {
+            return Err(AppError::Other(format!(
+                "Vault retention TTL must be between 0 and {MAX_VAULT_TTL_DAYS} days"
+            )));
+        }
+        self.set_setting(VAULT_TTL_DAYS_SETTING, &days.to_string())?;
+        Ok(days)
+    }
+
+    /// Purges `session_vault` entries belonging to idle sessions older than
+    /// `vault_ttl_days`. Active sessions updated within the TTL window keep
+    /// their vaults intact. Logs a PII-free `vault_purged` audit event.
+    pub fn purge_expired_vault_entries(
+        &self,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<usize, AppError> {
+        let ttl = self.get_vault_ttl_days()?;
+        if ttl == 0 {
+            return Ok(0);
+        }
+        let cutoff = (now - chrono::Duration::days(i64::from(ttl)))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let deleted = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "DELETE FROM session_vault
+                 WHERE COALESCE(
+                   (SELECT s.updated_at FROM sessions s WHERE s.id = session_vault.session_id),
+                   session_vault.created_at
+                 ) < ?1",
+                params![cutoff],
+            )?
+        };
+        if deleted > 0 {
+            let payload = serde_json::json!({
+                "purgedEntries": deleted,
+                "ttlDays": ttl,
+            })
+            .to_string();
+            let _ = self.log_audit(None, None, "vault_purged", &payload);
+        }
+        Ok(deleted)
+    }
+
+    /// Removes all vault entries for a single session and logs a PII-free audit count.
+    pub fn clear_session_vault(&self, session_id: &str) -> Result<usize, AppError> {
+        let deleted = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "DELETE FROM session_vault WHERE session_id = ?1",
+                params![session_id],
+            )?
+        };
+        if deleted > 0 {
+            let payload = serde_json::json!({ "clearedEntries": deleted }).to_string();
+            let _ = self.log_audit(Some(session_id), None, "vault_cleared", &payload);
+        }
+        Ok(deleted)
     }
 
     pub fn touch_session(

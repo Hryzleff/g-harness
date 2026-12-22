@@ -113,7 +113,7 @@ pub fn is_valid_luhn(raw: &str) -> bool {
         }
         sum += x;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 pub fn is_valid_card_bin_luhn(raw: &str) -> bool {
@@ -288,10 +288,8 @@ pub fn is_valid_us_ssn(raw: &str) -> bool {
     }
     let area = u16::from(d[0]) * 100 + u16::from(d[1]) * 10 + u16::from(d[2]);
     let group = u16::from(d[3]) * 10 + u16::from(d[4]);
-    let serial = u16::from(d[5]) * 1000
-        + u16::from(d[6]) * 100
-        + u16::from(d[7]) * 10
-        + u16::from(d[8]);
+    let serial =
+        u16::from(d[5]) * 1000 + u16::from(d[6]) * 100 + u16::from(d[7]) * 10 + u16::from(d[8]);
     area != 0 && area != 666 && area < 900 && group != 0 && serial != 0
 }
 
@@ -306,9 +304,7 @@ pub fn is_valid_cn_id18(raw: &str) -> bool {
         return false;
     }
     const WEIGHTS: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
-    const CHECK: [u8; 11] = [
-        b'1', b'0', b'X', b'9', b'8', b'7', b'6', b'5', b'4', b'3', b'2',
-    ];
+    const CHECK: &[u8; 11] = b"10X98765432";
     let sum: u32 = WEIGHTS
         .iter()
         .zip(&b[..17])
@@ -602,9 +598,34 @@ fn is_cyrillic_patronymic(word: &str) -> bool {
         return false;
     }
     const PATR_SUFFIXES: &[&str] = &[
-        "вич", "вича", "вичу", "вичем", "виче", "ич", "ича", "ичу", "ичем", "иче", "вна", "вны",
-        "вне", "вну", "вной", "вною", "чна", "чны", "чне", "чну", "чной", "чною", "ична", "ичны",
-        "ичне", "ичну", "ичной", "ичною",
+        "вич",
+        "вича",
+        "вичу",
+        "вичем",
+        "виче",
+        "ич",
+        "ича",
+        "ичу",
+        "ичем",
+        "иче",
+        "вна",
+        "вны",
+        "вне",
+        "вну",
+        "вной",
+        "вною",
+        "чна",
+        "чны",
+        "чне",
+        "чну",
+        "чной",
+        "чною",
+        "ична",
+        "ичны",
+        "ичне",
+        "ичну",
+        "ичной",
+        "ичною",
     ];
     PATR_SUFFIXES.iter().any(|s| low.ends_with(s))
 }
@@ -659,10 +680,51 @@ fn normalize_cyrillic_patronymic(word: &str) -> (String, Option<PersonGender>) {
 fn looks_like_cyrillic_surname(word: &str) -> bool {
     let low = fold_plain(word);
     const MARKERS: &[&str] = &[
-        "ов", "ова", "ову", "овым", "овом", "ове", "овой", "овую", "ев", "ева", "еву", "евым",
-        "евом", "еве", "евой", "евую", "ин", "ина", "ину", "иным", "ином", "ине", "иной", "иную",
-        "ын", "ына", "ский", "ского", "скому", "ским", "ском", "ская", "ской", "скую", "цкий",
-        "цкого", "цкому", "цким", "цком", "цкая", "цкой", "цкую", "ко", "ых", "их",
+        "ов",
+        "ова",
+        "ову",
+        "овым",
+        "овом",
+        "ове",
+        "овой",
+        "овую",
+        "ев",
+        "ева",
+        "еву",
+        "евым",
+        "евом",
+        "еве",
+        "евой",
+        "евую",
+        "ин",
+        "ина",
+        "ину",
+        "иным",
+        "ином",
+        "ине",
+        "иной",
+        "иную",
+        "ын",
+        "ына",
+        "ский",
+        "ского",
+        "скому",
+        "ским",
+        "ском",
+        "ская",
+        "ской",
+        "скую",
+        "цкий",
+        "цкого",
+        "цкому",
+        "цким",
+        "цком",
+        "цкая",
+        "цкой",
+        "цкую",
+        "ко",
+        "ых",
+        "их",
     ];
     low.chars().count() >= 4 && MARKERS.iter().any(|m| low.ends_with(m))
 }
@@ -710,7 +772,16 @@ fn normalize_cyrillic_surname(word: &str, gender: Option<PersonGender>) -> Strin
     }
     let low = fold_plain(word);
     // -ский / -цкий / -ская / -цкая
-    for suffix in ["ского", "скому", "ским", "ском", "ской", "скую", "ская", "ский"] {
+    for suffix in [
+        "ского",
+        "скому",
+        "ским",
+        "ском",
+        "ской",
+        "скую",
+        "ская",
+        "ский",
+    ] {
         if low.ends_with(suffix) && low.len() > suffix.len() {
             let stem_len = word.len() - suffix.len();
             if word.is_char_boundary(stem_len) {
@@ -729,7 +800,16 @@ fn normalize_cyrillic_surname(word: &str, gender: Option<PersonGender>) -> Strin
             }
         }
     }
-    for suffix in ["цкого", "цкому", "цким", "цком", "цкой", "цкую", "цкая", "цкий"] {
+    for suffix in [
+        "цкого",
+        "цкому",
+        "цким",
+        "цком",
+        "цкой",
+        "цкую",
+        "цкая",
+        "цкий",
+    ] {
         if low.ends_with(suffix) && low.len() > suffix.len() {
             let stem_len = word.len() - suffix.len();
             if word.is_char_boundary(stem_len) {
@@ -778,10 +858,16 @@ fn cyrillic_surname_stem(word: &str, gender: Option<PersonGender>) -> String {
     let nom = fold_plain(&normalize_cyrillic_surname(word, gender));
     // Collapse masc/femn suffix on standard Russian surnames only when matching gender
     // is checked separately: keep gender-neutral stem for -ов/-ова, -ский/-ская.
-    if let Some(stem) = nom.strip_suffix("ская").or_else(|| nom.strip_suffix("ский")) {
+    if let Some(stem) = nom
+        .strip_suffix("ская")
+        .or_else(|| nom.strip_suffix("ский"))
+    {
         return format!("{stem}ск");
     }
-    if let Some(stem) = nom.strip_suffix("цкая").or_else(|| nom.strip_suffix("цкий")) {
+    if let Some(stem) = nom
+        .strip_suffix("цкая")
+        .or_else(|| nom.strip_suffix("цкий"))
+    {
         return format!("{stem}цк");
     }
     for base in ["ов", "ев", "ин", "ын"] {
@@ -798,7 +884,9 @@ fn cyrillic_surname_stem(word: &str, gender: Option<PersonGender>) -> String {
     {
         return nom;
     }
-    for end in ["ого", "его", "ому", "ему", "ом", "ем", "ой", "ей", "а", "я", "у", "ю", "е", "и"] {
+    for end in [
+        "ого", "его", "ому", "ему", "ом", "ем", "ой", "ей", "а", "я", "у", "ю", "е", "и",
+    ] {
         if let Some(stem) = nom.strip_suffix(end) {
             if stem.chars().count() >= 3 {
                 return stem.to_string();
@@ -964,19 +1052,20 @@ fn extract_cyrillic_signature(raw: &str) -> Option<PersonSignature> {
 
     // Case 4: 2 words — Name + Surname or Surname + Name ("Иван Петров", "Анна Петрова")
     if words.len() == 2 {
-        let (name_w, surn_w) =
-            if looks_like_cyrillic_surname(&words[1]) && !looks_like_cyrillic_surname(&words[0]) {
-                (&words[0], &words[1])
-            } else if looks_like_cyrillic_surname(&words[0])
-                && !looks_like_cyrillic_surname(&words[1])
-            {
-                (&words[1], &words[0])
-            } else {
-                (&words[0], &words[1])
-            };
+        let (name_w, surn_w) = if looks_like_cyrillic_surname(&words[1])
+            && !looks_like_cyrillic_surname(&words[0])
+        {
+            (&words[0], &words[1])
+        } else if looks_like_cyrillic_surname(&words[0]) && !looks_like_cyrillic_surname(&words[1])
+        {
+            (&words[1], &words[0])
+        } else {
+            (&words[0], &words[1])
+        };
         let low_surn = fold_plain(surn_w);
         let gender = infer_surname_gender(surn_w).or_else(|| {
-            if low_surn.ends_with("ова") || low_surn.ends_with("ева") || low_surn.ends_with("ина") {
+            if low_surn.ends_with("ова") || low_surn.ends_with("ева") || low_surn.ends_with("ина")
+            {
                 Some(PersonGender::Femn)
             } else {
                 None
@@ -1158,8 +1247,14 @@ mod tests {
     #[test]
     fn validates_universal_and_regional_checksums() {
         // Luhn & payment-network BIN
-        assert!(validate_candidate(ValidatorKind::Luhn, "4276 3800 1234 5679"));
-        assert!(!validate_candidate(ValidatorKind::Luhn, "4276 3800 1234 5670"));
+        assert!(validate_candidate(
+            ValidatorKind::Luhn,
+            "4276 3800 1234 5679"
+        ));
+        assert!(!validate_candidate(
+            ValidatorKind::Luhn,
+            "4276 3800 1234 5670"
+        ));
         assert!(validate_candidate(
             ValidatorKind::CardBinLuhn,
             "4276 3800 1234 5679"
@@ -1169,7 +1264,10 @@ mod tests {
             "2202 2006 1234 5676"
         ));
         // Valid Luhn but unknown BIN 9999 must fail CardBinLuhn
-        assert!(validate_candidate(ValidatorKind::Luhn, "9999 8888 7777 6668"));
+        assert!(validate_candidate(
+            ValidatorKind::Luhn,
+            "9999 8888 7777 6668"
+        ));
         assert!(!validate_candidate(
             ValidatorKind::CardBinLuhn,
             "9999 8888 7777 6668"
@@ -1197,13 +1295,19 @@ mod tests {
         assert!(!validate_candidate(ValidatorKind::RuInn, "500100732258"));
 
         assert!(validate_candidate(ValidatorKind::RuSnils, "112-233-445 95"));
-        assert!(!validate_candidate(ValidatorKind::RuSnils, "112-233-445 96"));
+        assert!(!validate_candidate(
+            ValidatorKind::RuSnils,
+            "112-233-445 96"
+        ));
 
         assert!(validate_candidate(ValidatorKind::RuOgrn, "1027700132195"));
         assert!(!validate_candidate(ValidatorKind::RuOgrn, "1027700132196"));
         assert!(!validate_candidate(ValidatorKind::RuOgrn, "1700000000000"));
         assert!(validate_candidate(ValidatorKind::RuOgrn, "304500116000157"));
-        assert!(!validate_candidate(ValidatorKind::RuOgrn, "304500116000158"));
+        assert!(!validate_candidate(
+            ValidatorKind::RuOgrn,
+            "304500116000158"
+        ));
 
         assert!(validate_candidate(ValidatorKind::RuKppRegion, "773601001"));
         assert!(!validate_candidate(ValidatorKind::RuKppRegion, "003601001"));

@@ -265,7 +265,9 @@ impl SessionVault {
                 .or_else(|| parse_token_counter(token).map(|(c, _)| c))
                 .unwrap_or("TERM");
             let key = canonical_vault_key(cat, original, &self.clustering);
-            self.by_canonical.entry(key).or_insert_with(|| token.clone());
+            self.by_canonical
+                .entry(key)
+                .or_insert_with(|| token.clone());
             if cat == "PERSON" {
                 if let Some(sig) =
                     extract_person_signature(original, &self.clustering.person_matchers)
@@ -305,7 +307,8 @@ impl SessionVault {
                         .insert(original.to_string(), existing_token.clone());
                     self.by_canonical
                         .insert(canonical_key, existing_token.clone());
-                    if person_fullness(&new_sig) > person_fullness(&self.person_clusters[slot_idx].0)
+                    if person_fullness(&new_sig)
+                        > person_fullness(&self.person_clusters[slot_idx].0)
                     {
                         let upgraded =
                             normalize_person_display(original, &self.clustering.person_matchers);
@@ -361,10 +364,8 @@ impl SessionVault {
         };
         let created_at = crate::db::now_iso();
         self.forward.insert(original.to_string(), token.clone());
-        self.forward
-            .insert(display_original.clone(), token.clone());
-        self.reverse
-            .insert(token.clone(), display_original.clone());
+        self.forward.insert(display_original.clone(), token.clone());
+        self.reverse.insert(token.clone(), display_original.clone());
         self.entry_meta.insert(
             token.clone(),
             (cat.clone(), source.to_string(), created_at.clone()),
@@ -1012,8 +1013,7 @@ fn ends_with_value_prefix(prefix: &str, extra_prefixes: &[String]) -> bool {
         .find(|word| !word.is_empty())
         .unwrap_or_default()
         .to_lowercase();
-    VALUE_PREFIXES.contains(&last_word.as_str())
-        || extra_prefixes.iter().any(|p| p == &last_word)
+    VALUE_PREFIXES.contains(&last_word.as_str()) || extra_prefixes.iter().any(|p| p == &last_word)
 }
 
 /// Greatest char boundary at or below `index`, so a release never splits a
@@ -1438,7 +1438,11 @@ mod tests {
         let universal = MaskingPolicy::default();
         let sample = "IBAN DE89 3704 0044 0532 0130 00 card 4276 3800 1234 5679 barcode 5012345678900 ts 1712345678";
         let out = mask_with(sample, &universal);
-        assert!(!out.text.contains("DE89 3704 0044 0532 0130 00"), "{}", out.text);
+        assert!(
+            !out.text.contains("DE89 3704 0044 0532 0130 00"),
+            "{}",
+            out.text
+        );
         assert!(!out.text.contains("4276 3800 1234 5679"), "{}", out.text);
         assert!(out.text.contains("5012345678900"), "{}", out.text);
         assert!(out.text.contains("1712345678"), "{}", out.text);
@@ -1453,12 +1457,8 @@ mod tests {
         };
         let mut vault = SessionVault::from_entries("s-ru", &[]);
         let ru_text = "ИНН/КПП 7707083893/773601001 СНИЛС 112-233-445 95 ОГРН 1027700132195 id 77012345678901";
-        let masked = mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
-            ru_text,
-            &ru_policy,
-            &mut vault,
-            None,
-        );
+        let masked =
+            mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(ru_text, &ru_policy, &mut vault, None);
         assert!(masked.text.contains("{{INN_1}}"), "{}", masked.text);
         assert!(masked.text.contains("{{KPP_1}}"), "{}", masked.text);
         assert!(masked.text.contains("{{SNILS_1}}"), "{}", masked.text);
@@ -1536,7 +1536,11 @@ mod tests {
         let m1 = mask_with_vault(turn1, &policy, &mut vault, Some(ner1));
         assert_eq!(m1.text.matches("{{PHONE_1}}").count(), 2, "{}", m1.text);
         assert!(m1.text.contains("{{ORG_1}}"), "{}", m1.text);
-        assert!(!m1.text.contains("ООО {{ORG_1}}"), "must expand legal prefix: {}", m1.text);
+        assert!(
+            !m1.text.contains("ООО {{ORG_1}}"),
+            "must expand legal prefix: {}",
+            m1.text
+        );
 
         // Reload vault for turn 2 with fuller person form + alias + distinct people.
         let persisted = vault.take_new_entries();
@@ -1565,9 +1569,21 @@ mod tests {
         };
         let m2 = mask_with_vault(turn2, &policy, &mut vault2, Some(ner2));
         assert_eq!(m2.text.matches("{{PERSON_1}}").count(), 2, "{}", m2.text);
-        assert!(m2.text.contains("{{PERSON_2}}"), "J. Smith must reuse John Smith: {}", m2.text);
-        assert!(m2.text.contains("{{PERSON_3}}"), "Иван Петров distinct: {}", m2.text);
-        assert!(m2.text.contains("{{PERSON_4}}"), "Сергей Петров distinct: {}", m2.text);
+        assert!(
+            m2.text.contains("{{PERSON_2}}"),
+            "J. Smith must reuse John Smith: {}",
+            m2.text
+        );
+        assert!(
+            m2.text.contains("{{PERSON_3}}"),
+            "Иван Петров distinct: {}",
+            m2.text
+        );
+        assert!(
+            m2.text.contains("{{PERSON_4}}"),
+            "Сергей Петров distinct: {}",
+            m2.text
+        );
         assert!(m2.text.contains("{{ORG_1}}"), "{}", m2.text);
 
         let updated = vault2.take_updated_entries();
