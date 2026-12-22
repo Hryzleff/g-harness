@@ -332,6 +332,7 @@ export type MaskingPolicy = {
   personalId: boolean;
   reversible: boolean;
   smartEntities: boolean;
+  enabledPacks: string[];
 };
 
 export const defaultMaskingPolicy: MaskingPolicy = {
@@ -341,6 +342,21 @@ export const defaultMaskingPolicy: MaskingPolicy = {
   personalId: false,
   reversible: false,
   smartEntities: false,
+  enabledPacks: ["universal-financial"],
+};
+
+/** Metadata summary for a built-in, global corporate, or project DLP rule pack. */
+export type DlpPackInfo = {
+  id: string;
+  name: string;
+  description: string;
+  region: string;
+  scope: "builtin" | "global" | "project" | string;
+  enabled: boolean;
+  rulesCount: number;
+  termsCount: number;
+  stopWordsCount: number;
+  editable: boolean;
 };
 
 /** One reversible local DLP placeholder mapping for a session. */

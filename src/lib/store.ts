@@ -451,6 +451,7 @@ type AppStore = {
   refreshSessionVault: (sessionId: string) => Promise<void>;
   addVaultTerm: (sessionId: string, original: string, category?: string) => Promise<void>;
   removeVaultEntry: (sessionId: string, token: string) => Promise<void>;
+  clearSessionVault: (sessionId: string) => Promise<void>;
   toggleShowCloudView: () => void;
   refreshSmartDlpStatus: () => Promise<void>;
   refreshSlashCommands: () => Promise<void>;
@@ -2038,6 +2039,19 @@ export const useApp = create<AppStore>()((set, get) => ({
       }));
     } catch (error) {
       toast.error(t("dlp.vault.removeError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
+  clearSessionVault: async (sessionId) => {
+    try {
+      const entries = await api.clearSessionVault(sessionId);
+      set((state) => ({
+        sessionVaults: { ...state.sessionVaults, [sessionId]: entries },
+      }));
+    } catch (error) {
+      toast.error(t("dlp.vault.clearError"), {
         description: error instanceof Error ? error.message : String(error),
       });
     }

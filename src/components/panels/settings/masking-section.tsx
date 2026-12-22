@@ -2,6 +2,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Check, Download, FolderOpen, Globe, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { DlpPacksCard } from "@/components/panels/settings/dlp-packs-card";
 import { Card, SettingRow } from "@/components/panels/settings/shared";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,10 +37,15 @@ function dlpStageLabel(stage: string, t: ReturnType<typeof useT>["t"]): string {
   }
 }
 
+type BooleanMaskingKey = Exclude<keyof MaskingPolicy, "enabledPacks">;
+
 export function MaskingSection() {
   const { t } = useT();
   const [policy, setPolicy] = useState<MaskingPolicy | null>(null);
   const [saving, setSaving] = useState(false);
+  const [vaultTtlDays, setVaultTtlDays] = useState<number>(7);
+  const [ttlSaving, setTtlSaving] = useState(false);
+  const [purging, setPurging] = useState(false);
   const [dlpStatus, setDlpStatus] = useState<SmartDlpStatus | null>(null);
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [progress, setProgress] = useState<DlpDownloadProgress | null>(null);
@@ -83,6 +89,12 @@ export function MaskingSection() {
       .getSmartDlpStatus()
       .then((loaded) => {
         if (alive) setDlpStatus(loaded);
+      })
+      .catch(() => {});
+    void api
+      .getVaultTtlDays()
+      .then((days) => {
+        if (alive) setVaultTtlDays(days);
       })
       .catch(() => {});
 
@@ -268,7 +280,43 @@ export function MaskingSection() {
     }
   };
 
-  const rows: Array<[keyof MaskingPolicy, string, string]> = [
+  const updateVaultTtl = async (days: number) => {
+    const previous = vaultTtlDays;
+    setVaultTtlDays(days);
+    setTtlSaving(true);
+    try {
+      const saved = await api.setVaultTtlDays(days);
+      setVaultTtlDays(saved);
+    } catch (error) {
+      setVaultTtlDays(previous);
+      toast.error(t("settings.masking.retention.saveError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setTtlSaving(false);
+    }
+  };
+
+  const handlePurgeExpired = async () => {
+    if (purging) return;
+    setPurging(true);
+    try {
+      const count = await api.purgeExpiredVaults();
+      if (count > 0) {
+        toast.success(t("settings.masking.retention.purgeDone", { count }));
+      } else {
+        toast.info(t("settings.masking.retention.purgeEmpty"));
+      }
+    } catch (error) {
+      toast.error(t("settings.masking.retention.saveError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const rows: Array<[BooleanMaskingKey, string, string]> = [
     ["secrets", t("settings.masking.secrets.label"), t("settings.masking.secrets.description")],
     ["email", t("settings.masking.email.label"), t("settings.masking.email.description")],
     ["phone", t("settings.masking.phone.label"), t("settings.masking.phone.description")],
@@ -331,8 +379,41 @@ export function MaskingSection() {
               />
             );
           })}
+          <SettingRow
+            label={t("settings.masking.retention.label")}
+            description={t("settings.masking.retention.description")}
+            control={
+              <div className="flex items-center gap-2">
+                <select
+                  value={vaultTtlDays}
+                  disabled={ttlSaving}
+                  onChange={(e) => void updateVaultTtl(Number(e.target.value))}
+                  aria-label={t("settings.masking.retention.label")}
+                  className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none"
+                >
+                  <option value={0}>{t("settings.masking.retention.never")}</option>
+                  <option value={1}>{t("settings.masking.retention.dayOne")}</option>
+                  <option value={7}>{t("settings.masking.retention.days", { days: 7 })}</option>
+                  <option value={30}>{t("settings.masking.retention.days", { days: 30 })}</option>
+                  <option value={90}>{t("settings.masking.retention.days", { days: 90 })}</option>
+                </select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={purging || vaultTtlDays === 0}
+                  onClick={() => void handlePurgeExpired()}
+                >
+                  {purging ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                  {t("settings.masking.retention.purgeNow")}
+                </Button>
+              </div>
+            }
+          />
         </div>
       </Card>
+
+      <DlpPacksCard policy={policy} saving={saving} onUpdatePolicy={update} />
 
       <Card
         title={t("settings.masking.smartCard.title")}

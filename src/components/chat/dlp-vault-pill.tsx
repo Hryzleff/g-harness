@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Plus, ShieldCheck, X } from "lucide-react";
+import { Eye, EyeOff, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/reui/badge";
 import { useT } from "@/lib/i18n";
@@ -12,6 +12,8 @@ function sourceLabel(source: string, t: ReturnType<typeof useT>["t"]): string {
   switch (source) {
     case "ner":
       return t("dlp.vault.source.ner");
+    case "dlp-pack":
+      return t("dlp.vault.source.pack");
     case "table":
       return t("dlp.vault.source.table");
     case "manual":
@@ -46,6 +48,7 @@ export function DlpVaultPill({
   const toggleShowCloudView = useApp((state) => state.toggleShowCloudView);
   const addVaultTerm = useApp((state) => state.addVaultTerm);
   const removeVaultEntry = useApp((state) => state.removeVaultEntry);
+  const clearSessionVault = useApp((state) => state.clearSessionVault);
 
   useEffect(() => {
     if (!open) return;
@@ -127,28 +130,41 @@ export function DlpVaultPill({
                 </Badge>
               ) : null}
             </div>
-            <button
-              type="button"
-              onClick={toggleShowCloudView}
-              className={cn(
-                "flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
-                showCloudView
-                  ? "border-warning/50 bg-warning/15 text-warning"
-                  : "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
-            >
-              {showCloudView ? (
-                <>
-                  <EyeOff className="size-3.5" />
-                  {t("dlp.vault.showLocalView")}
-                </>
-              ) : (
-                <>
-                  <Eye className="size-3.5" />
-                  {t("dlp.vault.showCloudView")}
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              {sessionId && entries.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void clearSessionVault(sessionId)}
+                  aria-label={t("dlp.vault.clear")}
+                  title={t("dlp.vault.clear")}
+                  className="flex h-7 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={toggleShowCloudView}
+                className={cn(
+                  "flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
+                  showCloudView
+                    ? "border-warning/50 bg-warning/15 text-warning"
+                    : "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                {showCloudView ? (
+                  <>
+                    <EyeOff className="size-3.5" />
+                    {t("dlp.vault.showLocalView")}
+                  </>
+                ) : (
+                  <>
+                    <Eye className="size-3.5" />
+                    {t("dlp.vault.showCloudView")}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">

@@ -1361,4 +1361,52 @@ export const esESMessages: TranslationDictionary = {
   "project.mcp.description": "Activados por defecto al crear chats en este proyecto",
   "project.mcp.empty":
     "No se encontraron servidores MCP. Las conexiones se añaden manualmente; no hay importación automática.",
+  "dlp.vault.clear": "Vaciar bóveda",
+  "dlp.vault.clearError": "No se pudo vaciar la bóveda de la sesión",
+  "dlp.vault.source.pack": "Paquete de reglas",
+  "settings.masking.retention.label": "Retención de la bóveda local",
+  "settings.masking.retention.description":
+    "Purgar automáticamente las tablas de correspondencia de chats inactivos pasado este plazo (minimización de datos / RGPD).",
+  "settings.masking.retention.never": "Sin caducidad",
+  "settings.masking.retention.days": "{days} días",
+  "settings.masking.retention.dayOne": "1 día",
+  "settings.masking.retention.purgeNow": "Purgar caducados",
+  "settings.masking.retention.purgeDone": "Se eliminaron {count} entradas caducadas de la bóveda",
+  "settings.masking.retention.purgeEmpty": "No hay entradas caducadas que purgar",
+  "settings.masking.retention.saveError": "No se pudo guardar el plazo de retención",
+  "settings.masking.packs.title": "Paquetes declarativos de reglas DLP",
+  "settings.masking.packs.description":
+    "Combina paquetes regionales integrados o importa paquetes JSON corporativos (regex, validadores de checksum, términos y listas de exclusión NER). Se comparten en los bundles de proyecto.",
+  "settings.masking.packs.activeCount": "{count} activos",
+  "settings.masking.packs.meta": "{rules} reglas · {terms} términos · {stops} exclusiones",
+  "settings.masking.packs.scope.builtin": "Integrado",
+  "settings.masking.packs.scope.global": "Corporativo",
+  "settings.masking.packs.scope.project": "Proyecto",
+  "settings.masking.packs.copyJson": "Copiar plantilla JSON",
+  "settings.masking.packs.copiedJson": "JSON del paquete copiado al portapapeles",
+  "settings.masking.packs.exportError": "No se pudo exportar el JSON del paquete",
+  "settings.masking.packs.delete": "Eliminar paquete personalizado",
+  "settings.masking.packs.deleted": "Paquete personalizado eliminado",
+  "settings.masking.packs.deleteError": "No se pudo eliminar el paquete",
+  "settings.masking.packs.importFile": "Importar archivo JSON",
+  "settings.masking.packs.pasteToggle": "Pegar JSON",
+  "settings.masking.packs.pastePlaceholder":
+    "Pega una definición JSON DlpPack v1 (copia cualquier paquete integrado como plantilla)…",
+  "settings.masking.packs.importSubmit": "Validar e importar",
+  "settings.masking.packs.importSuccess": "Paquete importado: {name}",
+  "settings.masking.packs.importError": "JSON de paquete DLP no válido",
+  "settings.masking.packs.testTitle": "Probar perfil DLP activo",
+  "settings.masking.packs.testSample":
+    "Transferencia a DE89 3704 0044 0532 0130 00, tarjeta 4276 3800 1234 5679, NIF: ESB12345678.",
+  "settings.masking.packs.testPlaceholder":
+    "Introduce texto de prueba para evaluar los paquetes activos y el NER local…",
+  "settings.masking.packs.testRun": "Probar perfil",
+  "settings.masking.packs.testError": "Error al probar el perfil DLP",
+  "settings.masking.packs.testMeta": "{count} coincidencias · {ms} ms",
+  "project.masking.packs.title": "Paquetes de reglas DLP activos",
+  "project.masking.packs.description":
+    "Elige qué paquetes integrados, corporativos o del espacio de trabajo (.g-harness/dlp-packs) se aplican a este proyecto.",
+  "project.masking.packs.importFile": "Añadir paquete de proyecto (.json)",
+  "project.masking.packs.needFolder":
+    "Vincula primero una carpeta de proyecto para guardar paquetes locales.",
 };

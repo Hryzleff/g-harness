@@ -17,6 +17,7 @@ import type {
   CreateSessionInput,
   CreateSkillInput,
   DlpDownloadProgress,
+  DlpPackInfo,
   DlpTestResult,
   DroppedFiles,
   HandoffResult,
@@ -638,6 +639,68 @@ export async function addVaultTerm(
 
 export async function removeVaultEntry(sessionId: string, token: string): Promise<VaultEntry[]> {
   return call<VaultEntry[]>("remove_vault_entry", { sessionId, token });
+}
+
+export async function clearSessionVault(sessionId: string): Promise<VaultEntry[]> {
+  return call<VaultEntry[]>("clear_session_vault", { sessionId });
+}
+
+export async function getVaultTtlDays(): Promise<number> {
+  return call<number>("get_vault_ttl_days");
+}
+
+export async function setVaultTtlDays(days: number): Promise<number> {
+  return call<number>("set_vault_ttl_days", { days });
+}
+
+export async function purgeExpiredVaults(): Promise<number> {
+  return call<number>("purge_expired_vaults");
+}
+
+export async function listDlpPacks(projectId?: string | null): Promise<DlpPackInfo[]> {
+  return call<DlpPackInfo[]>("list_dlp_packs", { projectId: projectId ?? null });
+}
+
+export async function importDlpPack(opts: {
+  rawJson?: string | null;
+  filePath?: string | null;
+  projectId?: string | null;
+}): Promise<DlpPackInfo> {
+  return call<DlpPackInfo>("import_dlp_pack", {
+    rawJson: opts.rawJson ?? null,
+    filePath: opts.filePath ?? null,
+    projectId: opts.projectId ?? null,
+  });
+}
+
+export async function deleteDlpPack(
+  packId: string,
+  projectId?: string | null,
+): Promise<DlpPackInfo[]> {
+  return call<DlpPackInfo[]>("delete_dlp_pack", {
+    packId,
+    projectId: projectId ?? null,
+  });
+}
+
+export async function exportDlpPack(
+  packId: string,
+  projectId?: string | null,
+): Promise<string> {
+  return call<string>("export_dlp_pack", {
+    packId,
+    projectId: projectId ?? null,
+  });
+}
+
+export async function testDlpProfile(
+  sampleText: string,
+  projectId?: string | null,
+): Promise<DlpTestResult> {
+  return call<DlpTestResult>("test_dlp_profile", {
+    sampleText,
+    projectId: projectId ?? null,
+  });
 }
 
 export async function getSmartDlpStatus(): Promise<SmartDlpStatus> {

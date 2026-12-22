@@ -33,6 +33,7 @@ import { defaultMaskingPolicy, THINKING_LEVELS } from "@/lib/types";
 import type {
   BreakdownItem,
   BudgetBar,
+  DlpPackInfo,
   MaskingPolicy,
   Skill,
   UpdateProjectInput,
@@ -51,9 +52,11 @@ type ProfileDraft = {
   overrides: Record<string, boolean>;
 };
 
+type BooleanMaskingKey = Exclude<keyof MaskingPolicy, "enabledPacks">;
+
 const EXECUTION_MODES = ["readonly", "manual", "smart", "auto"] as const;
 const SKILL_FILTER_IDS: readonly SkillFilter[] = ["all", "active", "global", "project", "repo"];
-const MASKING_KEYS: readonly (keyof MaskingPolicy)[] = [
+const MASKING_KEYS: readonly BooleanMaskingKey[] = [
   "secrets",
   "email",
   "phone",
@@ -113,7 +116,7 @@ function skillFilterLabel(t: ReturnType<typeof useT>["t"], filter: SkillFilter):
 
 function maskingRowCopy(
   t: ReturnType<typeof useT>["t"],
-  key: keyof MaskingPolicy,
+  key: BooleanMaskingKey,
 ): { label: string; description: string } {
   switch (key) {
     case "secrets":
@@ -238,6 +241,25 @@ export function ProjectSettingsView() {
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
   const [bundleBusy, setBundleBusy] = useState(false);
+  const [projectPacks, setProjectPacks] = useState<DlpPackInfo[]>([]);
+  const [packImporting, setPackImporting] = useState(false);
+
+  const projectPacksKey = (masking.enabledPacks ?? []).join(",");
+
+  useEffect(() => {
+    if (!project) return;
+    let alive = true;
+    void projectPacksKey;
+    void api
+      .listDlpPacks(project.id)
+      .then((list) => {
+        if (alive) setProjectPacks(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [project, projectPacksKey]);
 
   useEffect(() => {
     if (!project) return;
@@ -1043,6 +1065,104 @@ export function ProjectSettingsView() {
               <p className="mt-2 px-1 text-[0.8125rem] leading-relaxed text-muted-foreground/50">
                 {t("project.masking.footnote")}
               </p>
+
+              <div className="mt-4 rounded-lg border border-border/75 bg-card/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground/85">
+                      {t("project.masking.packs.title")}
+                    </div>
+                    <div className="text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                      {t("project.masking.packs.description")}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={packImporting || project.folders.length === 0}
+                    title={
+                      project.folders.length === 0
+                        ? t("project.masking.packs.needFolder")
+                        : undefined
+                    }
+                    onClick={async () => {
+                      if (packImporting) return;
+                      try {
+                        const selected = await openDialog({
+                          multiple: false,
+                          filters: [{ name: "JSON", extensions: ["json"] }],
+                        });
+                        if (typeof selected !== "string" || !selected.trim()) return;
+                        setPackImporting(true);
+                        const imported = await api.importDlpPack({
+                          filePath: selected,
+                          projectId: project.id,
+                        });
+                        toast.success(
+                          t("settings.masking.packs.importSuccess", { name: imported.name }),
+                        );
+                        const current = masking.enabledPacks ?? [];
+                        if (!current.includes(imported.id)) {
+                          await setProjectMasking(project.id, {
+                            ...masking,
+                            enabledPacks: [...current, imported.id],
+                          });
+                        }
+                        const refreshed = await api.listDlpPacks(project.id);
+                        setProjectPacks(refreshed);
+                      } catch (error) {
+                        toast.error(t("settings.masking.packs.importError"), {
+                          description: error instanceof Error ? error.message : String(error),
+                        });
+                      } finally {
+                        setPackImporting(false);
+                      }
+                    }}
+                  >
+                    <Upload className="mr-1.5 size-3.5" />
+                    {t("project.masking.packs.importFile")}
+                  </Button>
+                </div>
+                <div className="divide-y divide-border/50">
+                  {projectPacks.map((pack) => (
+                    <div key={pack.id} className="flex items-center gap-3 px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm text-foreground/85">{pack.name}</span>
+                          <Badge variant="outline" size="xs" className="font-mono uppercase">
+                            {pack.region}
+                          </Badge>
+                          {pack.scope === "project" ? (
+                            <Badge variant="secondary" size="xs">
+                              {t("settings.masking.packs.scope.project")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        {pack.description ? (
+                          <div className="text-xs leading-relaxed text-muted-foreground/60">
+                            {pack.description}
+                          </div>
+                        ) : null}
+                      </div>
+                      <Switch
+                        checked={pack.enabled}
+                        onCheckedChange={(checked) => {
+                          const current = masking.enabledPacks ?? [];
+                          const nextPacks = checked
+                            ? Array.from(new Set([...current, pack.id]))
+                            : current.filter((id) => id !== pack.id);
+                          void setProjectMasking(project.id, {
+                            ...masking,
+                            enabledPacks: nextPacks,
+                          });
+                        }}
+                        aria-label={pack.name}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
             </section>
 
             <section id="project-rules" className="mt-7 scroll-mt-6">

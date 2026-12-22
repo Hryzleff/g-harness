@@ -12,6 +12,7 @@ import type {
   Session,
   Skill,
 } from "./types";
+import { defaultMaskingPolicy } from "./types";
 import { getLocale, setLocale, type Locale } from "./i18n";
 import { emptyRun } from "./session-runs";
 import { handlePiEvent, handlePiEvents, useApp } from "./store";
@@ -67,6 +68,7 @@ const mocks = vi.hoisted(() => ({
   restartApp: vi.fn(),
   onAppUpdateProgress: vi.fn(),
   describeAttachments: vi.fn(),
+  clearSessionVault: vi.fn(),
   isOversizedImage: (file: Attachment) =>
     /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name) && file.size > 10 * 1024 * 1024,
   MAX_IMAGE_BYTES: 10 * 1024 * 1024,
@@ -2543,5 +2545,27 @@ describe("session-scoped approvals, turn status, and preview drawer store", () =
     expect("a" in after.sideQuestions).toBe(false);
     expect(after.previewDrawerOpen).toBe(false);
     expect(after.previewItem).toBeNull();
+  });
+
+  it("defaults enabledPacks to universal-financial and clears session vault", async () => {
+    expect(defaultMaskingPolicy.enabledPacks).toEqual(["universal-financial"]);
+    useApp.setState({
+      sessionVaults: {
+        a: [
+          {
+            sessionId: "a",
+            token: "{{IBAN_1}}",
+            original: "DE89 3704 0044 0532 0130 00",
+            category: "IBAN",
+            source: "dlp-pack",
+            createdAt: "2026-12-22T00:00:00Z",
+          },
+        ],
+      },
+    });
+    mocks.clearSessionVault.mockResolvedValueOnce([]);
+    await useApp.getState().clearSessionVault("a");
+    expect(mocks.clearSessionVault).toHaveBeenCalledWith("a");
+    expect(useApp.getState().sessionVaults.a).toEqual([]);
   });
 });
