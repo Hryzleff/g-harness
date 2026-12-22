@@ -6,4 +6,4 @@
  * so the title bar reads the same clamped width from the store to keep the
  * frameless window's brand block flush with the panel below it.
  */
-export const TITLEBAR_HEIGHT_CLASS = "h-9";
+export const TITLEBAR_HEIGHT_CLASS = "h-10";

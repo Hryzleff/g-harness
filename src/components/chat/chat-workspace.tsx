@@ -1,7 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, MessageSquare, ShieldAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Topbar } from "@/components/layout/topbar";
 import { ProjectSettingsView } from "@/components/project/project-settings-view";
 import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
@@ -193,8 +192,6 @@ export function ChatWorkspace() {
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-background">
-      <Topbar />
-
       {projectSettingsId ? (
         <ProjectSettingsView />
       ) : (

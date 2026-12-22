@@ -10,15 +10,32 @@ const tauriConfig = readJson<{
   app: { windows: Array<Record<string, unknown>> };
 }>("../../src-tauri/tauri.conf.json");
 
+const tauriMacConfig = readJson<{
+  app: { windows: Array<Record<string, unknown>> };
+}>("../../src-tauri/tauri.macos.conf.json");
+
 const capabilities = readJson<{
   permissions: string[];
 }>("../../src-tauri/capabilities/default.json");
 
-describe("frameless desktop window configuration", () => {
-  it("disables native window decorations in tauri.conf.json", () => {
+describe("platform desktop window configuration", () => {
+  it("disables native window decorations in base tauri.conf.json for Windows/Linux", () => {
     const main = tauriConfig.app.windows[0];
     expect(main.decorations).toBe(false);
     expect(main.titleBarStyle).toBeUndefined();
+  });
+
+  it("enables native Overlay traffic lights on macOS while keeping window geometry in sync", () => {
+    const base = tauriConfig.app.windows[0];
+    const mac = tauriMacConfig.app.windows[0];
+    expect(mac.decorations).toBe(true);
+    expect(mac.titleBarStyle).toBe("Overlay");
+    expect(mac.hiddenTitle).toBe(true);
+    expect(mac.trafficLightPosition).toEqual({ x: 14, y: 18 });
+    // JSON Merge Patch replaces arrays, so macOS window geometry must stay aligned with base.
+    for (const key of ["label", "title", "width", "height", "minWidth", "minHeight", "backgroundColor"]) {
+      expect(mac[key]).toBe(base[key]);
+    }
   });
 
   it("grants the window permissions required by the custom titlebar", () => {
