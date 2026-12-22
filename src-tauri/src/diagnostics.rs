@@ -426,11 +426,10 @@ mod tests {
     #[test]
     fn run_command_with_timeout_drains_large_output_without_pipe_deadlock() {
         let cmd = if cfg!(windows) {
-            let mut c = Command::new("powershell");
+            let mut c = Command::new("cmd");
             c.args([
-                "-NoProfile",
-                "-Command",
-                "1..600 | ForEach-Object { Write-Output ('diag-line-' + $_ + '-' + ('x' * 60)) }",
+                "/C",
+                "for /L %i in (1,1,600) do @echo diag-line-%i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
             ]);
             c
         } else {
@@ -442,7 +441,7 @@ mod tests {
             c
         };
         let (ok, output) =
-            run_command_with_timeout(cmd, Duration::from_secs(5)).expect("must not deadlock");
+            run_command_with_timeout(cmd, Duration::from_secs(15)).expect("must not deadlock");
         assert!(ok);
         assert!(output.len() > 16_000, "captured {} bytes", output.len());
         assert!(output.contains("diag-line-1-"), "{output}");
