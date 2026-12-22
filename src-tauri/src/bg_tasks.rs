@@ -536,22 +536,52 @@ impl BgTaskManager {
         for (key, value) in clean_env {
             cmd.env(key, value);
         }
-        if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
-            let config_dir = self.db.config_dir();
-            let deny_roots = vec![
-                config_dir.join("dlp"),
-                config_dir.join("g-harness.db"),
-                config_dir
-                    .join("runtime")
-                    .join("pi")
-                    .join(session_id)
-                    .join("agent"),
-                config_dir
-                    .join("runtime")
-                    .join("pi")
-                    .join(session_id)
-                    .join("sessions"),
-            ];
+        let runtime_dir = self
+            .runtime_dir
+            .get()
+            .cloned()
+            .unwrap_or_else(|| self.db.config_dir().join("runtime"));
+        let session_context = match self.db.get_session(session_id) {
+            Ok(session) => {
+                let project = match session.project_id.as_deref() {
+                    Some(project_id) => Some(self.db.project(project_id)?),
+                    None => None,
+                };
+                let folders =
+                    crate::commands::effective_project_folders(&session, project.as_ref());
+                let sandbox = crate::sandbox::build(
+                    self.db.config_dir(),
+                    &runtime_dir,
+                    session_id,
+                    &session.execution_mode,
+                    &folders,
+                    &[],
+                    &[],
+                )?;
+                let default_dir = folders
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|p| p.is_dir())
+                    .unwrap_or_else(|| runtime_dir.join("pi").join(session_id).join("workspace"));
+                Some((sandbox, default_dir))
+            }
+            Err(AppError::Other(msg)) if msg == "Session not found" => None,
+            Err(err) => return Err(err),
+        };
+        let requested_cwd = cwd.map(str::trim).filter(|d| !d.is_empty());
+        if let Some((sandbox, default_dir)) = session_context {
+            let target_dir = requested_cwd
+                .map(Path::new)
+                .unwrap_or(default_dir.as_path());
+            let safe_dir = crate::os_sandbox::validate_task_cwd(
+                target_dir,
+                &sandbox.write_roots,
+                &sandbox.deny_roots,
+            )?;
+            cmd.current_dir(safe_dir);
+        } else if let Some(dir) = requested_cwd {
+            let deny_roots =
+                crate::sandbox::forbidden_roots(self.db.config_dir(), &runtime_dir, session_id);
             let safe_dir = crate::os_sandbox::validate_task_cwd(Path::new(dir), &[], &deny_roots)?;
             cmd.current_dir(safe_dir);
         }
@@ -1285,5 +1315,83 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[tokio::test]
+    async fn session_task_confines_cwd_to_sandbox_write_roots() {
+        let db = test_db();
+        let runtime_dir = db.config_dir().join("runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        let project_dir = std::env::temp_dir().join(format!("gh-bg-proj-{}", Uuid::new_v4()));
+        let outside_dir = std::env::temp_dir().join(format!("gh-bg-outside-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(project_dir.join("inside.txt"), "project-sandbox-ok").unwrap();
+
+        let project = db
+            .insert_project(&crate::models::CreateProjectInput {
+                name: "BgSandbox".into(),
+                description: String::new(),
+                folders: vec![project_dir.display().to_string()],
+                mcp_ids: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .insert_session(&crate::db::NewSession {
+                title: "Bg Sandbox Session",
+                connection_id: "conn-1",
+                model_id: "model-1",
+                thinking_level: "medium",
+                execution_mode: "smart",
+                mcp_ids: &[],
+                project_id: Some(&project.id),
+            })
+            .unwrap();
+
+        let (manager, _listener) = BgTaskManager::bind(db, Arc::new(|_| {})).unwrap();
+        manager.set_runtime_dir(runtime_dir);
+
+        // Outside directory must be denied for a real chat session.
+        let err = manager
+            .start_task(
+                &session.id,
+                "echo escape",
+                None,
+                Some(&outside_dir.display().to_string()),
+            )
+            .expect_err("cwd outside session write_roots must be denied");
+        assert!(matches!(err, AppError::Denied(_)), "{err}");
+
+        // Omitted cwd must default to the session's project folder.
+        let cmd = if uses_posix_shell() {
+            "cat inside.txt"
+        } else {
+            "type inside.txt"
+        };
+        manager
+            .start_task(&session.id, cmd, Some("Default cwd"), None)
+            .unwrap();
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let list = manager.list_for_session(&session.id);
+            if list
+                .first()
+                .is_some_and(|t| t.status != BgTaskStatus::Running)
+            {
+                assert_eq!(list[0].status, BgTaskStatus::Done, "{}", list[0].output);
+                assert!(
+                    list[0].output.contains("project-sandbox-ok"),
+                    "default cwd should be project folder: {}",
+                    list[0].output
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "task did not finish");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+
+        let _ = std::fs::remove_dir_all(&project_dir);
+        let _ = std::fs::remove_dir_all(&outside_dir);
     }
 }

@@ -60,7 +60,7 @@ pub fn sanitize_task_env(env: Vec<(String, String)>) -> Vec<(String, String)> {
 /// Canonicalizes `path` if it exists, or canonicalizes its deepest existing
 /// ancestor and re-appends the remaining relative tail so non-existent deny
 /// targets (e.g. `g-harness.db-wal` or uncreated `agent/`) still resolve cleanly.
-fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
+pub(crate) fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return Some(canon);
     }

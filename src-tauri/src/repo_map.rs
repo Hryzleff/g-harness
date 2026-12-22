@@ -92,10 +92,15 @@ fn cstyle_regex() -> &'static Regex {
 }
 
 fn is_denied(path: &Path, deny_roots: &[PathBuf]) -> bool {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    deny_roots
-        .iter()
-        .any(|denied| canonical.starts_with(denied) || path.starts_with(denied))
+    let canonical =
+        crate::os_sandbox::canonicalize_best_effort(path).unwrap_or_else(|| path.to_path_buf());
+    deny_roots.iter().any(|denied| {
+        let canon_denied = crate::os_sandbox::canonicalize_best_effort(denied)
+            .unwrap_or_else(|| denied.to_path_buf());
+        canonical.starts_with(&canon_denied)
+            || path.starts_with(&canon_denied)
+            || path.starts_with(denied)
+    })
 }
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -375,6 +380,29 @@ mod tests {
 
         let map = build(&[root.display().to_string()], &[], 180).expect("truncated map");
         assert!(map.contains("more files omitted)"), "{map}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn denies_non_canonical_deny_roots_even_when_root_is_canonicalized() {
+        let root = temp_dir("non-canon-deny");
+        let allowed = root.join("src");
+        let denied = root.join("private");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(allowed.join("ok.rs"), "pub fn public_symbol() {}\n").unwrap();
+        std::fs::write(denied.join("secret.rs"), "pub fn hidden_symbol() {}\n").unwrap();
+
+        let stripped_denied = crate::os_sandbox::strip_verbatim_prefix(&denied);
+        let map = build(
+            &[root.display().to_string()],
+            &[stripped_denied],
+            DEFAULT_MAX_CHARS,
+        )
+        .expect("repo map");
+        assert!(map.contains("public_symbol"), "{map}");
+        assert!(!map.contains("hidden_symbol"), "{map}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

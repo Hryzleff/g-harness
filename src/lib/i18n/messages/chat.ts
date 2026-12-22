@@ -108,7 +108,15 @@ export const chatMessages = defineMessages({
     "composer.worktree.create": "Isolate in Git worktree",
     "composer.worktree.menuTitle": "Isolated Git worktree",
     "composer.worktree.merge": "Merge into base branch",
+    "composer.worktree.mergeInto": "Merge into {branch}",
     "composer.worktree.discard": "Discard worktree",
+    "composer.worktree.confirmDiscard": "Click again to discard worktree",
+    "composer.worktree.loadingStatus": "Checking worktree status…",
+    "composer.worktree.statusUnavailable": "Status unavailable",
+    "composer.worktree.clean": "Working tree clean",
+    "composer.worktree.ahead": "+{count} ahead",
+    "composer.worktree.dirtyCount": "{count} changed",
+    "composer.worktree.moreFiles": "+{count} more",
 
     // Context usage
     "context.segment.messages": "Messages",
@@ -441,7 +449,15 @@ export const chatMessages = defineMessages({
     "composer.worktree.create": "Изолировать в Git worktree",
     "composer.worktree.menuTitle": "Изолированный Git worktree",
     "composer.worktree.merge": "Влить в базовую ветку",
+    "composer.worktree.mergeInto": "Влить в {branch}",
     "composer.worktree.discard": "Удалить worktree",
+    "composer.worktree.confirmDiscard": "Нажмите ещё раз для удаления",
+    "composer.worktree.loadingStatus": "Проверяем статус worktree…",
+    "composer.worktree.statusUnavailable": "Статус недоступен",
+    "composer.worktree.clean": "Рабочее дерево чисто",
+    "composer.worktree.ahead": "+{count} комм.",
+    "composer.worktree.dirtyCount": "{count} изм.",
+    "composer.worktree.moreFiles": "и ещё {count}",
 
     // Context usage
     "context.segment.messages": "Сообщения",

@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -5,8 +6,11 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+use crate::os_sandbox::{canonicalize_best_effort, strip_verbatim_prefix};
+
 const MAX_DIAG_LINES: usize = 15;
 const MAX_DIAG_CHARS: usize = 1_500;
+const MAX_CAPTURE_BYTES: usize = 256 * 1024;
 const PY_TIMEOUT: Duration = Duration::from_secs(2);
 const TS_TIMEOUT: Duration = Duration::from_secs(4);
 const RS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,7 +31,7 @@ fn apply_hidden_window(cmd: &mut Command) {
 
 fn is_within_any(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| {
-        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canonical_root = canonicalize_best_effort(root).unwrap_or_else(|| root.to_path_buf());
         path.starts_with(&canonical_root) || path.starts_with(root)
     })
 }
@@ -46,37 +50,73 @@ fn find_project_marker(file: &Path, marker: &str, write_roots: &[PathBuf]) -> Op
     None
 }
 
+fn spawn_pipe_drainer<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < MAX_CAPTURE_BYTES {
+                        let remaining = MAX_CAPTURE_BYTES - captured.len();
+                        captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                    }
+                    // Continue draining past the capture cap so the child never
+                    // blocks on a full OS pipe buffer.
+                }
+                Err(_) => break,
+            }
+        }
+        captured
+    })
+}
+
 fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
     apply_hidden_window(&mut cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
+    let stdout_handle = child.stdout.take().map(spawn_pipe_drainer);
+    let stderr_handle = child.stderr.take().map(spawn_pipe_drainer);
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child.wait_with_output().ok()?;
-                let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr);
+            Ok(Some(status)) => {
+                let stdout_bytes = stdout_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr_bytes = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let mut combined = String::from_utf8_lossy(&stdout_bytes).to_string();
+                let stderr = String::from_utf8_lossy(&stderr_bytes);
                 if !stderr.trim().is_empty() {
                     if !combined.is_empty() && !combined.ends_with('\n') {
                         combined.push('\n');
                     }
                     combined.push_str(&stderr);
                 }
-                return Some((output.status.success(), combined));
+                return Some((status.success(), combined));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return None;
                 }
-                std::thread::sleep(Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(25));
             }
             Err(_) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return None;
             }
         }
@@ -114,6 +154,7 @@ fn check_json(file: &Path) -> Option<String> {
 }
 
 fn check_python(file: &Path) -> Option<String> {
+    let clean_file = strip_verbatim_prefix(file);
     let candidates = if cfg!(windows) {
         ["python", "python3"]
     } else {
@@ -123,7 +164,7 @@ fn check_python(file: &Path) -> Option<String> {
         let mut cmd = Command::new(bin);
         cmd.arg("-c")
             .arg("import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])")
-            .arg(file);
+            .arg(&clean_file);
         if let Some((ok, output)) = run_command_with_timeout(cmd, PY_TIMEOUT) {
             if ok {
                 return None;
@@ -140,26 +181,80 @@ fn check_python(file: &Path) -> Option<String> {
     None
 }
 
-fn matches_target(line: &str, rel_slash: &str, file_name: &str) -> bool {
-    let normalized = line.replace('\\', "/");
-    if !rel_slash.is_empty() && normalized.contains(rel_slash) {
+fn normalize_for_match(raw: &str) -> String {
+    let slashed = raw.replace('\\', "/");
+    if cfg!(windows) {
+        slashed.to_ascii_lowercase()
+    } else {
+        slashed
+    }
+}
+
+fn contains_path_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut offset = 0usize;
+    while let Some(rel_idx) = haystack[offset..].find(needle) {
+        let start = offset + rel_idx;
+        let end = start + needle.len();
+        let before_ok = if start == 0 {
+            true
+        } else {
+            let prefix = &haystack[..start];
+            let prev = prefix.chars().next_back().unwrap_or(' ');
+            if matches!(prev, ' ' | '\t' | '"' | '\'' | '(') {
+                true
+            } else if let Some(stripped) = prefix.strip_suffix("./") {
+                stripped.is_empty()
+                    || matches!(
+                        stripped.chars().next_back().unwrap_or(' '),
+                        ' ' | '\t' | '"' | '\'' | '('
+                    )
+            } else {
+                false
+            }
+        };
+        let after_ok = if end == haystack.len() {
+            true
+        } else {
+            matches!(
+                haystack[end..].chars().next().unwrap_or(' '),
+                ':' | '(' | ' ' | '\t' | '"' | '\'' | ')'
+            )
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn matches_target(line: &str, rel_slash: &str, abs_slash: &str) -> bool {
+    let normalized = normalize_for_match(line);
+    let rel = normalize_for_match(rel_slash);
+    if contains_path_token(&normalized, &rel) {
         return true;
     }
-    !file_name.is_empty() && normalized.contains(file_name)
+    let abs = normalize_for_match(abs_slash);
+    !abs.is_empty() && contains_path_token(&normalized, &abs)
 }
 
 fn check_typescript(file: &Path, write_roots: &[PathBuf]) -> Option<String> {
     let project_root = find_project_marker(file, "tsconfig.json", write_roots)?;
+    let clean_root = strip_verbatim_prefix(&project_root);
+    let clean_file = strip_verbatim_prefix(file);
     let tsc_bin = if cfg!(windows) {
-        project_root.join("node_modules/.bin/tsc.cmd")
+        clean_root.join("node_modules/.bin/tsc.cmd")
     } else {
-        project_root.join("node_modules/.bin/tsc")
+        clean_root.join("node_modules/.bin/tsc")
     };
     if !tsc_bin.is_file() {
         return None;
     }
     let mut cmd = Command::new(&tsc_bin);
-    cmd.current_dir(&project_root)
+    cmd.current_dir(&clean_root)
         .arg("--noEmit")
         .arg("--pretty")
         .arg("false");
@@ -167,18 +262,15 @@ fn check_typescript(file: &Path, write_roots: &[PathBuf]) -> Option<String> {
     if ok {
         return None;
     }
-    let rel = file
-        .strip_prefix(&project_root)
-        .unwrap_or(file)
+    let rel = clean_file
+        .strip_prefix(&clean_root)
+        .unwrap_or(&clean_file)
         .to_string_lossy()
         .replace('\\', "/");
-    let file_name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
+    let abs = clean_file.to_string_lossy().replace('\\', "/");
     let lines: Vec<String> = output
         .lines()
-        .filter(|line| matches_target(line, &rel, file_name))
+        .filter(|line| matches_target(line, &rel, &abs))
         .map(|line| line.trim().to_string())
         .collect();
     bound_output(lines)
@@ -186,8 +278,10 @@ fn check_typescript(file: &Path, write_roots: &[PathBuf]) -> Option<String> {
 
 fn check_rust(file: &Path, write_roots: &[PathBuf]) -> Option<String> {
     let crate_root = find_project_marker(file, "Cargo.toml", write_roots)?;
+    let clean_root = strip_verbatim_prefix(&crate_root);
+    let clean_file = strip_verbatim_prefix(file);
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(&crate_root)
+    cmd.current_dir(&clean_root)
         .arg("check")
         .arg("--message-format=short")
         .arg("--quiet");
@@ -195,18 +289,15 @@ fn check_rust(file: &Path, write_roots: &[PathBuf]) -> Option<String> {
     if ok {
         return None;
     }
-    let rel = file
-        .strip_prefix(&crate_root)
-        .unwrap_or(file)
+    let rel = clean_file
+        .strip_prefix(&clean_root)
+        .unwrap_or(&clean_file)
         .to_string_lossy()
         .replace('\\', "/");
-    let file_name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
+    let abs = clean_file.to_string_lossy().replace('\\', "/");
     let lines: Vec<String> = output
         .lines()
-        .filter(|line| matches_target(line, &rel, file_name) && line.contains("error"))
+        .filter(|line| matches_target(line, &rel, &abs) && line.contains("error"))
         .map(|line| line.trim().to_string())
         .collect();
     bound_output(lines)
@@ -296,5 +387,64 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn matches_target_avoids_same_basename_false_positives() {
+        assert!(matches_target(
+            "src/a/index.ts(12,5): error TS2322: Type mismatch",
+            "src/a/index.ts",
+            "/repo/src/a/index.ts",
+        ));
+        assert!(matches_target(
+            "./src/a/index.ts:12:5: error",
+            "src/a/index.ts",
+            "/repo/src/a/index.ts",
+        ));
+        assert!(matches_target(
+            "/repo/src/a/index.ts:12:5: error",
+            "src/a/index.ts",
+            "/repo/src/a/index.ts",
+        ));
+        assert!(!matches_target(
+            "src/b/index.ts(12,5): error TS2322: Type mismatch",
+            "src/a/index.ts",
+            "/repo/src/a/index.ts",
+        ));
+        assert!(!matches_target(
+            "nested/index.ts(4,1): error TS2304: Cannot find name",
+            "index.ts",
+            "/repo/index.ts",
+        ));
+        assert!(matches_target(
+            "index.ts(4,1): error TS2304: Cannot find name",
+            "index.ts",
+            "/repo/index.ts",
+        ));
+    }
+
+    #[test]
+    fn run_command_with_timeout_drains_large_output_without_pipe_deadlock() {
+        let cmd = if cfg!(windows) {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "1..600 | ForEach-Object { Write-Output ('diag-line-' + $_ + '-' + ('x' * 60)) }",
+            ]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "i=1; while [ $i -le 600 ]; do printf 'diag-line-%d-%060d\\n' $i 0; i=$((i+1)); done",
+            ]);
+            c
+        };
+        let (ok, output) =
+            run_command_with_timeout(cmd, Duration::from_secs(5)).expect("must not deadlock");
+        assert!(ok);
+        assert!(output.len() > 16_000, "captured {} bytes", output.len());
+        assert!(output.contains("diag-line-1-"), "{output}");
     }
 }

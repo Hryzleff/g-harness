@@ -40,6 +40,7 @@ export function CommandPalette() {
   const skills = useApp((state) => state.skills);
   const activeSessionId = useApp((state) => state.activeSessionId);
   const selectSession = useApp((state) => state.selectSession);
+  const jumpToMessage = useApp((state) => state.jumpToMessage);
   const selectProject = useApp((state) => state.selectProject);
   const newChat = useApp((state) => state.newChat);
   const openPanel = useApp((state) => state.openPanel);
@@ -189,7 +190,7 @@ export function CommandPalette() {
       badge: hit.role,
       onSelect: () => {
         closePalette();
-        void selectSession(hit.sessionId);
+        void jumpToMessage(hit.sessionId, hit.messageId);
       },
     }));
 
@@ -204,6 +205,7 @@ export function CommandPalette() {
     activeSessionId,
     closePalette,
     hits,
+    jumpToMessage,
     newChat,
     openExportChat,
     openPanel,

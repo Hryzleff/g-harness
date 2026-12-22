@@ -119,4 +119,54 @@ describe("CommandPalette DOM", () => {
     expect(closeCommandPalette).toHaveBeenCalledTimes(1);
     expect(selectSession).toHaveBeenCalledWith("s-budget");
   });
+
+  it("jumps directly to the matched messageId when selecting a search hit", async () => {
+    vi.useFakeTimers();
+    const jumpToMessage = vi.fn().mockResolvedValue(undefined);
+    const closeCommandPalette = vi.fn();
+    vi.spyOn(api, "searchMessages").mockResolvedValue([
+      {
+        messageId: "msg-42",
+        sessionId: "s-budget",
+        sessionTitle: "Q4 Budget Audit",
+        role: "assistant",
+        snippet: "Total [[Q4]] variance is 4%",
+        createdAt: "2026-12-15T00:00:00Z",
+      },
+    ]);
+
+    useApp.setState({
+      commandPaletteOpen: true,
+      sessions: [],
+      projects: [],
+      skills: [],
+      activeSessionId: null,
+      jumpToMessage,
+      closeCommandPalette,
+    });
+
+    act(() => {
+      root.render(<CommandPalette />);
+    });
+
+    const input = document.body.querySelector<HTMLInputElement>("input");
+    act(() => {
+      if (input) setInputValue(input, "variance");
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    expect(document.body.textContent).toContain("Q4 Budget Audit");
+    expect(document.body.textContent).toContain("variance is 4%");
+
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(closeCommandPalette).toHaveBeenCalledTimes(1);
+    expect(jumpToMessage).toHaveBeenCalledWith("s-budget", "msg-42");
+    vi.useRealTimers();
+  });
 });

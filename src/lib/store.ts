@@ -303,11 +303,14 @@ type AppStore = {
   panel: Panel;
   settingsSection: SettingsSectionId;
   commandPaletteOpen: boolean;
+  pendingScrollMessageId: string | null;
   exportChatSessionId: string | null;
   theme: Theme;
 
   init: () => Promise<void>;
   selectSession: (id: string) => Promise<void>;
+  jumpToMessage: (sessionId: string, messageId: string) => Promise<void>;
+  clearPendingScrollMessage: () => void;
   selectProject: (id: string | null) => Promise<void>;
   openProjectSettings: (id: string) => Promise<void>;
   closeProjectSettings: () => void;
@@ -685,6 +688,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   panel: null,
   settingsSection: "connections",
   commandPaletteOpen: false,
+  pendingScrollMessageId: null,
   exportChatSessionId: null,
   theme: initialTheme(),
 
@@ -793,6 +797,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeSessionId: id,
       activeProjectId: session?.projectId ?? null,
       projectSettingsId: null,
+      pendingScrollMessageId: null,
       // A transcript already in memory shows at once, so switching back never
       // blanks a chat whose text is still known. A live turn with nothing cached
       // has neither history to show nor anything reloadable yet (the turn owns
@@ -825,6 +830,24 @@ export const useApp = create<AppStore>()((set, get) => ({
     await get().refreshSessionHistory(id);
   },
 
+  jumpToMessage: async (sessionId, messageId) => {
+    if (get().activeSessionId !== sessionId) {
+      await get().selectSession(sessionId);
+    } else if (
+      !get().messages.some((message) => message.id === messageId) &&
+      !get().isSessionBusy(sessionId)
+    ) {
+      await get().refreshSessionHistory(sessionId);
+    }
+    if (get().activeSessionId === sessionId) {
+      set({ projectSettingsId: null, pendingScrollMessageId: messageId });
+    }
+  },
+
+  clearPendingScrollMessage: () => {
+    set({ pendingScrollMessageId: null });
+  },
+
   newChat: () => {
     const project = get().projects.find((item) => item.id === get().activeProjectId);
     const enabled = new Set(
@@ -835,6 +858,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       ...composerStateForProject(get(), get().activeProjectId),
       activeSessionId: null,
       projectSettingsId: null,
+      pendingScrollMessageId: null,
       messages: [],
       draft: "",
       composerQuotes: [],
@@ -860,6 +884,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeProjectId: null,
       activeSessionId: null,
       projectSettingsId: null,
+      pendingScrollMessageId: null,
       messages: [],
       draft: "",
       composerQuotes: [],

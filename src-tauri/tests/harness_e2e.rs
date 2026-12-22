@@ -2430,6 +2430,9 @@ fn repo_map_and_post_edit_json_diagnostics_e2e() {
         "pub fn important_symbol() {}\n",
     )
     .unwrap();
+    let pii_dir = workspace.join("alice@example.com");
+    std::fs::create_dir_all(&pii_dir).unwrap();
+    std::fs::write(pii_dir.join("billing.rs"), "pub fn billing_report() {}\n").unwrap();
     std::fs::write(workspace.join("config.json"), "{\n  \"ok\": true\n}\n").unwrap();
     env.db
         .add_project_folder(&project.id, &workspace.display().to_string())
@@ -2445,8 +2448,14 @@ fn repo_map_and_post_edit_json_diagnostics_e2e() {
     let requests = server.requests();
     let sys = system_message(&requests[0]);
     assert!(
-        sys.contains("## Repository symbol map") && sys.contains("important_symbol"),
-        "system prompt must contain repo map symbol: {sys}"
+        sys.contains("## Repository symbol map")
+            && sys.contains("important_symbol")
+            && sys.contains("billing_report"),
+        "system prompt must contain repo map symbols: {sys}"
+    );
+    assert!(
+        !sys.contains("alice@example.com"),
+        "repo map must pass through DLP masking before reaching the model: {sys}"
     );
 
     let results = tool_results(&env.session_jsonl(&session.id));

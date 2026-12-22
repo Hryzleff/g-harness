@@ -2208,3 +2208,44 @@ describe("pi status sync on model connection changes", () => {
     expect(useApp.getState().pi).toEqual(blockedPi);
   });
 });
+
+describe("jumpToMessage from search", () => {
+  it("switches to the target session, closes project settings, and sets pendingScrollMessageId", async () => {
+    const targetMsg: ChatMessage = {
+      id: "m-target",
+      sessionId: sessionB.id,
+      role: "assistant",
+      content: "found me",
+      thinking: "",
+      status: "done",
+      attachments: [],
+      toolCalls: [],
+      steps: [],
+      timeline: [],
+      createdAt: "2026-12-15T00:00:00.000Z",
+    };
+
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: sessionA.id,
+      projectSettingsId: "proj-1",
+      messages: [],
+      messagesBySession: {},
+      pendingScrollMessageId: null,
+    });
+    mocks.getMessages.mockResolvedValue({ messages: [targetMsg], appliedProposals: {} });
+    mocks.listSideQuestions.mockResolvedValue([]);
+    mocks.getSessionContextStats.mockResolvedValue(null);
+    mocks.listSlashCommands.mockResolvedValue([]);
+
+    await useApp.getState().jumpToMessage(sessionB.id, "m-target");
+
+    expect(useApp.getState().activeSessionId).toBe(sessionB.id);
+    expect(useApp.getState().projectSettingsId).toBeNull();
+    expect(useApp.getState().pendingScrollMessageId).toBe("m-target");
+    expect(useApp.getState().messages.map((m) => m.id)).toEqual(["m-target"]);
+
+    useApp.getState().clearPendingScrollMessage();
+    expect(useApp.getState().pendingScrollMessageId).toBeNull();
+  });
+});

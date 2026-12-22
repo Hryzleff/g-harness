@@ -96,6 +96,11 @@ fn sanitize_branch_slug(hint: Option<&str>) -> String {
     }
 }
 
+/// Returns the active branch name of `repo_root`, or `"HEAD"` when detached.
+pub fn current_branch(repo_root: &Path) -> Result<String, AppError> {
+    git_output(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
 pub fn create_worktree(
     repo_folder: &Path,
     runtime_dir: &Path,
@@ -200,6 +205,23 @@ pub fn merge_worktree(
     base_branch: &str,
     commit_message: Option<&str>,
 ) -> Result<String, AppError> {
+    let active_branch = current_branch(repo_root)?;
+    if active_branch == "HEAD" {
+        return Err(AppError::Other(
+            "Main repository is in detached HEAD state; checkout a branch before merging worktree."
+                .into(),
+        ));
+    }
+    let target_branch = if base_branch.trim().is_empty() || base_branch == "HEAD" {
+        active_branch.as_str()
+    } else if active_branch != base_branch {
+        return Err(AppError::Other(format!(
+            "Main repository is on branch '{active_branch}', expected '{base_branch}'; checkout '{base_branch}' before merging worktree."
+        )));
+    } else {
+        base_branch
+    };
+
     let main_dirty = git_output(repo_root, &["status", "--porcelain"])?;
     if !main_dirty.trim().is_empty() {
         return Err(AppError::Other(
@@ -221,7 +243,7 @@ pub fn merge_worktree(
         }
     }
 
-    let merge_msg = format!("Merge worktree {branch} into {base_branch}");
+    let merge_msg = format!("Merge worktree {branch} into {target_branch}");
     if let Err(err) = git_output(repo_root, &["merge", "--no-ff", branch, "-m", &merge_msg]) {
         let _ = git_output(repo_root, &["merge", "--abort"]);
         return Err(err);
@@ -332,6 +354,38 @@ mod tests {
         assert!(!wt_path.exists());
         assert!(!repo.join("temp.txt").exists());
 
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&runtime);
+    }
+
+    #[test]
+    fn merge_worktree_rejects_detached_head_on_main_repo() {
+        let repo = init_repo();
+        let runtime = temp_dir("runtime-detached");
+
+        let info = create_worktree(&repo, &runtime, "ses-detach", Some("Detached")).unwrap();
+        let wt_path = PathBuf::from(&info.path);
+        std::fs::write(wt_path.join("change.txt"), "work\n").unwrap();
+
+        let head_sha = git_output(&repo, &["rev-parse", "HEAD"]).unwrap();
+        git_output(&repo, &["checkout", "--detach", &head_sha]).unwrap();
+        assert_eq!(current_branch(&repo).unwrap(), "HEAD");
+
+        let err = merge_worktree(
+            Path::new(&info.repo_root),
+            &wt_path,
+            &info.branch,
+            &info.base_branch,
+            None,
+        )
+        .expect_err("detached HEAD must refuse merge");
+        assert!(err.to_string().contains("detached HEAD"), "{err}");
+        assert!(
+            wt_path.is_dir(),
+            "worktree must remain intact after refusal"
+        );
+
+        discard_worktree(Path::new(&info.repo_root), &wt_path, &info.branch).unwrap();
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&runtime);
     }

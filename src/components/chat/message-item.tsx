@@ -50,23 +50,31 @@ export function MessageItem({
   message,
   modelName,
   userInitials,
+  highlighted = false,
 }: {
   message: ChatMessage;
   modelName: string;
   userInitials: string;
+  highlighted?: boolean;
 }) {
   if (message.role === "user") {
-    return <UserMessage message={message} userInitials={userInitials} />;
+    return (
+      <UserMessage message={message} userInitials={userInitials} highlighted={highlighted} />
+    );
   }
-  return <AssistantMessage message={message} modelName={modelName} />;
+  return (
+    <AssistantMessage message={message} modelName={modelName} highlighted={highlighted} />
+  );
 }
 
 function UserMessage({
   message,
   userInitials,
+  highlighted,
 }: {
   message: ChatMessage;
   userInitials: string;
+  highlighted: boolean;
 }) {
   const { t } = useT();
   const vaultEntries = useApp(
@@ -98,7 +106,12 @@ function UserMessage({
 
   return (
     <div
-      className="group flex animate-rise-in justify-end gap-2.5"
+      data-message-id={message.id}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "group flex animate-rise-in justify-end gap-2.5 rounded-xl transition-colors duration-500",
+        highlighted && "-mx-2 bg-primary/[0.06] px-2 py-1.5 ring-1 ring-primary/35",
+      )}
       onContextMenu={(event) => {
         event.preventDefault();
         openContextMenu({ kind: "message", text: renderedContent }, event);
@@ -225,7 +238,15 @@ function proposalKindLabel(kind: string, t: ReturnType<typeof useT>["t"]): strin
   }
 }
 
-function AssistantMessage({ message, modelName }: { message: ChatMessage; modelName: string }) {
+function AssistantMessage({
+  message,
+  modelName,
+  highlighted,
+}: {
+  message: ChatMessage;
+  modelName: string;
+  highlighted: boolean;
+}) {
   const { t, locale } = useT();
   const [copied, setCopied] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
@@ -325,7 +346,12 @@ function AssistantMessage({ message, modelName }: { message: ChatMessage; modelN
 
   return (
     <div
-      className="group flex animate-rise-in gap-3"
+      data-message-id={message.id}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "group flex animate-rise-in gap-3 rounded-xl transition-colors duration-500",
+        highlighted && "-mx-2 bg-primary/[0.06] px-2 py-1.5 ring-1 ring-primary/35",
+      )}
       onContextMenu={(event) => {
         event.preventDefault();
         openContextMenu({ kind: "message", text: content }, event);

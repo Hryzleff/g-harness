@@ -1714,17 +1714,8 @@ pub fn get_session_worktree_status(
     ) else {
         return Ok(None);
     };
-    let base_output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output();
-    let base_branch = base_output
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "main".to_string());
+    let base_branch = crate::worktree::current_branch(std::path::Path::new(repo))
+        .unwrap_or_else(|_| "HEAD".to_string());
     crate::worktree::worktree_status(std::path::Path::new(wt), &base_branch).map(Some)
 }
 
@@ -1746,20 +1737,13 @@ pub fn merge_session_worktree(
         ));
     };
 
-    let base_output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .output()
-        .map_err(|err| AppError::Other(format!("Failed to inspect base branch: {err}")))?;
-    let base_branch = String::from_utf8_lossy(&base_output.stdout)
-        .trim()
-        .to_string();
-    let base_branch = if base_branch.is_empty() || base_branch == "HEAD" {
-        "main".to_string()
-    } else {
-        base_branch
-    };
+    let base_branch = crate::worktree::current_branch(std::path::Path::new(repo))?;
+    if base_branch == "HEAD" {
+        return Err(AppError::Other(
+            "Main repository is in detached HEAD state; checkout a branch before merging worktree."
+                .into(),
+        ));
+    }
 
     state.pool.drop_session(&session_id);
     crate::worktree::merge_worktree(

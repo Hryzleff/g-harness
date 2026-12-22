@@ -1182,14 +1182,16 @@ fn prepare_turn_for(
         &tools,
         Some(&sandbox_paths),
     );
+    let masking = db.project_masking(plan.project_id.as_deref())?;
     if builtin_policy.enabled(builtin::REPO_MAP) && !plan.project_folders.is_empty() {
         if let Some(map) = crate::repo_map::build(
             &plan.project_folders,
             &sandbox_paths.deny_roots,
             crate::repo_map::DEFAULT_MAX_CHARS,
         ) {
+            let masked_map = masking::mask_with(&map, &masking).text;
             system_text.push_str("\n\n## Repository symbol map\n");
-            system_text.push_str(&map);
+            system_text.push_str(&masked_map);
         }
     }
     let metadata = effective_metadata(&model, &plan.model_id);
@@ -1301,7 +1303,7 @@ fn prepare_turn_for(
         codemode: codemode_enabled,
         sandbox_env,
         sandbox_paths,
-        masking: db.project_masking(plan.project_id.as_deref())?,
+        masking,
     })
 }
 

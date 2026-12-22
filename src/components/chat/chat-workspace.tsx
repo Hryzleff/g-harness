@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, MessageSquare, ShieldAlert, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Topbar } from "@/components/layout/topbar";
 import { ProjectSettingsView } from "@/components/project/project-settings-view";
 import { useT } from "@/lib/i18n";
@@ -44,6 +44,8 @@ export function ChatWorkspace() {
     state.currentApproval(state.activeSessionId ?? ""),
   );
   const uiScale = useApp((state) => state.uiScale);
+  const pendingScrollMessageId = useApp((state) => state.pendingScrollMessageId);
+  const clearPendingScrollMessage = useApp((state) => state.clearPendingScrollMessage);
   const approveTool = useApp((state) => state.approveTool);
   const bgTasks = useApp((state) =>
     state.activeSessionId
@@ -56,6 +58,8 @@ export function ChatWorkspace() {
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const highlightTimerRef = useRef<number | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
   const messageCount = messages.length;
   // Long transcripts are windowed; short ones keep the fully rendered list so
@@ -90,10 +94,65 @@ export function ChatWorkspace() {
   };
 
   useEffect(() => {
+    setHighlightedMessageId(null);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (useApp.getState().pendingScrollMessageId) return;
     stick.current = true;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [activeSessionId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingScrollMessageId || !activeSessionId) return;
+    const targetIndex = messages.findIndex((message) => message.id === pendingScrollMessageId);
+    if (targetIndex === -1) return;
+
+    stick.current = false;
+    const targetId = pendingScrollMessageId;
+    if (virtualize) {
+      virtualizer.scrollToIndex(targetIndex, { align: "center" });
+    } else {
+      requestAnimationFrame(() => {
+        const container = listRef.current;
+        if (!container) return;
+        const nodes = container.querySelectorAll<HTMLElement>("[data-message-id]");
+        for (const node of nodes) {
+          if (node.dataset.messageId === targetId) {
+            node.scrollIntoView({ block: "center", behavior: "smooth" });
+            break;
+          }
+        }
+      });
+    }
+
+    setHighlightedMessageId(targetId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId((current) => (current === targetId ? null : current));
+      highlightTimerRef.current = null;
+    }, 2400);
+    clearPendingScrollMessage();
+  }, [
+    pendingScrollMessageId,
+    activeSessionId,
+    messages,
+    virtualize,
+    virtualizer,
+    clearPendingScrollMessage,
+  ]);
 
   // The scale effect lives in App, which runs after child effects. Wait one
   // frame so the root font-size is applied before rows measure themselves.
@@ -190,6 +249,7 @@ export function ChatWorkspace() {
                               message={message}
                               modelName={modelName}
                               userInitials={userInitials}
+                              highlighted={highlightedMessageId === message.id}
                             />
                           </div>
                         );
@@ -203,6 +263,7 @@ export function ChatWorkspace() {
                           message={message}
                           modelName={modelName}
                           userInitials={userInitials}
+                          highlighted={highlightedMessageId === message.id}
                         />
                       ))}
                     </div>

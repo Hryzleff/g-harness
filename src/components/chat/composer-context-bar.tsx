@@ -7,9 +7,11 @@ import {
   GitBranch,
   GitMerge,
   Globe,
+  Loader2,
   Settings,
   Trash2,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -22,6 +24,7 @@ import {
 import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
+import type { WorktreeStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** Extracts the last non-empty path segment from Windows or POSIX paths. */
@@ -31,6 +34,17 @@ export function folderBasename(path: string): string {
   const parts = cleaned.split(/[\\/]/);
   return parts[parts.length - 1] || cleaned;
 }
+
+/** Extracts the final summary line from `git diff --stat` output, if present. */
+export function diffStatSummary(diffStat: string): string | null {
+  const lines = diffStat
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length > 0 ? lines[lines.length - 1] : null;
+}
+
+const MAX_WORKTREE_PREVIEW_FILES = 5;
 
 export function ComposerContextBar({ busy }: { busy: boolean }) {
   const { t } = useT();
@@ -46,11 +60,49 @@ export function ComposerContextBar({ busy }: { busy: boolean }) {
   const mergeWorktree = useApp((state) => state.mergeWorktree);
   const discardWorktree = useApp((state) => state.discardWorktree);
 
+  const [worktreeStatus, setWorktreeStatus] = useState<WorktreeStatus | null>(null);
+  const [loadingWorktreeStatus, setLoadingWorktreeStatus] = useState(false);
+  const [worktreeStatusError, setWorktreeStatusError] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const statusReqRef = useRef(0);
+
   const activeSession = sessions.find((item) => item.id === activeSessionId) ?? null;
   const activeProject = projects.find((item) => item.id === activeProjectId) ?? null;
   const folders = activeProject?.folders ?? [];
   const primaryFolder = folders[0] ? folderBasename(folders[0]) : null;
   const extraFolders = folders.length > 1 ? folders.length - 1 : 0;
+
+  useEffect(() => {
+    statusReqRef.current += 1;
+    setWorktreeStatus(null);
+    setLoadingWorktreeStatus(false);
+    setWorktreeStatusError(false);
+    setConfirmingDiscard(false);
+  }, [activeSession?.id, activeSession?.worktreeBranch]);
+
+  const handleWorktreeMenuOpen = (open: boolean) => {
+    setConfirmingDiscard(false);
+    if (!open || !activeSession?.id || !activeSession.worktreeBranch) return;
+    const seq = ++statusReqRef.current;
+    setLoadingWorktreeStatus(true);
+    setWorktreeStatusError(false);
+    void api
+      .getSessionWorktreeStatus(activeSession.id)
+      .then((status) => {
+        if (statusReqRef.current !== seq) return;
+        setWorktreeStatus(status);
+      })
+      .catch(() => {
+        if (statusReqRef.current !== seq) return;
+        setWorktreeStatus(null);
+        setWorktreeStatusError(true);
+      })
+      .finally(() => {
+        if (statusReqRef.current === seq) {
+          setLoadingWorktreeStatus(false);
+        }
+      });
+  };
 
   const switchProject = async (targetProjectId: string | null) => {
     if (targetProjectId === activeProjectId) return;
@@ -264,11 +316,12 @@ export function ComposerContextBar({ busy }: { busy: boolean }) {
 
       {activeProject && folders.length > 0 && activeSession ? (
         activeSession.worktreeBranch ? (
-          <DropdownMenu>
+          <DropdownMenu onOpenChange={handleWorktreeMenuOpen}>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
                 disabled={busy}
+                data-testid="composer-worktree-menu"
                 title={activeSession.worktreePath ?? activeSession.worktreeBranch}
                 className="flex h-7 max-w-[14rem] items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2 text-xs font-medium text-foreground transition-colors hover:bg-primary/15 disabled:opacity-50"
               >
@@ -277,23 +330,110 @@ export function ComposerContextBar({ busy }: { busy: boolean }) {
                 <ChevronDown className="size-3 shrink-0 opacity-60" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" side="top" className="w-[16rem]">
-              <DropdownMenuLabel>{t("composer.worktree.menuTitle")}</DropdownMenuLabel>
+            <DropdownMenuContent align="start" side="top" className="w-[21rem]">
+              <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                <span>{t("composer.worktree.menuTitle")}</span>
+                {worktreeStatus?.baseBranch && worktreeStatus.baseBranch !== "HEAD" ? (
+                  <span className="truncate font-mono text-xs font-normal text-muted-foreground">
+                    → {worktreeStatus.baseBranch}
+                  </span>
+                ) : null}
+              </DropdownMenuLabel>
+              <div
+                data-testid="worktree-status-summary"
+                className="px-2 pb-2 pt-0.5 text-xs text-muted-foreground"
+              >
+                {loadingWorktreeStatus ? (
+                  <div className="flex items-center gap-1.5 text-muted-foreground/80">
+                    <Loader2 className="size-3 animate-spin" />
+                    <span>{t("composer.worktree.loadingStatus")}</span>
+                  </div>
+                ) : worktreeStatusError || !worktreeStatus ? (
+                  <div className="text-muted-foreground/70">
+                    {t("composer.worktree.statusUnavailable")}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {worktreeStatus.aheadCommits > 0 ? (
+                        <span className="rounded bg-primary/12 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                          {t("composer.worktree.ahead", { count: worktreeStatus.aheadCommits })}
+                        </span>
+                      ) : null}
+                      {worktreeStatus.dirtyFiles.length > 0 ? (
+                        <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                          {t("composer.worktree.dirtyCount", {
+                            count: worktreeStatus.dirtyFiles.length,
+                          })}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground/80">
+                          {t("composer.worktree.clean")}
+                        </span>
+                      )}
+                    </div>
+                    {worktreeStatus.dirtyFiles.length > 0 ? (
+                      <div className="max-h-24 overflow-y-auto rounded-md border border-border/70 bg-muted/40 px-2 py-1 font-mono text-xs text-foreground/85">
+                        {worktreeStatus.dirtyFiles
+                          .slice(0, MAX_WORKTREE_PREVIEW_FILES)
+                          .map((entry) => (
+                            <div key={entry} className="truncate" title={entry}>
+                              {entry}
+                            </div>
+                          ))}
+                        {worktreeStatus.dirtyFiles.length > MAX_WORKTREE_PREVIEW_FILES ? (
+                          <div className="text-muted-foreground">
+                            {t("composer.worktree.moreFiles", {
+                              count:
+                                worktreeStatus.dirtyFiles.length - MAX_WORKTREE_PREVIEW_FILES,
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {diffStatSummary(worktreeStatus.diffStat) ? (
+                      <div className="truncate font-mono text-xs text-muted-foreground/80">
+                        {diffStatSummary(worktreeStatus.diffStat)}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={busy}
                 onSelect={() => void mergeWorktree()}
                 className="gap-2"
               >
                 <GitMerge className="size-3.5 shrink-0 text-muted-foreground" />
-                <span>{t("composer.worktree.merge")}</span>
+                <span>
+                  {worktreeStatus?.baseBranch && worktreeStatus.baseBranch !== "HEAD"
+                    ? t("composer.worktree.mergeInto", { branch: worktreeStatus.baseBranch })
+                    : t("composer.worktree.merge")}
+                </span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={busy}
-                onSelect={() => void discardWorktree()}
-                className="gap-2 text-destructive focus:text-destructive"
+                onSelect={(event) => {
+                  if (!confirmingDiscard) {
+                    event.preventDefault();
+                    setConfirmingDiscard(true);
+                    return;
+                  }
+                  setConfirmingDiscard(false);
+                  void discardWorktree();
+                }}
+                className={cn(
+                  "gap-2 text-destructive focus:text-destructive",
+                  confirmingDiscard && "bg-destructive/15 font-medium",
+                )}
               >
                 <Trash2 className="size-3.5 shrink-0" />
-                <span>{t("composer.worktree.discard")}</span>
+                <span>
+                  {confirmingDiscard
+                    ? t("composer.worktree.confirmDiscard")
+                    : t("composer.worktree.discard")}
+                </span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
