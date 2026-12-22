@@ -884,12 +884,20 @@ export type UpsertScheduledJobInput = {
   enabled?: boolean;
 };
 
-export type UpdateCheckResult = {
+export type AppUpdateInfo = {
   currentVersion: string;
-  latestVersion?: string | null;
-  updateAvailable: boolean;
-  releaseUrl?: string | null;
+  available: boolean;
+  version?: string | null;
   notes?: string | null;
+  pubDate?: string | null;
+};
+
+export type AppUpdateProgress = {
+  stage: "downloading" | "installing" | "ready";
+  version: string;
+  downloaded: number;
+  total?: number | null;
+  percent?: number | null;
 };
 
 export type BundleExportSummary = {

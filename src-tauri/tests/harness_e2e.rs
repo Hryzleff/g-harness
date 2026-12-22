@@ -421,6 +421,7 @@ impl TestEnv {
             pool,
             bg_tasks,
             oauth: Arc::new(g_harness_lib::test_support::OAuthManager::default()),
+            pending_update: Arc::new(g_harness_lib::test_support::PendingUpdate::default()),
             config_dir: config_dir.clone(),
             runtime_dir: runtime_dir.clone(),
         });

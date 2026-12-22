@@ -58,6 +58,10 @@ const mocks = vi.hoisted(() => ({
   setDefaultModel: vi.fn(),
   applyLearningProposal: vi.fn(),
   onPiEvents: vi.fn(),
+  checkAppUpdate: vi.fn(),
+  installAppUpdate: vi.fn(),
+  restartApp: vi.fn(),
+  onAppUpdateProgress: vi.fn(),
   describeAttachments: vi.fn(),
   isOversizedImage: (file: Attachment) =>
     /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name) && file.size > 10 * 1024 * 1024,
@@ -279,6 +283,17 @@ beforeEach(() => {
     appliedProposals: {},
     uiScale: 1,
     uiLocale: "en",
+    appUpdate: {
+      status: "idle",
+      currentVersion: null,
+      version: null,
+      notes: null,
+      pubDate: null,
+      downloaded: 0,
+      total: null,
+      percent: null,
+      error: null,
+    },
   });
 });
 
@@ -2247,5 +2262,99 @@ describe("jumpToMessage from search", () => {
 
     useApp.getState().clearPendingScrollMessage();
     expect(useApp.getState().pendingScrollMessageId).toBeNull();
+  });
+});
+
+describe("app auto-updater", () => {
+  it("silences errors on background checks but surfaces them on manual checks", async () => {
+    mocks.checkAppUpdate.mockRejectedValue(new Error("offline"));
+
+    await useApp.getState().checkAppUpdate({ silent: true });
+    expect(useApp.getState().appUpdate.status).toBe("idle");
+    expect(useApp.getState().appUpdate.error).toBeNull();
+
+    await useApp.getState().checkAppUpdate({ silent: false });
+    expect(useApp.getState().appUpdate.status).toBe("error");
+    expect(useApp.getState().appUpdate.error).toBe("offline");
+  });
+
+  it("transitions available -> ready on install and restores available on install error", async () => {
+    mocks.checkAppUpdate.mockResolvedValue({
+      available: true,
+      currentVersion: "0.2.0",
+      version: "0.3.0",
+      notes: "Signed release notes",
+      pubDate: "2026-12-22T00:00:00Z",
+    });
+
+    await useApp.getState().checkAppUpdate({ silent: false });
+    expect(useApp.getState().appUpdate).toMatchObject({
+      status: "available",
+      currentVersion: "0.2.0",
+      version: "0.3.0",
+      notes: "Signed release notes",
+    });
+
+    mocks.installAppUpdate.mockRejectedValueOnce(new Error("network drop"));
+    await useApp.getState().installAppUpdate();
+    expect(useApp.getState().appUpdate.status).toBe("available");
+    expect(useApp.getState().appUpdate.error).toBe("network drop");
+
+    mocks.installAppUpdate.mockResolvedValueOnce({
+      available: true,
+      currentVersion: "0.2.0",
+      version: "0.3.0",
+      notes: "Signed release notes",
+    });
+    await useApp.getState().installAppUpdate();
+    expect(useApp.getState().appUpdate).toMatchObject({
+      status: "ready",
+      version: "0.3.0",
+      percent: 100,
+      error: null,
+    });
+  });
+
+  it("refuses install and restart while any session turn or approval is active", async () => {
+    useApp.setState({
+      appUpdate: {
+        status: "available",
+        currentVersion: "0.2.0",
+        version: "0.3.0",
+        notes: null,
+        pubDate: null,
+        downloaded: 0,
+        total: null,
+        percent: null,
+        error: null,
+      },
+      runStates: {
+        a: { ...emptyRun(), status: "streaming", active: true },
+      },
+    });
+
+    expect(useApp.getState().hasAnyBusySession()).toBe(true);
+    await useApp.getState().installAppUpdate();
+    expect(mocks.installAppUpdate).not.toHaveBeenCalled();
+
+    useApp.setState({
+      appUpdate: { ...useApp.getState().appUpdate, status: "ready" },
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: false,
+          approvals: [approvalA],
+        },
+      },
+    });
+    expect(useApp.getState().hasAnyBusySession()).toBe(true);
+    await useApp.getState().restartToApplyUpdate();
+    expect(mocks.restartApp).not.toHaveBeenCalled();
+
+    useApp.setState({ runStates: {} });
+    mocks.restartApp.mockResolvedValue(undefined);
+    await useApp.getState().restartToApplyUpdate();
+    expect(mocks.restartApp).toHaveBeenCalledTimes(1);
   });
 });

@@ -813,6 +813,15 @@ export async function onBgTaskEvent(handler: (event: BgTaskEvent) => void): Prom
   return listen<BgTaskEvent>("bg-task-event", (event) => handler(event.payload));
 }
 
+export async function onAppUpdateProgress(
+  handler: (event: import("./types").AppUpdateProgress) => void,
+): Promise<() => void> {
+  requireTauri();
+  return listen<import("./types").AppUpdateProgress>("app-update-progress", (event) =>
+    handler(event.payload),
+  );
+}
+
 function extensionOf(name: string): string {
   const parts = name.split(".");
   return parts.length > 1 ? parts.pop()!.toLowerCase() : "file";
@@ -907,8 +916,9 @@ export async function pickAttachments(): Promise<Attachment[]> {
  * explicitly instead of silently attaching an empty entry.
  */
 export type {
+  AppUpdateInfo,
+  AppUpdateProgress,
   ScheduledJob,
-  UpdateCheckResult,
   UpsertScheduledJobInput,
 } from "./types";
 
@@ -944,8 +954,16 @@ export async function runScheduledJobNow(id: string): Promise<BackgroundTask> {
   return call<BackgroundTask>("run_scheduled_job_now", { id });
 }
 
-export async function checkForUpdates(): Promise<import("./types").UpdateCheckResult> {
-  return call<import("./types").UpdateCheckResult>("check_for_updates");
+export async function checkAppUpdate(): Promise<import("./types").AppUpdateInfo> {
+  return call<import("./types").AppUpdateInfo>("check_app_update");
+}
+
+export async function installAppUpdate(): Promise<import("./types").AppUpdateInfo> {
+  return call<import("./types").AppUpdateInfo>("install_app_update");
+}
+
+export async function restartApp(): Promise<void> {
+  await call<void>("restart_app");
 }
 
 export async function pickJsonSaveFile(defaultName: string): Promise<string | null> {

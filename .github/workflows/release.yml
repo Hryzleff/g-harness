@@ -121,6 +121,7 @@ jobs:
             The standalone `pi` runtime is bundled inside the installer — no Node.js or manual CLI setup is required (set `PI_BIN` only if you want to override it with a custom binary). On macOS the build is not notarized, so the first launch needs right-click → Open.
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
           args: ${{ matrix.args }}
 
   build-dmg:

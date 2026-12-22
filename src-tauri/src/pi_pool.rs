@@ -937,6 +937,13 @@ impl PiPool {
         self.busy_reason(session_id).is_some()
     }
 
+    /// Returns `true` when any live session currently has a streaming turn or compaction.
+    pub fn has_any_busy(&self) -> bool {
+        self.live_session_ids()
+            .into_iter()
+            .any(|id| self.is_busy(&id))
+    }
+
     /// The reason [`Self::is_busy`] holds, if it does. A compaction counts as
     /// busy: pi is rewriting the session and must not get a second command.
     pub fn busy_reason(&self, session_id: &str) -> Option<&'static str> {

@@ -1,14 +1,12 @@
-import { ClipboardList, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { ArrowDownCircle, ClipboardList, Loader2, RefreshCw, RotateCw } from "lucide-react";
 import pkg from "../../../../package.json";
 import { Card, PathRow, SettingRow } from "@/components/panels/settings/shared";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import type { useApp } from "@/lib/store";
-import type { AuditEvent, UpdateCheckResult } from "@/lib/types";
+import { useApp } from "@/lib/store";
+import type { AuditEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function RuntimeSection({
@@ -29,22 +27,16 @@ export function RuntimeSection({
   onWarmSpare: (enabled: boolean) => void;
 }) {
   const { t, locale } = useT();
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
+  const appUpdate = useApp((state) => state.appUpdate);
+  const checkAppUpdate = useApp((state) => state.checkAppUpdate);
+  const installAppUpdate = useApp((state) => state.installAppUpdate);
+  const restartToApplyUpdate = useApp((state) => state.restartToApplyUpdate);
+  const anyBusy = useApp((state) => state.hasAnyBusySession());
 
-  const onCheckUpdates = async () => {
-    setCheckingUpdates(true);
-    setUpdateError(null);
-    try {
-      const res = await api.checkForUpdates();
-      setUpdateInfo(res);
-    } catch (error) {
-      setUpdateError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setCheckingUpdates(false);
-    }
-  };
+  const checkingUpdates = appUpdate.status === "checking";
+  const installingUpdates =
+    appUpdate.status === "downloading" || appUpdate.status === "installing";
+  const cleanVersion = (appUpdate.version ?? "").replace(/^v/i, "");
 
   return (
     <>
@@ -129,8 +121,8 @@ export function RuntimeSection({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => void onCheckUpdates()}
-            disabled={checkingUpdates}
+            onClick={() => void checkAppUpdate({ silent: false })}
+            disabled={checkingUpdates || installingUpdates}
           >
             <RefreshCw className={cn("size-3.5", checkingUpdates && "animate-spin")} />
             {checkingUpdates
@@ -139,43 +131,89 @@ export function RuntimeSection({
           </Button>
         }
       >
-        <div className="space-y-2 text-xs">
-          {updateInfo ? (
-            updateInfo.updateAvailable ? (
-              <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
-                <div className="font-medium text-foreground">
-                  {t("settings.runtime.updates.available", {
-                    latest: updateInfo.latestVersion ?? "",
-                  })}
-                </div>
-                {updateInfo.notes ? (
-                  <p className="whitespace-pre-wrap text-[0.75rem] text-muted-foreground">
-                    {updateInfo.notes}
-                  </p>
-                ) : null}
-                {updateInfo.releaseUrl ? (
-                  <a
-                    href={updateInfo.releaseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex text-xs font-medium text-primary underline underline-offset-4"
-                  >
-                    {t("settings.runtime.updates.openRelease")}
-                  </a>
-                ) : null}
+        <div className="space-y-2.5 text-xs">
+          {appUpdate.status === "available" && cleanVersion ? (
+            <div className="space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  {t("settings.runtime.updates.available", { latest: cleanVersion })}
+                </span>
+                <Button
+                  size="sm"
+                  disabled={anyBusy}
+                  title={anyBusy ? t("update.busyGuard") : undefined}
+                  onClick={() => void installAppUpdate()}
+                >
+                  <ArrowDownCircle className="size-3.5" />
+                  {t("update.installNow", { version: cleanVersion })}
+                </Button>
               </div>
-            ) : (
-              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-foreground">
-                {t("settings.runtime.updates.upToDate", { version: updateInfo.currentVersion })}
-              </div>
-            )
-          ) : null}
-          {updateError ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">
-              {updateError}
+              {appUpdate.notes ? (
+                <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                  {appUpdate.notes}
+                </p>
+              ) : null}
             </div>
           ) : null}
-          {!updateInfo && !updateError ? (
+
+          {installingUpdates ? (
+            <div className="space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+              <div className="flex items-center gap-2 font-mono text-xs tabular-nums text-foreground">
+                <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+                <span>
+                  {appUpdate.status === "installing"
+                    ? t("update.installing", { version: cleanVersion })
+                    : appUpdate.percent != null
+                      ? t("update.downloading", {
+                          version: cleanVersion,
+                          percent: appUpdate.percent,
+                        })
+                      : t("update.downloadingUnknown", { version: cleanVersion })}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-foreground/75 transition-all duration-150"
+                  style={{
+                    width: `${appUpdate.status === "installing" ? 100 : (appUpdate.percent ?? 20)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {appUpdate.status === "ready" && cleanVersion ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-success/35 bg-success/10 p-3">
+              <span className="text-foreground">
+                {t("update.readyNote", { version: cleanVersion })}
+              </span>
+              <Button
+                size="sm"
+                disabled={anyBusy}
+                title={anyBusy ? t("update.busyGuard") : undefined}
+                onClick={() => void restartToApplyUpdate()}
+              >
+                <RotateCw className="size-3.5" />
+                {t("update.restart", { version: cleanVersion })}
+              </Button>
+            </div>
+          ) : null}
+
+          {appUpdate.status === "up-to-date" ? (
+            <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-foreground">
+              {t("settings.runtime.updates.upToDate", {
+                version: appUpdate.currentVersion ?? pkg.version,
+              })}
+            </div>
+          ) : null}
+
+          {appUpdate.error ? (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">
+              {appUpdate.error}
+            </div>
+          ) : null}
+
+          {appUpdate.status === "idle" || appUpdate.status === "checking" ? (
             <div className="text-muted-foreground">
               {t("settings.runtime.updates.currentVersion")}:{" "}
               <span className="font-mono text-foreground">v{pkg.version}</span>

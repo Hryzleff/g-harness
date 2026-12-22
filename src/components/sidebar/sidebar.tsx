@@ -1,13 +1,16 @@
 import {
+  ArrowDownCircle,
   Check,
   ChevronRight,
   Folder,
   FolderInput,
+  Loader2,
   MoreHorizontal,
   Pin,
   PinOff,
   Plus,
   Plug,
+  RotateCw,
   Search,
   Settings,
   Settings2,
@@ -68,6 +71,10 @@ export function Sidebar() {
   const sidebarWidth = useApp((state) => state.sidebarWidth);
   const viewportWidth = useApp((state) => state.viewportWidth);
   const setSidebarWidth = useApp((state) => state.setSidebarWidth);
+  const appUpdate = useApp((state) => state.appUpdate);
+  const installAppUpdate = useApp((state) => state.installAppUpdate);
+  const restartToApplyUpdate = useApp((state) => state.restartToApplyUpdate);
+  const anyBusy = useApp((state) => state.hasAnyBusySession());
   // The stored width is the user's preference; the viewport caps what is drawn.
   const width = clampSidebarWidth(sidebarWidth, viewportWidth);
 
@@ -370,6 +377,14 @@ export function Sidebar() {
       </div>
 
       <div className="space-y-0.5 border-t border-sidebar-border px-2 py-2">
+        <UpdateFooterAction
+          status={appUpdate.status}
+          version={appUpdate.version}
+          percent={appUpdate.percent}
+          busy={anyBusy}
+          onInstall={() => void installAppUpdate()}
+          onRestart={() => void restartToApplyUpdate()}
+        />
         <QuickAction
           icon={<Plug className="size-3.5" />}
           label={t("sidebar.mcpConnectors")}
@@ -763,6 +778,93 @@ function McpFilterMenu({
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function UpdateFooterAction({
+  status,
+  version,
+  percent,
+  busy,
+  onInstall,
+  onRestart,
+}: {
+  status: ReturnType<typeof useApp.getState>["appUpdate"]["status"];
+  version: string | null;
+  percent: number | null;
+  busy: boolean;
+  onInstall: () => void;
+  onRestart: () => void;
+}) {
+  const { t } = useT();
+  if (
+    status !== "available" &&
+    status !== "downloading" &&
+    status !== "installing" &&
+    status !== "ready"
+  ) {
+    return null;
+  }
+  const cleanVersion = (version ?? "").replace(/^v/i, "");
+
+  if (status === "downloading" || status === "installing") {
+    const label =
+      status === "installing"
+        ? t("update.installing", { version: cleanVersion })
+        : percent != null
+          ? t("update.downloading", { version: cleanVersion, percent })
+          : t("update.downloadingUnknown", { version: cleanVersion });
+    return (
+      <div
+        data-testid="sidebar-update-progress"
+        className="mb-1 rounded-md border border-border/70 bg-card/60 px-2.5 py-2"
+      >
+        <div className="flex items-center gap-2 text-xs text-foreground/90">
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate font-mono tabular-nums">{label}</span>
+        </div>
+        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            className="h-full rounded-full bg-foreground/75 transition-all duration-150"
+            style={{ width: `${status === "installing" ? 100 : (percent ?? 20)}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (status === "ready") {
+    return (
+      <button
+        type="button"
+        data-testid="sidebar-update-restart"
+        disabled={busy}
+        title={busy ? t("update.busyGuard") : undefined}
+        onClick={onRestart}
+        className="mb-1 flex w-full items-center gap-2 rounded-md bg-primary px-2.5 py-1.5 text-left text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+      >
+        <RotateCw className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {t("update.restart", { version: cleanVersion })}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="sidebar-update-available"
+      disabled={busy}
+      title={busy ? t("update.busyGuard") : undefined}
+      onClick={onInstall}
+      className="mb-1 flex w-full items-center gap-2 rounded-md border border-foreground/20 bg-card/75 px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-sidebar-accent disabled:opacity-50"
+    >
+      <ArrowDownCircle className="size-3.5 shrink-0 text-success" />
+      <span className="min-w-0 flex-1 truncate">
+        {t("update.button", { version: cleanVersion })}
+      </span>
+    </button>
   );
 }
 

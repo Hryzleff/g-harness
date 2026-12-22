@@ -37,6 +37,7 @@ mod shell_env;
 mod skills;
 mod slash;
 mod smart_dlp;
+mod updater;
 mod worktree;
 
 use std::path::PathBuf;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub pool: Arc<PiPool>,
     pub bg_tasks: Arc<bg_tasks::BgTaskManager>,
     pub oauth: Arc<oauth::OAuthManager>,
+    pub pending_update: Arc<updater::PendingUpdate>,
     pub config_dir: PathBuf,
     pub runtime_dir: PathBuf,
 }
@@ -62,6 +64,7 @@ pub struct AppState {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = match std::env::var("G_HARNESS_CONFIG_DIR") {
                 Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
@@ -102,6 +105,7 @@ pub fn run() {
                 pool: Arc::new(pool),
                 bg_tasks,
                 oauth: Arc::new(oauth::OAuthManager::default()),
+                pending_update: Arc::new(updater::PendingUpdate::default()),
                 config_dir: data_dir,
                 runtime_dir,
             });
@@ -231,7 +235,9 @@ pub fn run() {
             commands::upsert_scheduled_job,
             commands::delete_scheduled_job,
             commands::run_scheduled_job_now,
-            commands::check_for_updates,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::restart_app,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the G Harness app");
@@ -276,4 +282,5 @@ pub mod test_support {
     pub use crate::pi_pool::PiPool;
     pub use crate::sandbox::{build as build_sandbox, update_execution_mode, SandboxPaths};
     pub use crate::slash::list as list_slash_commands;
+    pub use crate::updater::PendingUpdate;
 }

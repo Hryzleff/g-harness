@@ -57,6 +57,7 @@ fn test_state(db: Db) -> AppState {
         pool: Arc::new(pi_pool::PiPool::new()),
         bg_tasks,
         oauth: Arc::new(crate::oauth::OAuthManager::default()),
+        pending_update: Arc::new(crate::updater::PendingUpdate::default()),
         config_dir: config_dir.clone(),
         runtime_dir: config_dir,
     }

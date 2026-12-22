@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import { emptyRun } from "@/lib/session-runs";
 import { useApp } from "@/lib/store";
 import type { McpServer, Project, Session } from "@/lib/types";
 import { Sidebar } from "./sidebar";
@@ -156,5 +157,98 @@ describe("Sidebar logic", () => {
       resetBtn?.click();
     });
     expect(setFilterMcp).toHaveBeenCalledWith(null);
+  });
+
+  it("renders sidebar auto-updater actions across available, downloading, ready, and busy states", () => {
+    const installAppUpdate = vi.fn().mockResolvedValue(undefined);
+    const restartToApplyUpdate = vi.fn().mockResolvedValue(undefined);
+    const baseUpdate = {
+      status: "idle" as const,
+      currentVersion: "0.2.0",
+      version: null,
+      notes: null,
+      pubDate: null,
+      downloaded: 0,
+      total: null,
+      percent: null,
+      error: null,
+    };
+
+    useApp.setState({
+      appUpdate: baseUpdate,
+      runStates: {},
+      installAppUpdate,
+      restartToApplyUpdate,
+    });
+
+    act(() => {
+      root.render(<Sidebar />);
+    });
+    expect(container.querySelector('[data-testid="sidebar-update-available"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-update-progress"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-update-restart"]')).toBeNull();
+
+    // Available -> clickable when idle.
+    act(() => {
+      useApp.setState({
+        appUpdate: { ...baseUpdate, status: "available", version: "0.3.0" },
+      });
+    });
+    const availableBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-update-available"]',
+    );
+    expect(availableBtn).not.toBeNull();
+    expect(availableBtn?.textContent).toContain("Update to v0.3.0");
+    expect(availableBtn?.disabled).toBe(false);
+    act(() => {
+      availableBtn?.click();
+    });
+    expect(installAppUpdate).toHaveBeenCalledTimes(1);
+
+    // Busy session disables clicking.
+    act(() => {
+      useApp.setState({
+        runStates: { "ses-1": { ...emptyRun(), status: "streaming", active: true } },
+      });
+    });
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-update-available"]')
+        ?.disabled,
+    ).toBe(true);
+
+    // Downloading shows percentage progress.
+    act(() => {
+      useApp.setState({
+        runStates: {},
+        appUpdate: {
+          ...baseUpdate,
+          status: "downloading",
+          version: "0.3.0",
+          downloaded: 420,
+          total: 1000,
+          percent: 42,
+        },
+      });
+    });
+    const progressEl = container.querySelector('[data-testid="sidebar-update-progress"]');
+    expect(progressEl).not.toBeNull();
+    expect(progressEl?.textContent).toContain("42%");
+
+    // Ready shows restart action and invokes restartToApplyUpdate.
+    act(() => {
+      useApp.setState({
+        appUpdate: { ...baseUpdate, status: "ready", version: "0.3.0", percent: 100 },
+      });
+    });
+    const restartBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-update-restart"]',
+    );
+    expect(restartBtn).not.toBeNull();
+    expect(restartBtn?.textContent).toContain("Restart to apply v0.3.0");
+    expect(restartBtn?.disabled).toBe(false);
+    act(() => {
+      restartBtn?.click();
+    });
+    expect(restartToApplyUpdate).toHaveBeenCalledTimes(1);
   });
 });

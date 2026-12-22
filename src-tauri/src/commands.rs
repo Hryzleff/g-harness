@@ -4143,14 +4143,47 @@ pub fn run_scheduled_job_now(
 }
 
 #[tauri::command]
-pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, AppError> {
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::updater::AppUpdateInfo, AppError> {
     let proxy = state.db.get_proxy_config()?;
-    crate::connections::check_github_release(
-        "Hryzleff/g-harness",
-        env!("CARGO_PKG_VERSION"),
+    crate::updater::check(
+        &app,
         &proxy,
+        &state.pending_update,
+        state.pool.clone(),
+        state.bg_tasks.clone(),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::updater::AppUpdateInfo, AppError> {
+    let info =
+        crate::updater::download_and_install(&app, &state.pending_update, &state.pool).await?;
+    let _ = state.db.log_audit(
+        None,
+        None,
+        "app_update_installed",
+        info.version.as_deref().unwrap_or("unknown"),
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.pool.has_any_busy() {
+        return Err(AppError::Other(
+            "Wait for active agent turns to finish before restarting".into(),
+        ));
+    }
+    state.bg_tasks.kill_all();
+    state.pool.drop_all();
+    app.restart();
 }
 
 #[cfg(test)]

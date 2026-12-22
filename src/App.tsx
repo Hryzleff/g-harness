@@ -13,6 +13,7 @@ import { TemplatesPanel } from "@/components/panels/templates-panel";
 import { Sidebar } from "@/components/sidebar/sidebar";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { isTauri } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { stepUiScale, UI_SCALE_STEP } from "@/lib/types";
@@ -32,6 +33,7 @@ export default function App() {
   const closeExportChat = useApp((state) => state.closeExportChat);
   const setUiScale = useApp((state) => state.setUiScale);
   const setViewportWidth = useApp((state) => state.setViewportWidth);
+  const checkAppUpdate = useApp((state) => state.checkAppUpdate);
   // Hotkey presses can arrive faster than the backend commits, so the target
   // lives in a ref that is advanced synchronously before the async write.
   const scaleTarget = useRef(uiScale);
@@ -40,6 +42,25 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  // Silent background check shortly after launch and every 4 hours so a new
+  // signed release surfaces an inline "Update" button without interrupting work.
+  useEffect(() => {
+    if (!ready || !isTauri) return;
+    const initial = window.setTimeout(() => {
+      void checkAppUpdate({ silent: true });
+    }, 5_000);
+    const periodic = window.setInterval(
+      () => {
+        void checkAppUpdate({ silent: true });
+      },
+      4 * 60 * 60 * 1000,
+    );
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(periodic);
+    };
+  }, [ready, checkAppUpdate]);
 
   // Both side panels are clamped against the window: a resize has to reach the
   // store, or a wide drawer left over from a big window would squeeze the chat

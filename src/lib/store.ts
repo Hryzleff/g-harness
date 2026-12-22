@@ -206,6 +206,40 @@ export type SideQuestionComposer = {
   draft: string;
 } | null;
 
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "ready"
+  | "error";
+
+export type AppUpdateState = {
+  status: AppUpdateStatus;
+  currentVersion: string | null;
+  version: string | null;
+  notes: string | null;
+  pubDate: string | null;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+  error: string | null;
+};
+
+const initialAppUpdate: AppUpdateState = {
+  status: "idle",
+  currentVersion: null,
+  version: null,
+  notes: null,
+  pubDate: null,
+  downloaded: 0,
+  total: null,
+  percent: null,
+  error: null,
+};
+
 type AppStore = {
   ready: boolean;
   bootError: string | null;
@@ -305,9 +339,14 @@ type AppStore = {
   commandPaletteOpen: boolean;
   pendingScrollMessageId: string | null;
   exportChatSessionId: string | null;
+  appUpdate: AppUpdateState;
   theme: Theme;
 
   init: () => Promise<void>;
+  hasAnyBusySession: () => boolean;
+  checkAppUpdate: (options?: { silent?: boolean }) => Promise<void>;
+  installAppUpdate: () => Promise<void>;
+  restartToApplyUpdate: () => Promise<void>;
   selectSession: (id: string) => Promise<void>;
   jumpToMessage: (sessionId: string, messageId: string) => Promise<void>;
   clearPendingScrollMessage: () => void;
@@ -489,6 +528,7 @@ let unsubscribe: (() => void) | null = null;
 let unsubscribeVault: (() => void) | null = null;
 let unsubscribeBgTasks: (() => void) | null = null;
 let unsubscribeCheckpoints: (() => void) | null = null;
+let unsubscribeAppUpdate: (() => void) | null = null;
 let initializing = false;
 
 function notifyDesktop(title: string, body: string, enabled: boolean): void {
@@ -690,6 +730,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   commandPaletteOpen: false,
   pendingScrollMessageId: null,
   exportChatSessionId: null,
+  appUpdate: initialAppUpdate,
   theme: initialTheme(),
 
   init: async () => {
@@ -780,11 +821,139 @@ export const useApp = create<AppStore>()((set, get) => ({
           handleBgTaskEvent(event, get, set),
         );
       }
+      if (!unsubscribeAppUpdate && typeof api.onAppUpdateProgress === "function") {
+        unsubscribeAppUpdate = await api.onAppUpdateProgress((progress) => {
+          set((state) => ({
+            appUpdate: {
+              ...state.appUpdate,
+              status: progress.stage,
+              version: progress.version || state.appUpdate.version,
+              downloaded: progress.downloaded,
+              total: progress.total ?? state.appUpdate.total,
+              percent: progress.percent ?? state.appUpdate.percent,
+              error: null,
+            },
+          }));
+        });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       initializing = false;
       set({ bootError: message });
       toast.error(t("store.initError"), { description: message });
+    }
+  },
+
+  hasAnyBusySession: () => Object.values(get().runStates).some(runBusy),
+
+  checkAppUpdate: async (options) => {
+    const silent = Boolean(options?.silent);
+    const current = get().appUpdate;
+    if (
+      current.status === "downloading" ||
+      current.status === "installing" ||
+      current.status === "ready"
+    ) {
+      return;
+    }
+    if (!silent) {
+      set({
+        appUpdate: {
+          ...current,
+          status: "checking",
+          error: null,
+        },
+      });
+    }
+    try {
+      const info = await api.checkAppUpdate();
+      if (info.available && info.version) {
+        set({
+          appUpdate: {
+            status: "available",
+            currentVersion: info.currentVersion,
+            version: info.version,
+            notes: info.notes ?? null,
+            pubDate: info.pubDate ?? null,
+            downloaded: 0,
+            total: null,
+            percent: null,
+            error: null,
+          },
+        });
+      } else {
+        set((state) => ({
+          appUpdate: {
+            ...initialAppUpdate,
+            status: silent ? (state.appUpdate.status === "up-to-date" ? "up-to-date" : "idle") : "up-to-date",
+            currentVersion: info.currentVersion,
+          },
+        }));
+      }
+    } catch (error) {
+      if (silent) return;
+      const message = error instanceof Error ? error.message : String(error);
+      set((state) => ({
+        appUpdate: {
+          ...state.appUpdate,
+          status: "error",
+          error: message,
+        },
+      }));
+    }
+  },
+
+  installAppUpdate: async () => {
+    const current = get().appUpdate;
+    if (current.status === "downloading" || current.status === "installing") return;
+    if (get().hasAnyBusySession()) {
+      toast.error(t("update.busyGuard"));
+      return;
+    }
+    set({
+      appUpdate: {
+        ...current,
+        status: "downloading",
+        downloaded: 0,
+        total: null,
+        percent: 0,
+        error: null,
+      },
+    });
+    try {
+      const info = await api.installAppUpdate();
+      set((state) => ({
+        appUpdate: {
+          ...state.appUpdate,
+          status: "ready",
+          version: info.version ?? state.appUpdate.version,
+          percent: 100,
+          error: null,
+        },
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      set((state) => ({
+        appUpdate: {
+          ...state.appUpdate,
+          status: state.appUpdate.version ? "available" : "error",
+          error: message,
+        },
+      }));
+      toast.error(t("update.installError"), { description: message });
+    }
+  },
+
+  restartToApplyUpdate: async () => {
+    if (get().hasAnyBusySession()) {
+      toast.error(t("update.busyGuard"));
+      return;
+    }
+    try {
+      await api.restartApp();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(t("update.restartError"), { description: message });
     }
   },
 

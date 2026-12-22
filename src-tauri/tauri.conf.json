@@ -32,6 +32,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "Native desktop GUI harness for the pi coding agent",
@@ -53,6 +54,17 @@
     },
     "macOS": {
       "minimumSystemVersion": "11.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFCMzU2RkI4MUUzMUUwNEYKUldSUDRERWV1RzgxRy80cEZQcFNKSWd2Wm0rU1Izb0Y3bUYwZDRBS1hGcjJCTExpRVZPRitTVkUK",
+      "endpoints": [
+        "https://github.com/Hryzleff/g-harness/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

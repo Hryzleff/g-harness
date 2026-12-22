@@ -1124,16 +1124,6 @@ pub struct UpsertScheduledJobInput {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateCheckResult {
-    pub current_version: String,
-    pub latest_version: Option<String>,
-    pub update_available: bool,
-    pub release_url: Option<String>,
-    pub notes: Option<String>,
-}
-
 fn default_true() -> bool {
     true
 }

@@ -8,6 +8,14 @@ function readJson<T>(relative: string): T {
 
 const tauriConfig = readJson<{
   app: { windows: Array<Record<string, unknown>> };
+  bundle: { createUpdaterArtifacts?: boolean };
+  plugins?: {
+    updater?: {
+      pubkey?: string;
+      endpoints?: string[];
+      windows?: { installMode?: string };
+    };
+  };
 }>("../../src-tauri/tauri.conf.json");
 
 const tauriMacConfig = readJson<{
@@ -47,5 +55,16 @@ describe("platform desktop window configuration", () => {
     ]) {
       expect(capabilities.permissions).toContain(permission);
     }
+  });
+
+  it("configures signed in-app auto-updater targeting GitHub Releases latest.json", () => {
+    expect(tauriConfig.bundle.createUpdaterArtifacts).toBe(true);
+    const updater = tauriConfig.plugins?.updater;
+    expect(updater?.pubkey).toBeTypeOf("string");
+    expect((updater?.pubkey ?? "").trim().length).toBeGreaterThan(40);
+    expect(updater?.endpoints).toContain(
+      "https://github.com/Hryzleff/g-harness/releases/latest/download/latest.json",
+    );
+    expect(updater?.windows?.installMode).toBe("passive");
   });
 });
