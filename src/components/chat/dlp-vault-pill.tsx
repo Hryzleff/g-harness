@@ -53,7 +53,10 @@ export function DlpVaultPill({
       if (!wrapperRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -89,7 +92,7 @@ export function DlpVaultPill({
         aria-label={t("dlp.vault.pillTitle")}
         title={t("dlp.vault.pillTitle")}
         className={cn(
-          "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+          "flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
           showCloudView
             ? "border-warning/50 bg-warning/10 text-warning"
             : entries.length > 0

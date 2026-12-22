@@ -58,7 +58,10 @@ export function ContextUsage({
       if (!wrapperRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -103,7 +106,7 @@ export function ContextUsage({
         type="button"
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex h-8 items-center gap-1 rounded-full border border-border/70 bg-background/35 pl-1.5 pr-2 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground",
+          "flex h-7 items-center gap-1 rounded-full border border-border/70 bg-background/35 pl-1.5 pr-2 text-xs text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground",
           open && "border-primary/35 bg-accent/50 text-foreground",
           alert === "warn" && "border-warning/35 bg-warning/5 text-warning",
           alert === "critical" && "border-destructive/40 bg-destructive/5 text-destructive",

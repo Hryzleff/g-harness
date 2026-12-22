@@ -303,7 +303,7 @@ export function Composer() {
   };
 
   return (
-    <div className="shrink-0 px-6 pb-4 pt-2">
+    <div className="shrink-0 px-8 pb-4 pt-2">
       <div className="mx-auto w-full max-w-[58rem]">
         {sideQuestionComposer ? (
           <div
@@ -380,9 +380,10 @@ export function Composer() {
             </div>
           </div>
         ) : null}
-        <div className="rounded-2xl border border-border/75 bg-card/55 p-1 shadow-[0_16px_40px_-24px_rgba(0,0,0,0.35)] dark:bg-muted/20 dark:shadow-[0_18px_50px_-28px_rgba(0,0,0,0.95)]">
-          <ComposerContextBar busy={busy} />
-          <div className="relative rounded-xl border border-border bg-card backdrop-blur transition-colors focus-within:border-ring/50">
+        <div className="relative rounded-xl border border-border bg-card transition-colors focus-within:border-foreground/30">
+          <div className="rounded-t-xl border-b border-border/50 bg-muted/20 px-1 py-0.5">
+            <ComposerContextBar busy={busy} />
+          </div>
           {dragging ? (
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/35 bg-background/85 backdrop-blur-[1px]">
               <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground shadow-sm">
@@ -500,22 +501,22 @@ export function Composer() {
                 return (
                   <div
                     key={file.path}
-                    className="group flex items-center gap-1.5 rounded-md border border-border/70 bg-background/40 py-0 pl-2 pr-0.5 text-xs text-muted-foreground"
+                    className="group flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-background/50 pl-2 pr-1 text-xs text-muted-foreground"
                   >
-                    <Icon className="size-3.5 text-muted-foreground/70" />
-                    <span className="max-w-[190px] truncate text-foreground/80">{file.name}</span>
+                    <Icon className="size-3.5 shrink-0 text-muted-foreground/70" />
+                    <span className="max-w-[12rem] truncate text-foreground/85">{file.name}</span>
                     {file.size ? (
-                      <span className="font-mono text-xs text-muted-foreground/50">
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground/55">
                         {formatBytes(file.size)}
                       </span>
                     ) : null}
                     <button
                       type="button"
                       onClick={() => removeAttachment(file.path)}
-                      className="flex size-8 items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-foreground"
+                      className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
                       aria-label={t("composer.removeAttachment")}
                     >
-                      <X className="size-4" />
+                      <X className="size-3" />
                     </button>
                   </div>
                 );
@@ -578,12 +579,16 @@ export function Composer() {
                 ? t("composer.placeholder.session")
                 : t("composer.placeholder.empty")
             }
-            className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/55"
+            className="block max-h-[200px] min-h-[54px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[0.9375rem] leading-[1.7] text-foreground outline-none placeholder:text-muted-foreground/70"
           />
 
-          <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <DropdownMenu>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 pt-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <DropdownMenu
+                onOpenChange={(open) => {
+                  if (!open) setModelSearch("");
+                }}
+              >
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
@@ -592,13 +597,13 @@ export function Composer() {
                       model: activeModel || "—",
                     })}
                     title={`${activeConnection?.name ?? t("composer.model.noConnection")} · ${activeModel || "—"}`}
-                    className="flex h-8 max-w-[15rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-accent"
+                    className="flex h-7 max-w-[15rem] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-accent"
                   >
-                    <ProviderIcon id={activeIcon} className="size-4 text-foreground/80" />
+                    <ProviderIcon id={activeIcon} className="size-3.5 text-foreground/80" />
                     <span className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground/85">
                       {shortModelName(activeModel)}
                     </span>
-                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/50" />
+                    <ChevronDown className="size-3 shrink-0 text-muted-foreground/50" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-[24rem]">
@@ -609,6 +614,9 @@ export function Composer() {
                         autoFocus
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Escape") event.stopPropagation();
+                        }}
                         placeholder={t("composer.model.search")}
                         className="h-8 w-full rounded-md border border-border bg-background/40 pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
                       />
@@ -670,7 +678,7 @@ export function Composer() {
                     type="button"
                     aria-label={t("composer.thinking.aria", { level: thinkingLevel })}
                     title={t("composer.thinking.aria", { level: thinkingLevel })}
-                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <Brain className="size-3.5 text-muted-foreground/60" />
                     <span className="font-mono text-[0.75rem]">{thinkingLevel}</span>
@@ -700,16 +708,16 @@ export function Composer() {
                   <button
                     type="button"
                     aria-label={t("composer.mode.aria", { mode: currentModeLabel })}
-                    className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     {executionMode === "readonly" ? (
-                      <LockKeyhole className="size-4 text-muted-foreground" />
+                      <LockKeyhole className="size-3.5 text-muted-foreground" />
                     ) : executionMode === "manual" ? (
-                      <Hand className="size-4 text-warning/70" />
+                      <Hand className="size-3.5 text-warning/80" />
                     ) : executionMode === "auto" ? (
-                      <Zap className="size-4 text-success/80" />
+                      <Zap className="size-3.5 text-success/85" />
                     ) : (
-                      <ShieldCheck className="size-4 text-info/80" />
+                      <ShieldCheck className="size-3.5 text-info/85" />
                     )}
                     {currentModeLabel}
                   </button>
@@ -745,7 +753,7 @@ export function Composer() {
                       word: formatPlural(activeTools, chatPlurals.activeTool, locale),
                     })}
                     title={t("composer.tools.title")}
-                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <Wrench className="size-3.5" />
                     <span className="font-mono text-[0.75rem] tabular-nums">{activeTools}</span>
@@ -903,7 +911,7 @@ export function Composer() {
               </DropdownMenu>
             </div>
 
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="ml-auto flex shrink-0 items-center gap-1">
               <DlpVaultPill sessionId={activeSessionId} projectId={activeProjectId} />
               <ContextUsage
                 stats={activeSessionId ? contextStats : draftContextStats}
@@ -915,6 +923,7 @@ export function Composer() {
                 <Button
                   variant="ghost"
                   size="icon-sm"
+                  className="size-7"
                   onClick={() => void addAttachments()}
                   aria-label={t("composer.attach.label")}
                 >
@@ -924,19 +933,19 @@ export function Composer() {
               {streamingHere ? (
                 <Tooltip content={t("composer.stop")}>
                   <Button
-                    size="icon"
+                    size="icon-sm"
                     variant="secondary"
-                    className="size-9 rounded-md"
+                    className="size-7 rounded-lg"
                     onClick={() => void cancel()}
                     aria-label={t("composer.stop")}
                   >
-                    <Square className="size-4 fill-current" />
+                    <Square className="size-3.5 fill-current" />
                   </Button>
                 </Tooltip>
               ) : (
                 <Button
-                  size="icon"
-                  className="size-9 rounded-md"
+                  size="icon-sm"
+                  className="size-7 rounded-lg"
                   onClick={submit}
                   disabled={!draft.trim() || busy}
                   aria-label={t("composer.send")}
@@ -945,7 +954,6 @@ export function Composer() {
                 </Button>
               )}
             </div>
-          </div>
           </div>
         </div>
 

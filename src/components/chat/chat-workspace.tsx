@@ -299,7 +299,7 @@ export function ChatWorkspace() {
             )}
 
             {pendingApproval ? (
-              <div className="mx-auto w-full max-w-[58rem] px-6 pt-2">
+              <div className="mx-auto w-full max-w-[58rem] px-8 pt-2">
                 <div className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5">
                   <div className="flex items-start gap-2">
                     <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />

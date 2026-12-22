@@ -10,7 +10,6 @@ import {
   Loader2,
   Pencil,
   RotateCcw,
-  Square,
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -142,10 +141,28 @@ function UserMessage({
           </div>
         ) : null}
         {editing ? (
-          <div className="w-[min(36rem,72vw)] space-y-2 rounded-2xl rounded-br-md border border-primary/50 bg-card p-3">
+          <div className="w-[min(36rem,72vw)] space-y-2 rounded-xl border border-foreground/25 bg-card p-3">
             <textarea
+              autoFocus
               value={editDraft}
               onChange={(event) => setEditDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setEditing(false);
+                  setEditDraft(renderedContent);
+                  return;
+                }
+                if (
+                  event.key === "Enter" &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  void handleSaveEdit();
+                }
+              }}
               rows={3}
               className="w-full resize-y rounded-md border border-border/70 bg-background/60 px-2.5 py-2 text-sm text-foreground outline-none focus:border-ring"
             />
@@ -154,7 +171,7 @@ function UserMessage({
                 type="button"
                 onClick={() => {
                   setEditing(false);
-                  setEditDraft(message.content);
+                  setEditDraft(renderedContent);
                 }}
                 className="rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
               >
@@ -181,12 +198,12 @@ function UserMessage({
               <button
                 type="button"
                 onClick={() => {
-                  setEditDraft(message.content);
+                  setEditDraft(renderedContent);
                   setEditing(true);
                 }}
                 title={t("chat.message.edit")}
                 aria-label={t("chat.message.edit")}
-                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
               >
                 <Pencil className="size-3" />
               </button>
@@ -195,13 +212,13 @@ function UserMessage({
                 onClick={() => void forkSession(message.sessionId, message.id)}
                 title={t("chat.message.fork")}
                 aria-label={t("chat.message.fork")}
-                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                className="flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
               >
                 <GitBranch className="size-3" />
               </button>
             </>
           ) : null}
-          <span className="text-xs text-muted-foreground/50">
+          <span className="text-xs text-muted-foreground/70">
             {formatTime(message.createdAt)}
           </span>
         </div>
@@ -362,9 +379,9 @@ function AssistantMessage({
         <div className="mb-2 flex min-h-5 items-center gap-1.5 text-[0.8125rem]">
           <span className="font-medium text-foreground">G Harness</span>
           <span className="text-border">·</span>
-          <span className="truncate text-muted-foreground/70">{modelName}</span>
+          <span className="truncate text-muted-foreground/85">{modelName}</span>
           <span className="text-border">·</span>
-          <span className="shrink-0 text-muted-foreground/50">{formatTime(message.createdAt)}</span>
+          <span className="shrink-0 text-muted-foreground/70">{formatTime(message.createdAt)}</span>
 
           {streaming ? (
             <span className="ml-1 flex shrink-0 items-center gap-1 text-primary">
@@ -384,7 +401,7 @@ function AssistantMessage({
             </Badge>
           ) : null}
 
-          <div className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             {!streaming && !busy ? (
               <>
                 <button
@@ -430,7 +447,7 @@ function AssistantMessage({
 
         {message.status === "error" ? (
           <div className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-[0.8125rem] leading-relaxed text-destructive">
-            <Square className="mt-0.5 size-3.5 shrink-0" />
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{errorText}</span>
           </div>
         ) : !showBody && streaming ? (
@@ -786,16 +803,16 @@ function PlanProposalCard({
 
 function TypingDots() {
   return (
-    <div className="flex h-6 items-center gap-1">
+    <div className="flex h-6 items-center gap-1.5">
       {[0, 1, 2].map((index) => (
         <span
           key={index}
           className={cn(
-            "size-1.5 animate-bounce rounded-full bg-muted-foreground/40",
-            index === 1 && "bg-muted-foreground/55",
-            index === 2 && "bg-muted-foreground/70",
+            "size-1.5 animate-pulse-dot rounded-full bg-muted-foreground/45",
+            index === 1 && "bg-muted-foreground/60",
+            index === 2 && "bg-muted-foreground/75",
           )}
-          style={{ animationDelay: `${index * 120}ms`, animationDuration: "900ms" }}
+          style={{ animationDelay: `${index * 180}ms` }}
         />
       ))}
     </div>

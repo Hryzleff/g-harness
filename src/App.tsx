@@ -98,6 +98,9 @@ export default function App() {
       }
       if (mod && event.key.toLowerCase() === "n") {
         event.preventDefault();
+        closeCommandPalette();
+        closeExportChat();
+        closePanel();
         newChat();
         return;
       }
@@ -129,6 +132,7 @@ export default function App() {
         }
       }
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         const current = useApp.getState();
         if (current.commandPaletteOpen) {
           closeCommandPalette();

@@ -177,9 +177,12 @@ export const chatMessages = defineMessages({
     "empty.footer.localKeys": "Keys are stored locally",
     "empty.footer.mcpServers": "MCP servers",
     "empty.footer.audit": "Call audit in chat history",
-    "empty.slash.label": "slash commands:",
+    "empty.slash.label": "Commands",
+    "empty.slash.plan": "structured plan",
+    "empty.slash.oracle": "deep reasoning",
     "empty.slash.goal": "session goal",
     "empty.slash.btw": "side question",
+    "empty.slash.handoff": "fresh handoff",
     "empty.slash.learn": "save behavior",
 
     // Markdown
@@ -518,9 +521,12 @@ export const chatMessages = defineMessages({
     "empty.footer.localKeys": "Ключи хранятся локально",
     "empty.footer.mcpServers": "MCP-серверы",
     "empty.footer.audit": "Аудит вызовов — в истории чатов",
-    "empty.slash.label": "слэш-команды:",
+    "empty.slash.label": "Команды",
+    "empty.slash.plan": "план задачи",
+    "empty.slash.oracle": "глубокий разбор",
     "empty.slash.goal": "цель сессии",
     "empty.slash.btw": "побочный вопрос",
+    "empty.slash.handoff": "передача контекста",
     "empty.slash.learn": "закрепить поведение",
 
     // Markdown

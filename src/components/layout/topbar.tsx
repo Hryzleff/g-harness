@@ -1,11 +1,13 @@
-import { ChevronRight, Cpu, Download, Folder, Plug, Search, Settings, Target, X } from "lucide-react";
-import { Badge } from "@/components/reui/badge";
+import { ChevronRight, Download, Folder, Search, Target, X } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
-import { protocolShort } from "@/lib/protocols";
 import { useApp } from "@/lib/store";
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+const mod = isMac ? "⌘" : "Ctrl";
 
 export function Topbar() {
   const { t } = useT();
@@ -14,37 +16,39 @@ export function Topbar() {
   const activeProjectId = useApp((state) => state.activeProjectId);
   const projectSettingsId = useApp((state) => state.projectSettingsId);
   const projects = useApp((state) => state.projects);
-  const servers = useApp((state) => state.servers);
-  const sessionMcp = useApp((state) => state.sessionMcp);
-  const modelConnections = useApp((state) => state.modelConnections);
-  const activeModelId = useApp((state) => state.activeModelId);
-  const activeConnectionId = useApp((state) => state.activeConnectionId);
-  const openPanel = useApp((state) => state.openPanel);
   const openCommandPalette = useApp((state) => state.openCommandPalette);
   const openExportChat = useApp((state) => state.openExportChat);
   const openProjectSettings = useApp((state) => state.openProjectSettings);
+  const closeProjectSettings = useApp((state) => state.closeProjectSettings);
   const selectProject = useApp((state) => state.selectProject);
   const setDraft = useApp((state) => state.setDraft);
   const setGoal = useApp((state) => state.setGoal);
 
   const session = sessions.find((item) => item.id === activeSessionId);
   const project = projects.find((item) => item.id === activeProjectId);
-  const activeMcp = servers.filter((server) => server.enabled && sessionMcp.includes(server.id));
-  const connection =
-    modelConnections.find(
-      (item) => item.id === (session?.connectionId ?? activeConnectionId),
-    ) ?? modelConnections[0];
+
+  const handleProjectClick = () => {
+    if (projectSettingsId) {
+      closeProjectSettings();
+      return;
+    }
+    if (project) {
+      void openProjectSettings(project.id);
+    } else {
+      void selectProject(null);
+    }
+  };
 
   return (
     <header
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border/60 bg-background/70 px-4 backdrop-blur"
+      className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-border/60 bg-background px-4"
     >
       <div className="flex min-w-0 items-center gap-1.5 text-sm" data-tauri-drag-region>
         <button
           type="button"
-          onClick={() => (project ? void openProjectSettings(project.id) : void selectProject(null))}
-          className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+          onClick={handleProjectClick}
+          className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
         >
           <Folder className="size-3.5 shrink-0" />
           <span className="truncate">{project?.name ?? t("common.outsideProjects")}</span>
@@ -57,70 +61,41 @@ export function Topbar() {
         </span>
         {!projectSettingsId && session?.goal ? (
           <Tooltip content={t("topbar.goalTooltip")}>
-            <div className="ml-1 flex h-6 max-w-[21.25rem] items-center gap-1 rounded-full border border-primary/25 bg-primary/10 pl-1.5 pr-0.5 text-xs text-primary/90">
-              <Target className="size-3.5 shrink-0" />
+            <div className="ml-1.5 flex h-6 max-w-[20rem] items-center gap-1.5 rounded-md border border-border bg-muted/45 pl-2 pr-1 text-xs text-foreground/85">
+              <Target className="size-3 shrink-0 text-muted-foreground" />
               <button
                 type="button"
                 onClick={() => setDraft(`/goal ${session.goal}`)}
-                className="min-w-0 truncate text-left transition-colors hover:text-primary"
+                className="min-w-0 truncate text-left transition-colors hover:text-foreground"
               >
                 {session.goal}
               </button>
               <button
                 type="button"
                 onClick={() => void setGoal(null)}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full text-primary/60 transition-colors hover:bg-primary/15 hover:text-primary"
+                className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
                 aria-label={t("topbar.clearGoal")}
               >
-                <X className="size-4" />
+                <X className="size-3" />
               </button>
             </div>
           </Tooltip>
         ) : null}
-        {!projectSettingsId && activeMcp.length > 0 ? (
-          <Badge variant="outline" size="xs" className="ml-1 hidden gap-1 font-mono md:inline-flex">
-            <Plug className="size-3.5" />
-            {activeMcp.map((server) => server.shortName).join(" · ")}
-          </Badge>
-        ) : null}
-        {!projectSettingsId && connection ? (
-          <Tooltip
-            content={`${connection.provider} · ${connection.protocol} · ${connection.baseUrl}`}
-          >
-            <Badge variant="outline" size="xs" className="ml-1 hidden gap-1 md:inline-flex">
-              <Cpu className="size-3.5" />
-              <span className="max-w-[8.75rem] truncate">{connection.name}</span>
-              <span className="font-mono text-muted-foreground/60">
-                {session?.modelId ?? activeModelId}
-              </span>
-              <span className="rounded border border-border/60 px-1 font-mono text-xs text-muted-foreground/70">
-                {protocolShort(connection.protocol)}
-              </span>
-            </Badge>
-          </Tooltip>
-        ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Tooltip
-          content={project?.folders[0] ?? t("topbar.noWorkspaceFolder")}
-        >
-          <div className="hidden h-6 max-w-[17.5rem] items-center gap-1.5 rounded-full border border-border bg-card/40 px-2 font-mono text-xs text-muted-foreground lg:flex">
-            <Folder className="size-3.5 shrink-0 text-muted-foreground/70" />
-            <span className="truncate">{project?.folders[0] ?? "—"}</span>
-          </div>
-        </Tooltip>
-
-        <div className="mx-0.5 h-4 w-px bg-border" />
+      <div className="flex shrink-0 items-center gap-1">
         <Tooltip content={t("palette.topbarSearchTooltip")}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
+          <button
+            type="button"
             onClick={openCommandPalette}
             aria-label={t("palette.topbarSearchTooltip")}
+            className="flex h-7 items-center gap-2 rounded-md border border-border/70 bg-card/50 px-2 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-accent/60 hover:text-foreground"
           >
-            <Search className="size-4" />
-          </Button>
+            <Search className="size-3.5 shrink-0" />
+            <Kbd className="border-0 bg-transparent px-0 font-mono text-xs opacity-75">
+              {mod} K
+            </Kbd>
+          </button>
         </Tooltip>
         {!projectSettingsId && session ? (
           <Tooltip content={t("chat.export.topbarTooltip")}>
@@ -130,21 +105,11 @@ export function Topbar() {
               onClick={() => openExportChat(session.id)}
               aria-label={t("chat.export.topbarTooltip")}
             >
-              <Download className="size-4" />
+              <Download className="size-3.5" />
             </Button>
           </Tooltip>
         ) : null}
         <ThemeToggle />
-        <Tooltip content={t("topbar.settingsAndSecurity")}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => openPanel("settings")}
-            aria-label={t("topbar.settingsAndSecurity")}
-          >
-            <Settings className="size-4" />
-          </Button>
-        </Tooltip>
       </div>
     </header>
   );

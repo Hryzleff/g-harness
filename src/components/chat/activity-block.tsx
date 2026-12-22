@@ -81,7 +81,7 @@ function ActivityRow({ call, sessionId }: { call: ToolCall; sessionId: string })
             {summary || "—"}
           </span>
           {duration ? (
-            <span className="hidden shrink-0 font-mono text-xs text-muted-foreground/40 sm:inline">
+            <span className="hidden shrink-0 font-mono text-xs tabular-nums text-muted-foreground/45 sm:inline">
               {duration}
             </span>
           ) : null}
@@ -105,7 +105,7 @@ function ActivityRow({ call, sessionId }: { call: ToolCall; sessionId: string })
         ) : null}
       </div>
       {open ? (
-        <div className="ml-1.5 border-l-2 border-border/60">
+        <div className="mx-1.5 mb-1.5 mt-0.5 overflow-hidden rounded-md border border-border/55 bg-background/45">
           <ToolCallDetails call={call} />
         </div>
       ) : null}
@@ -192,17 +192,15 @@ export function ActivityBlock({
           <button
             type="button"
             data-testid="activity-toggle"
-            className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-accent/30"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/35"
           >
-            <span className="flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background/40">
-              {live ? (
-                <Loader2 className="size-3.5 animate-spin text-info" />
-              ) : errors > 0 ? (
-                <AlertTriangle className="size-3.5 text-destructive" />
-              ) : (
-                <Check className="size-3.5 text-success" />
-              )}
-            </span>
+            {live ? (
+              <Loader2 className="size-3.5 shrink-0 animate-spin text-info" />
+            ) : errors > 0 ? (
+              <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
+            ) : (
+              <Check className="size-3.5 shrink-0 text-success" />
+            )}
             <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-muted-foreground">
               {live ? (
                 <>

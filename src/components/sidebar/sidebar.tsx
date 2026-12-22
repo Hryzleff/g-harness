@@ -28,7 +28,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Kbd } from "@/components/ui/input";
 import { ConfirmActions } from "@/components/ui/inline-confirm";
 import { openContextMenu } from "@/lib/context-menu";
 import { useT } from "@/lib/i18n";
@@ -88,12 +87,20 @@ export function Sidebar() {
     });
   }, [sessions, search, filterMcp]);
 
+  const hasAnyProjectChats = activeProjectId
+    ? sessions.some((session) => session.projectId === activeProjectId)
+    : false;
+  const hasAnyStandaloneChats = sessions.some((session) => !session.projectId);
+  const hasActiveFilter = Boolean(search.trim() || filterMcp);
   const projectSessions = activeProjectId
     ? filtered.filter((session) => session.projectId === activeProjectId)
     : [];
   const pinned = projectSessions.filter((session) => session.pinned);
   const recent = projectSessions.filter((session) => !session.pinned);
   const conversations = filtered.filter((session) => !session.projectId);
+  const activeFilterServer = filterMcp
+    ? (servers.find((server) => server.id === filterMcp) ?? null)
+    : null;
   const visibleProjects = projectsExpanded ? projects : projects.slice(0, 5);
   const countFor = (project: Project) =>
     sessions.filter((session) => session.projectId === project.id).length;
@@ -127,22 +134,42 @@ export function Sidebar() {
             id="chat-search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && search) {
+                event.preventDefault();
+                event.stopPropagation();
+                setSearch("");
+              }
+            }}
             placeholder={t("sidebar.searchPlaceholder")}
-            className="h-9 w-full rounded-md border border-sidebar-border bg-transparent pl-8 pr-14 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-ring/60 focus:bg-background/40"
+            className="h-8 w-full rounded-md border border-sidebar-border bg-transparent pl-8 pr-7 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-ring/60 focus:bg-background/40"
           />
           {search ? (
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="absolute right-8 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label={t("sidebar.resetFilter")}
+              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <X className="size-3.5" />
             </button>
           ) : null}
-          <Kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs opacity-70">
-            {mod} K
-          </Kbd>
         </div>
+        {activeFilterServer ? (
+          <div className="mt-1.5 flex items-center justify-between gap-1.5 rounded-md border border-border/70 bg-background/50 px-2 py-1 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Plug className="size-3 shrink-0" />
+              <span className="truncate font-mono">{activeFilterServer.shortName}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setFilterMcp(null)}
+              className="shrink-0 text-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
+            >
+              {t("sidebar.resetFilter")}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="px-3 pb-2 pt-2">
@@ -159,7 +186,7 @@ export function Sidebar() {
             {t("sidebar.projects")}
           </span>
           <div className="flex items-center gap-0.5">
-            <span className="font-mono text-xs text-muted-foreground/40">{projects.length}</span>
+            <span className="font-mono text-xs tabular-nums text-muted-foreground/65">{projects.length}</span>
             <button
               type="button"
               onClick={() => setProjectFormOpen((value) => !value)}
@@ -179,7 +206,11 @@ export function Sidebar() {
               onChange={(event) => setProjectName(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") submitProject();
-                if (event.key === "Escape") setProjectFormOpen(false);
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setProjectFormOpen(false);
+                }
               }}
               placeholder={t("sidebar.projectNamePlaceholder")}
               className="h-8 w-full rounded border border-border bg-transparent px-2 text-sm outline-none focus:border-ring/60"
@@ -279,13 +310,15 @@ export function Sidebar() {
                   />
                 ))}
               </div>
-            ) : (
-              <div className="px-2 py-5 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
-                {projectSessions.length === 0
-                  ? t("sidebar.noProjectChats")
-                  : t("sidebar.nothingFound")}
+            ) : !hasAnyProjectChats ? (
+              <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                {t("sidebar.noProjectChats")}
               </div>
-            )}
+            ) : projectSessions.length === 0 && hasActiveFilter ? (
+              <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/60">
+                {t("sidebar.nothingFound")}
+              </div>
+            ) : null}
           </>
         ) : (
           <div className="mt-3 px-2 py-3 text-[0.8125rem] leading-relaxed text-muted-foreground/55">
@@ -298,7 +331,7 @@ export function Sidebar() {
             {t("common.outsideProjects")}
           </span>
           <div className="flex items-center gap-1">
-            <span className="font-mono text-xs text-muted-foreground/40">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground/65">
               {conversations.length}
             </span>
             <button
@@ -328,8 +361,10 @@ export function Sidebar() {
             ))}
           </div>
         ) : (
-          <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/55">
-            {t("sidebar.outsideProjectsHint")}
+          <div className="px-2 py-4 text-center text-[0.8125rem] leading-relaxed text-muted-foreground/75">
+            {hasAnyStandaloneChats && hasActiveFilter
+              ? t("sidebar.nothingFound")
+              : t("sidebar.outsideProjectsHint")}
           </div>
         )}
       </div>
@@ -459,18 +494,18 @@ function ProjectRow({
       >
         {project.name}
       </span>
-      <span className="font-mono text-xs text-muted-foreground/40 group-hover:hidden group-focus-within:hidden">
+      <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/65 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
         {count}
       </span>
-      {/* Two hover affordances only: a new chat in this project and its settings. */}
-      <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      {/* Hover affordances sit over the right slot so idle project names never lose 42px of width. */}
+      <span className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded bg-sidebar-accent/95 pl-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
         <button
           type="button"
           onClick={(event) => {
             event.stopPropagation();
             onNewChat();
           }}
-          className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+          className="flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
           aria-label={t("sidebar.newChatInProjectAria", { name: project.name })}
           title={t("sidebar.newChatInProject")}
         >
@@ -482,7 +517,7 @@ function ProjectRow({
             event.stopPropagation();
             onSettings();
           }}
-          className="flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground"
+          className="flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
           aria-label={t("sidebar.projectSettingsAria", { name: project.name })}
           title={t("sidebar.projectSettings")}
         >

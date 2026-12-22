@@ -79,7 +79,7 @@ function OutputLog({ task }: { task: SessionTask }) {
       ) : (
         lines.map((line, index) => (
           <div key={index} className="flex gap-2">
-            <span className="w-8 shrink-0 select-none text-right text-muted-foreground/30">
+            <span className="w-8 shrink-0 select-none text-right tabular-nums text-muted-foreground/30">
               {index + 1}
             </span>
             <span
@@ -237,7 +237,7 @@ export function TaskOutputDrawer() {
         <div className="flex shrink-0 items-center gap-1.5">
           <StatusBadge task={task} />
           {duration > 0 ? (
-            <span className="font-mono text-xs text-muted-foreground/60">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground/60">
               {formatDuration(duration, locale)}
             </span>
           ) : null}
@@ -267,38 +267,6 @@ export function TaskOutputDrawer() {
       <div className="flex min-h-0 flex-1 flex-col">
         <OutputLog task={task} />
       </div>
-
-      {tasks.length > 1 ? (
-        <div className="max-h-[12rem] shrink-0 overflow-y-auto border-t border-border/60">
-          <div className="px-2.5 py-1 text-xs uppercase tracking-[0.1em] text-muted-foreground/50">
-            {t("tasks.drawer.allCommands")}
-          </div>
-          {tasks.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => openTask(sessionId ?? "", item.id)}
-              className={cn(
-                "flex w-full items-center gap-2 px-2.5 py-1 text-left transition-colors hover:bg-accent/40",
-                item.id === task.id && "bg-accent/30",
-              )}
-            >
-              <span className="flex size-3 shrink-0 items-center justify-center">
-                {item.status === "running" ? (
-                  <Loader2 className="size-3 animate-spin text-info" />
-                ) : item.status === "error" ? (
-                  <span className="size-1.5 rounded-full bg-destructive" />
-                ) : (
-                  <Check className="size-3 text-success/70" />
-                )}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                {item.title}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
     </aside>
   );
 }
