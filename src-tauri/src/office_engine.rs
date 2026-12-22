@@ -555,41 +555,30 @@ pub fn inspect_document(
         let total_chars = raw_text.chars().count();
         let truncated_slice: String = raw_text.chars().take(MAX_DOCUMENT_TEXT_CHARS).collect();
         let masked_text = if policy.reversible {
-            if policy.smart_entities {
-                if let Some(cfg) = config_dir {
-                    if crate::smart_dlp::status(cfg).installed {
-                        masking::mask_with_vault(
-                            &truncated_slice,
-                            policy,
-                            vault,
-                            Some(|slice: &str| {
-                                crate::smart_dlp::detect_entities(cfg, slice).unwrap_or_default()
-                            }),
-                        )
-                        .text
-                    } else {
-                        masking::mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
-                            &truncated_slice,
-                            policy,
-                            vault,
-                            None,
-                        )
-                        .text
-                    }
-                } else {
-                    masking::mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
-                        &truncated_slice,
-                        policy,
-                        vault,
-                        None,
-                    )
-                    .text
-                }
-            } else {
-                masking::mask_with_vault::<fn(&str) -> Vec<DetectedSpan>>(
+            let profile = match config_dir {
+                Some(cfg) => crate::dlp_packs::compile_for_context(cfg, &policy.enabled_packs, &[]),
+                None => crate::dlp_packs::compile_for_enabled_ids(&policy.enabled_packs),
+            };
+            if policy.smart_entities
+                && config_dir.is_some_and(|cfg| crate::smart_dlp::status(cfg).installed)
+            {
+                let cfg = config_dir.expect("checked above");
+                masking::mask_with_vault_profile(
                     &truncated_slice,
                     policy,
                     vault,
+                    &profile,
+                    Some(|slice: &str| {
+                        crate::smart_dlp::detect_entities(cfg, slice).unwrap_or_default()
+                    }),
+                )
+                .text
+            } else {
+                masking::mask_with_vault_profile::<fn(&str) -> Vec<DetectedSpan>>(
+                    &truncated_slice,
+                    policy,
+                    vault,
+                    &profile,
                     None,
                 )
                 .text

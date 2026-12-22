@@ -1586,6 +1586,116 @@ pub fn test_model(
     })
 }
 
+/// Dry-runs the full active DLP profile (built-in + corporate + project packs,
+/// plus active Smart DLP NER if installed and enabled) on sample text.
+/// Works even when no local ONNX NER model is installed.
+pub fn test_profile(
+    config_dir: &Path,
+    policy: &MaskingPolicy,
+    project_folders: &[String],
+    sample_text: &str,
+) -> Result<DlpTestResult, AppError> {
+    let started = Instant::now();
+    let profile =
+        crate::dlp_packs::compile_for_context(config_dir, &policy.enabled_packs, project_folders);
+    let st = status(config_dir);
+    let run_ner = policy.smart_entities && st.installed;
+    let model_id = if run_ner && !st.active_model_id.is_empty() {
+        st.active_model_id
+    } else {
+        "dlp-packs".to_string()
+    };
+
+    let mut test_policy = policy.clone();
+    test_policy.reversible = true;
+
+    let mut preview_spans: Vec<DlpTestSpan> = Vec::new();
+    for hit in profile.find_rule_matches(sample_text) {
+        if hit.start < hit.end
+            && hit.end <= sample_text.len()
+            && sample_text.is_char_boundary(hit.start)
+            && sample_text.is_char_boundary(hit.end)
+        {
+            preview_spans.push(DlpTestSpan {
+                start: hit.start,
+                end: hit.end,
+                text: sample_text[hit.start..hit.end].to_string(),
+                category: hit.category,
+            });
+        }
+    }
+
+    let raw_ner = if run_ner {
+        detect_entities(config_dir, sample_text)?
+    } else {
+        Vec::new()
+    };
+    let processed_prose = profile.postprocess_ner_spans(sample_text, raw_ner.clone());
+    for s in &processed_prose {
+        if s.start < s.end
+            && s.end <= sample_text.len()
+            && sample_text.is_char_boundary(s.start)
+            && sample_text.is_char_boundary(s.end)
+            && !preview_spans
+                .iter()
+                .any(|p| !(s.end <= p.start || s.start >= p.end))
+        {
+            preview_spans.push(DlpTestSpan {
+                start: s.start,
+                end: s.end,
+                text: sample_text[s.start..s.end].to_string(),
+                category: s.category.clone(),
+            });
+        }
+    }
+    preview_spans.sort_by_key(|s| s.start);
+
+    let mut vault = SessionVault::from_entries("dlp-profile-test", &[]);
+    let outcome = if run_ner {
+        let cloned_ner = raw_ner;
+        masking::mask_with_vault_profile(
+            sample_text,
+            &test_policy,
+            &mut vault,
+            &profile,
+            Some(move |slice: &str| {
+                if slice == sample_text {
+                    cloned_ner.clone()
+                } else {
+                    let Some(offset) = sample_text.find(slice) else {
+                        return Vec::new();
+                    };
+                    cloned_ner
+                        .iter()
+                        .filter(|s| s.start >= offset && s.end <= offset + slice.len())
+                        .map(|s| DetectedSpan {
+                            start: s.start - offset,
+                            end: s.end - offset,
+                            category: s.category.clone(),
+                            source: s.source,
+                        })
+                        .collect()
+                }
+            }),
+        )
+    } else {
+        masking::mask_with_vault_profile::<fn(&str) -> Vec<DetectedSpan>>(
+            sample_text,
+            &test_policy,
+            &mut vault,
+            &profile,
+            None,
+        )
+    };
+
+    Ok(DlpTestResult {
+        model_id,
+        masked_text: outcome.text,
+        spans: preview_spans,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 struct WordSlice<'a> {
     text: &'a str,
     start: usize,
@@ -2296,5 +2406,37 @@ mod tests {
             found.iter().any(|s| s.contains("Волга-Трейд")),
             "expected Волга-Трейд in {found:?}"
         );
+    }
+
+    #[test]
+    fn test_profile_runs_active_packs_without_installed_onnx_model() {
+        let tmp =
+            std::env::temp_dir().join(format!("g-harness-dlp-prof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let policy = MaskingPolicy {
+            reversible: true,
+            smart_entities: false,
+            enabled_packs: vec!["universal-financial".into(), "ru-152fz".into()],
+            ..MaskingPolicy::default()
+        };
+        let sample = "ИНН 7707083893, IBAN DE89 3704 0044 0532 0130 00, ООО «Волга-Трейд» и ИП Соколов А.В.";
+        let res = test_profile(&tmp, &policy, &[], sample).expect("test_profile without ONNX");
+        assert_eq!(res.model_id, "dlp-packs");
+        assert!(res.masked_text.contains("{{INN_1}}"), "{}", res.masked_text);
+        assert!(res.masked_text.contains("{{IBAN_1}}"), "{}", res.masked_text);
+        assert!(res.masked_text.contains("{{ORG_1}}"), "{}", res.masked_text);
+        assert!(res.masked_text.contains("ИП {{PERSON_1}}"), "{}", res.masked_text);
+        assert!(
+            res.spans.iter().any(|s| s.category == "INN" && s.text == "7707083893"),
+            "{:?}",
+            res.spans
+        );
+        assert!(
+            res.spans.iter().any(|s| s.category == "ORG" && s.text == "ООО «Волга-Трейд»"),
+            "{:?}",
+            res.spans
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

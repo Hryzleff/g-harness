@@ -7,9 +7,8 @@ use serde_json::Value;
 
 use crate::dlp_packs::{self, CompiledDlpProfile, DEFAULT_ENABLED_PACKS};
 use crate::dlp_validators::{
-    canonical_vault_key, expand_org_legal_prefix, extract_person_signature,
-    normalize_person_display, person_fullness, person_signatures_match, ClusteringRules,
-    PersonSignature,
+    canonical_vault_key, extract_person_signature, normalize_person_display, person_fullness,
+    person_signatures_match, ClusteringRules, PersonSignature,
 };
 use crate::models::VaultEntry;
 
@@ -732,88 +731,83 @@ where
         }
     }
 
-    // 4. Optional local NER (GLiNER) on prose segments outside ```code``` fences.
-    if policy.smart_entities {
-        if let Some(mut detector) = ner_detector {
-            let fence_ranges = collect_protected_ranges(&output, true);
-            // Collect non-protected prose slices (outside code fences & placeholders).
-            let mut prose_slices: Vec<(usize, usize)> = Vec::new();
-            let mut cursor = 0;
-            for &(rs, re) in &fence_ranges {
-                if rs > cursor {
-                    prose_slices.push((cursor, rs));
-                }
-                cursor = cursor.max(re);
+    // 4. Optional local NER (GLiNER/RuBERT/Presidio) + deterministic pack prose rules
+    // on prose segments outside ```code``` fences.
+    let run_ner = policy.smart_entities && ner_detector.is_some();
+    if run_ner || profile.has_prose_rules() {
+        let mut detector = ner_detector;
+        let fence_ranges = collect_protected_ranges(&output, true);
+        // Collect non-protected prose slices (outside code fences & placeholders).
+        let mut prose_slices: Vec<(usize, usize)> = Vec::new();
+        let mut cursor = 0;
+        for &(rs, re) in &fence_ranges {
+            if rs > cursor {
+                prose_slices.push((cursor, rs));
             }
-            if cursor < output.len() {
-                prose_slices.push((cursor, output.len()));
-            }
+            cursor = cursor.max(re);
+        }
+        if cursor < output.len() {
+            prose_slices.push((cursor, output.len()));
+        }
 
-            let mut spans: Vec<DetectedSpan> = Vec::new();
-            for (slice_start, slice_end) in prose_slices {
-                let slice = &output[slice_start..slice_end];
-                if slice.trim().is_empty() {
+        let mut spans: Vec<DetectedSpan> = Vec::new();
+        for (slice_start, slice_end) in prose_slices {
+            let slice = &output[slice_start..slice_end];
+            if slice.trim().is_empty() {
+                continue;
+            }
+            let raw_ner = if policy.smart_entities {
+                detector.as_mut().map_or_else(Vec::new, |det| det(slice))
+            } else {
+                Vec::new()
+            };
+            let processed = profile.postprocess_ner_spans(slice, raw_ner);
+            for span in processed {
+                if span.start >= span.end || span.end > slice.len() {
                     continue;
                 }
-                for span in detector(slice) {
-                    if span.start >= span.end || span.end > slice.len() {
-                        continue;
-                    }
-                    let mut abs_start = slice_start + span.start;
-                    let mut abs_end = slice_start + span.end;
-                    if !output.is_char_boundary(abs_start) || !output.is_char_boundary(abs_end) {
-                        continue;
-                    }
-                    if span.category.eq_ignore_ascii_case("ORG") {
-                        let (ns, ne) = expand_org_legal_prefix(
-                            &output,
-                            abs_start,
-                            abs_end,
-                            &profile.clustering.org_legal_prefixes,
-                        );
-                        if ns >= slice_start && ne <= slice_end {
-                            abs_start = ns;
-                            abs_end = ne;
-                        }
-                    }
-                    let raw = &output[abs_start..abs_end];
-                    if raw.contains("•••") || raw.contains("{{") || raw.trim().is_empty() {
-                        continue;
-                    }
-                    spans.push(DetectedSpan {
-                        start: abs_start,
-                        end: abs_end,
-                        category: span.category,
-                        source: span.source,
-                    });
-                }
-            }
-
-            // Sort and reject overlaps defensively.
-            spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
-            let mut accepted: Vec<DetectedSpan> = Vec::new();
-            for span in spans {
-                if accepted.last().is_some_and(|prev| span.start < prev.end) {
+                let abs_start = slice_start + span.start;
+                let abs_end = slice_start + span.end;
+                if !output.is_char_boundary(abs_start) || !output.is_char_boundary(abs_end) {
                     continue;
                 }
-                accepted.push(span);
-            }
-
-            if !accepted.is_empty() {
-                let mut next = String::with_capacity(output.len());
-                let mut pos = 0;
-                for span in accepted {
-                    let raw = &output[span.start..span.end];
-                    let token = vault.token_for(raw, &span.category, span.source);
-                    next.push_str(&output[pos..span.start]);
-                    next.push_str(&token);
-                    pos = span.end;
-                    count += 1;
+                let raw = &output[abs_start..abs_end];
+                if raw.contains("•••") || raw.contains("{{") || raw.trim().is_empty() {
+                    continue;
                 }
-                next.push_str(&output[pos..]);
-                output = next;
-                used.push("smart-ner");
+                spans.push(DetectedSpan {
+                    start: abs_start,
+                    end: abs_end,
+                    category: span.category,
+                    source: span.source,
+                });
             }
+        }
+
+        // Sort and reject overlaps defensively.
+        spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+        let mut accepted: Vec<DetectedSpan> = Vec::new();
+        for span in spans {
+            if accepted.last().is_some_and(|prev| span.start < prev.end) {
+                continue;
+            }
+            accepted.push(span);
+        }
+
+        if !accepted.is_empty() {
+            let mut next = String::with_capacity(output.len());
+            let mut pos = 0;
+            for span in accepted {
+                let raw = &output[span.start..span.end];
+                let token = vault.token_for(raw, &span.category, span.source);
+                next.push_str(&output[pos..span.start]);
+                next.push_str(&token);
+                pos = span.end;
+                count += 1;
+            }
+            next.push_str(&output[pos..]);
+            output = next;
+            used.push(if run_ner { "smart-ner" } else { "dlp-prose" });
         }
     }
 

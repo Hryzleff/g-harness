@@ -2683,20 +2683,24 @@ async fn mask_for_session(
     let (outcome, all_entries, created_any) = tokio::task::spawn_blocking(move || {
         let existing = db_clone.list_session_vault(&sid)?;
         let mut vault = masking::SessionVault::from_entries(&sid, &existing);
-        let glossary = db_clone
+        let project_folders = db_clone
             .get_session(&sid)
             .ok()
             .and_then(|s| s.project_id)
             .and_then(|pid| db_clone.project(&pid).ok())
-            .map(|p| crate::office_engine::load_project_dlp_glossary(&p.folders))
+            .map(|p| p.folders)
             .unwrap_or_default();
+        let glossary = crate::office_engine::load_project_dlp_glossary(&project_folders);
+        let profile =
+            crate::dlp_packs::compile_for_context(&cfg, &pol.enabled_packs, &project_folders);
         let mut ner_error: Option<AppError> = None;
         let run_ner = pol.smart_entities && crate::smart_dlp::status(&cfg).installed;
         let outcome = if run_ner || !glossary.is_empty() {
-            masking::mask_with_vault(
+            masking::mask_with_vault_profile(
                 &input,
                 &pol,
                 &mut vault,
+                &profile,
                 Some(|slice: &str| {
                     let mut spans = Vec::new();
                     for (term, category) in &glossary {
@@ -2728,8 +2732,8 @@ async fn mask_for_session(
                 }),
             )
         } else {
-            masking::mask_with_vault::<fn(&str) -> Vec<masking::DetectedSpan>>(
-                &input, &pol, &mut vault, None,
+            masking::mask_with_vault_profile::<fn(&str) -> Vec<masking::DetectedSpan>>(
+                &input, &pol, &mut vault, &profile, None,
             )
         };
         if let Some(err) = ner_error {

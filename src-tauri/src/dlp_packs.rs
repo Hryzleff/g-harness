@@ -792,6 +792,10 @@ fn run_rule_list(rules: &[CompiledRule], text: &str) -> Vec<(i32, RuleMatch)> {
 }
 
 impl CompiledDlpProfile {
+    pub fn has_prose_rules(&self) -> bool {
+        !self.prose_rules.is_empty()
+    }
+
     /// Finds all non-overlapping deterministic rule matches in `text`.
     pub fn find_rule_matches(&self, text: &str) -> Vec<RuleMatch> {
         if self.rules.is_empty() || text.is_empty() {
