@@ -856,7 +856,7 @@ export function looksLikeShellEscape(
   let match: RegExpExecArray | null;
   while ((match = drivePattern.exec(command)) !== null) {
     const rawPath = match[1];
-    if (!sandbox) return "absolute drive path";
+    if (!sandbox || process.platform !== "win32") return "absolute drive path";
     const resolved = canonicalTarget(process.cwd(), rawPath);
     if (sandbox.denyRoots.some((root) => within(root, resolved))) {
       return "runtime path";
