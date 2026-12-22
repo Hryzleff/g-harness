@@ -1,6 +1,6 @@
 [package]
 name = "g-harness"
-version = "0.2.2"
+version = "0.2.3"
 description = "G Harness — a native desktop GUI harness for the pi coding agent"
 authors = ["G Harness contributors"]
 license = "MIT"
