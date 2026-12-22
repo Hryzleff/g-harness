@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 import * as api from "./api";
-import { formatPlural, isLocale, type Locale, setLocale, t } from "./i18n";
+import { isLocale, type Locale, pluralKey, setLocale, t } from "./i18n";
 import { composeWithQuotes } from "./selection-quote";
 import type {
   Attachment,
@@ -2126,14 +2126,13 @@ export const useApp = create<AppStore>()((set, get) => ({
         await get().refreshProjectContext(get().activeProjectId!);
       }
       void get().refreshContextPreview();
-      const targetLabel = formatPlural(report.applied, {
-        en: [t("store.applyLearningTarget.one"), t("store.applyLearningTarget.many")],
-        ru: [
-          t("store.applyLearningTarget.one"),
-          t("store.applyLearningTarget.few"),
-          t("store.applyLearningTarget.many"),
-        ],
-      });
+      const targetLabel = t(
+        pluralKey(report.applied, {
+          one: "store.applyLearningTarget.one",
+          few: "store.applyLearningTarget.few",
+          many: "store.applyLearningTarget.many",
+        }),
+      );
       toast.success(t("store.applyLearningSuccess"), {
         description: t("store.applyLearningDescription", {
           count: report.applied,

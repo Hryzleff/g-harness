@@ -1,13 +1,9 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { getLocale, t, type Locale } from "./i18n";
+import { getLocale, intlLocale, t, type Locale } from "./i18n";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
-}
-
-function intlLocale(locale: Locale = getLocale()): string {
-  return locale === "ru" ? "ru-RU" : "en-US";
 }
 
 export function relativeTime(iso: string, locale: Locale = getLocale()): string {

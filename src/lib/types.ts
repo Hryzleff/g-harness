@@ -1,3 +1,5 @@
+import type { Locale } from "./i18n/core";
+
 export type ApiProtocol =
   | "openai-completions"
   | "openai-responses"
@@ -620,8 +622,8 @@ export type Bootstrap = {
   userRole: string;
   /** Global UI scale (`1` = 100 %). */
   uiScale: number;
-  /** Global UI language (`"en"` or `"ru"`). */
-  uiLocale: "en" | "ru";
+  /** Global UI language (`en`, `ru`, `zh-CN`, `fr`, `de`, `es-ES`, `es-419`). */
+  uiLocale: Locale;
   projects: Project[];
   skills: Skill[];
   /** Global rules Markdown; empty when the user has not saved any. */

@@ -820,7 +820,7 @@ pub fn get_ui_locale(state: State<'_, AppState>) -> Result<String, AppError> {
     state.db.ui_locale()
 }
 
-/// Persists the requested UI locale (`"en"` or `"ru"`).
+/// Persists the requested UI locale (`en`, `ru`, `zh-CN`, `fr`, `de`, `es-ES`, `es-419`).
 #[tauri::command]
 pub fn set_ui_locale(state: State<'_, AppState>, locale: String) -> Result<String, AppError> {
     save_ui_locale(&state.db, &locale)

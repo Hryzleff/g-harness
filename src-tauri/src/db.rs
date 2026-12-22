@@ -25,7 +25,7 @@ pub const GLOBAL_RULES_MARKDOWN_KEY: &str = "global_rules_markdown";
 /// The `app_settings` key holding the global UI scale (`1.0` = 100 %).
 pub const UI_SCALE_SETTING: &str = "ui_scale";
 
-/// The `app_settings` key holding the UI language (`"en"` or `"ru"`).
+/// The `app_settings` key holding the UI language (`en`, `ru`, `zh-CN`, `fr`, `de`, `es-ES`, `es-419`).
 pub const UI_LOCALE_SETTING: &str = "ui_locale";
 
 /// The `app_settings` key holding corporate proxy and custom CA bundle config.
@@ -37,14 +37,19 @@ pub const DESKTOP_NOTIFICATIONS_SETTING: &str = "desktop_notifications";
 /// The `app_settings` key holding optional monthly spending alert budget in USD.
 pub const MONTHLY_BUDGET_SETTING: &str = "monthly_budget_usd";
 
-/// Validates a requested UI locale (`"en"` or `"ru"`).
+/// Supported UI locales (BCP 47 tags).
+pub const SUPPORTED_UI_LOCALES: &[&str] = &["en", "ru", "zh-CN", "fr", "de", "es-ES", "es-419"];
+
+/// Validates a requested UI locale against `SUPPORTED_UI_LOCALES`.
 fn validate_ui_locale(locale: &str) -> Result<String, AppError> {
-    match locale.trim() {
-        "en" => Ok("en".to_string()),
-        "ru" => Ok("ru".to_string()),
-        other => Err(AppError::Other(format!(
-            "ui_locale must be 'en' or 'ru', got '{other}'"
-        ))),
+    let trimmed = locale.trim();
+    if SUPPORTED_UI_LOCALES.contains(&trimmed) {
+        Ok(trimmed.to_string())
+    } else {
+        Err(AppError::Other(format!(
+            "ui_locale must be one of {}, got '{trimmed}'",
+            SUPPORTED_UI_LOCALES.join(", ")
+        )))
     }
 }
 

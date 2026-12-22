@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
-import { pluralEn, pluralRu, useT } from "@/lib/i18n";
+import { pluralKey, useT } from "@/lib/i18n";
 import { isValidSlug, slugify } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { Skill } from "@/lib/types";
@@ -58,19 +58,15 @@ export function SkillEditor({
   const editing = initial !== null;
   const tokenEstimate = Math.ceil(instructions.length / 4);
   const tokenCountLabel = t(
-    locale === "ru"
-      ? (pluralRu(
-          tokenEstimate,
-          "skills.editor.tokens.one",
-          "skills.editor.tokens.few",
-          "skills.editor.tokens.many",
-        ) as
-          | "skills.editor.tokens.one"
-          | "skills.editor.tokens.few"
-          | "skills.editor.tokens.many")
-      : (pluralEn(tokenEstimate, "skills.editor.tokens.one", "skills.editor.tokens.many") as
-          | "skills.editor.tokens.one"
-          | "skills.editor.tokens.many"),
+    pluralKey(
+      tokenEstimate,
+      {
+        one: "skills.editor.tokens.one",
+        few: "skills.editor.tokens.few",
+        many: "skills.editor.tokens.many",
+      },
+      locale,
+    ),
     { count: tokenEstimate },
   );
 

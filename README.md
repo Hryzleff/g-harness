@@ -33,7 +33,7 @@ G Harness is a standalone desktop AI agent workbench built for teams and everyda
 - **Sensitive-data masking** — credentials, API keys, connection strings, emails, phone numbers, and personal identifiers are masked before reaching the model, UI, or local database (with optional local ONNX NER detection).
 - **Bring your own model** — connect OpenAI, Anthropic, Google Gemini, OpenAI-compatible endpoints, or local models (Ollama / LM Studio). API keys stay in local storage and child-process environment variables.
 - **Skills, MCP servers, and `/learn`** — attach reusable skills and managed MCP servers per project or chat, and use `/learn` to turn session corrections into durable rules and skills.
-- **Native desktop experience** — drag-and-drop files and images, English and Russian UI, light (Ink & Paper) and dark (Graphite & Bone) themes, and adjustable UI scaling.
+- **Native desktop experience** — built-in HTML/localhost preview drawer, drag-and-drop files and images, signed in-app updates, 7 interface languages (English, Russian, Simplified Chinese, French, German, Spanish — Spain & Latin America), light (Ink & Paper) and dark (Graphite & Bone) themes, and adjustable UI scaling.
 
 ## Install
 

@@ -6,7 +6,7 @@ import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import * as api from "@/lib/api";
-import { useT } from "@/lib/i18n";
+import { intlLocale, useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import type { ScheduledJob } from "@/lib/types";
 
@@ -229,9 +229,7 @@ export function SettingsAutomationsSection() {
                   <div className="text-xs text-muted-foreground/75">
                     {job.lastRunAt
                       ? t("settings.automations.lastRun", {
-                          time: new Date(job.lastRunAt).toLocaleString(
-                            locale === "ru" ? "ru-RU" : "en-US",
-                          ),
+                          time: new Date(job.lastRunAt).toLocaleString(intlLocale(locale)),
                         })
                       : t("settings.automations.neverRun")}
                   </div>

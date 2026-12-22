@@ -12,7 +12,7 @@ import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmButton } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
-import { pluralEn, pluralRu, useT } from "@/lib/i18n";
+import { pluralKey, useT } from "@/lib/i18n";
 import { formatModelWindow, modelWindow } from "@/lib/model-metadata";
 import { PROTOCOLS, protocolMeta } from "@/lib/protocols";
 import {
@@ -421,19 +421,15 @@ export function ModelConnectionsEditor() {
 
   const formatModelCount = (count: number): string =>
     t(
-      locale === "ru"
-        ? (pluralRu(
-            count,
-            "models.list.count.one",
-            "models.list.count.few",
-            "models.list.count.many",
-          ) as
-            | "models.list.count.one"
-            | "models.list.count.few"
-            | "models.list.count.many")
-        : (pluralEn(count, "models.list.count.one", "models.list.count.many") as
-            | "models.list.count.one"
-            | "models.list.count.many"),
+      pluralKey(
+        count,
+        {
+          one: "models.list.count.one",
+          few: "models.list.count.few",
+          many: "models.list.count.many",
+        },
+        locale,
+      ),
       { count },
     );
 

@@ -229,6 +229,8 @@ impl PreviewServer {
             .unwrap_or(&fallback_title)
             .to_string();
 
+        let rel_display = rel.to_string_lossy().replace('\\', "/");
+
         Ok(PreviewPayload {
             session_id: session_id.to_string(),
             kind: "file".into(),
@@ -237,7 +239,11 @@ impl PreviewServer {
                 self.port, self.token, mount_id, encoded_rel
             ),
             title: clean_title,
-            file_path: Some(clean_path.display().to_string()),
+            file_path: Some(if rel_display.is_empty() {
+                clean_path.display().to_string()
+            } else {
+                rel_display
+            }),
         })
     }
 

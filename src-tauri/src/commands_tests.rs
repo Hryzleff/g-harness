@@ -154,10 +154,12 @@ fn ui_scale_helper_persists_and_rejects_bad_steps() {
 fn ui_locale_helper_persists_and_rejects_unknown() {
     let db = Db::open_in_memory().expect("db");
     assert_eq!(db.ui_locale().expect("default"), "en");
-    assert_eq!(save_ui_locale(&db, "ru").expect("save ru"), "ru");
-    assert_eq!(db.ui_locale().expect("stored"), "ru");
-    assert!(save_ui_locale(&db, "de").is_err());
-    assert_eq!(db.ui_locale().expect("unchanged"), "ru");
+    for locale in ["ru", "zh-CN", "fr", "de", "es-ES", "es-419"] {
+        assert_eq!(save_ui_locale(&db, locale).expect("save locale"), locale);
+        assert_eq!(db.ui_locale().expect("stored"), locale);
+    }
+    assert!(save_ui_locale(&db, "ja").is_err());
+    assert_eq!(db.ui_locale().expect("unchanged"), "es-419");
 }
 
 #[test]

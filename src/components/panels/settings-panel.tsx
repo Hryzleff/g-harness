@@ -40,7 +40,7 @@ import {
 } from "@/components/panels/settings/shared";
 import { SkillEditor } from "@/components/panels/skill-editor";
 import * as api from "@/lib/api";
-import { type Locale, pluralEn, pluralRu, useT } from "@/lib/i18n";
+import { type Locale, pluralKey, useT } from "@/lib/i18n";
 import { duplicateSlug as nextDuplicateSlug, isValidSlug } from "@/lib/skill-slug";
 import { useApp } from "@/lib/store";
 import type { AuditEvent, PromptRecord, SettingsSectionId, Skill } from "@/lib/types";
@@ -182,19 +182,15 @@ function formatTokenCount(
   count: number,
 ): string {
   return t(
-    locale === "ru"
-      ? (pluralRu(
-          count,
-          "skills.editor.tokens.one",
-          "skills.editor.tokens.few",
-          "skills.editor.tokens.many",
-        ) as
-          | "skills.editor.tokens.one"
-          | "skills.editor.tokens.few"
-          | "skills.editor.tokens.many")
-      : (pluralEn(count, "skills.editor.tokens.one", "skills.editor.tokens.many") as
-          | "skills.editor.tokens.one"
-          | "skills.editor.tokens.many"),
+    pluralKey(
+      count,
+      {
+        one: "skills.editor.tokens.one",
+        few: "skills.editor.tokens.few",
+        many: "skills.editor.tokens.many",
+      },
+      locale,
+    ),
     { count },
   );
 }
@@ -205,19 +201,15 @@ function formatCharCount(
   count: number,
 ): string {
   return t(
-    locale === "ru"
-      ? (pluralRu(
-          count,
-          "settings.rules.chars.one",
-          "settings.rules.chars.few",
-          "settings.rules.chars.many",
-        ) as
-          | "settings.rules.chars.one"
-          | "settings.rules.chars.few"
-          | "settings.rules.chars.many")
-      : (pluralEn(count, "settings.rules.chars.one", "settings.rules.chars.many") as
-          | "settings.rules.chars.one"
-          | "settings.rules.chars.many"),
+    pluralKey(
+      count,
+      {
+        one: "settings.rules.chars.one",
+        few: "settings.rules.chars.few",
+        many: "settings.rules.chars.many",
+      },
+      locale,
+    ),
     { count },
   );
 }
@@ -551,10 +543,22 @@ const UI_SCALE_PRESETS = [0.9, 1, 1.1, 1.2, 1.3] as const;
 
 const UI_LOCALES: ReadonlyArray<{
   code: Locale;
-  labelKey: "settings.appearance.language.en" | "settings.appearance.language.ru";
+  labelKey:
+    | "settings.appearance.language.en"
+    | "settings.appearance.language.ru"
+    | "settings.appearance.language.zh-CN"
+    | "settings.appearance.language.fr"
+    | "settings.appearance.language.de"
+    | "settings.appearance.language.es-ES"
+    | "settings.appearance.language.es-419";
 }> = [
   { code: "en", labelKey: "settings.appearance.language.en" },
   { code: "ru", labelKey: "settings.appearance.language.ru" },
+  { code: "zh-CN", labelKey: "settings.appearance.language.zh-CN" },
+  { code: "fr", labelKey: "settings.appearance.language.fr" },
+  { code: "de", labelKey: "settings.appearance.language.de" },
+  { code: "es-ES", labelKey: "settings.appearance.language.es-ES" },
+  { code: "es-419", labelKey: "settings.appearance.language.es-419" },
 ];
 
 function AppearanceSection({
@@ -584,25 +588,29 @@ function AppearanceSection({
         description={t("settings.appearance.language.description")}
         action={<Badge variant="outline" size="xs">{uiLocale.toUpperCase()}</Badge>}
       >
-        <SettingRow
-          label={t("settings.appearance.language.rowLabel")}
-          description={t("settings.appearance.language.rowDescription")}
-          control={
-            <div className="flex items-center gap-1.5">
-              {UI_LOCALES.map(({ code, labelKey }) => (
-                <Button
-                  key={code}
-                  variant={uiLocale === code ? "default" : "outline"}
-                  size="sm"
-                  aria-pressed={uiLocale === code}
-                  onClick={() => onLocaleChange(code)}
-                >
-                  {t(labelKey)}
-                </Button>
-              ))}
+        <div className="space-y-3 py-1">
+          <div>
+            <div className="text-sm font-medium text-foreground/90">
+              {t("settings.appearance.language.rowLabel")}
             </div>
-          }
-        />
+            <div className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
+              {t("settings.appearance.language.rowDescription")}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {UI_LOCALES.map(({ code, labelKey }) => (
+              <Button
+                key={code}
+                variant={uiLocale === code ? "default" : "outline"}
+                size="sm"
+                aria-pressed={uiLocale === code}
+                onClick={() => onLocaleChange(code)}
+              >
+                {t(labelKey)}
+              </Button>
+            ))}
+          </div>
+        </div>
       </Card>
 
       <Card

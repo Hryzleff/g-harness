@@ -318,9 +318,14 @@ export const panelMessages = defineMessages({
     "settings.appearance.language.description":
       "Display language for menus, settings, and chat controls. Applies immediately and is saved to SQLite.",
     "settings.appearance.language.rowLabel": "Interface language",
-    "settings.appearance.language.rowDescription": "Choose between English and Russian.",
+    "settings.appearance.language.rowDescription": "Choose your preferred interface language.",
     "settings.appearance.language.en": "English",
     "settings.appearance.language.ru": "Русский",
+    "settings.appearance.language.zh-CN": "简体中文",
+    "settings.appearance.language.fr": "Français",
+    "settings.appearance.language.de": "Deutsch",
+    "settings.appearance.language.es-ES": "Español (España)",
+    "settings.appearance.language.es-419": "Español (Latinoamérica)",
     "settings.appearance.scale.title": "Interface scale",
     "settings.appearance.scale.description":
       "Text size, spacing, and controls. Applies immediately and is saved to SQLite.",
@@ -1032,10 +1037,14 @@ export const panelMessages = defineMessages({
     "settings.appearance.language.description":
       "Язык меню, настроек и элементов управления. Применяется сразу и сохраняется в SQLite.",
     "settings.appearance.language.rowLabel": "Язык",
-    "settings.appearance.language.rowDescription":
-      "Выберите английский или русский язык.",
+    "settings.appearance.language.rowDescription": "Выберите язык интерфейса.",
     "settings.appearance.language.en": "English",
     "settings.appearance.language.ru": "Русский",
+    "settings.appearance.language.zh-CN": "简体中文",
+    "settings.appearance.language.fr": "Français",
+    "settings.appearance.language.de": "Deutsch",
+    "settings.appearance.language.es-ES": "Español (España)",
+    "settings.appearance.language.es-419": "Español (Latinoamérica)",
     "settings.appearance.scale.title": "Масштаб интерфейса",
     "settings.appearance.scale.description":
       "Размер текста, отступов и элементов управления. Применяется сразу и сохраняется в SQLite.",

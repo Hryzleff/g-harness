@@ -34,13 +34,68 @@ const LIVE_URL = process.env.GH_LIVE_URL?.trim() || "http://127.0.0.1:11434/v1";
 const LIVE_KEY = process.env.GH_LIVE_KEY_ENV ? process.env[process.env.GH_LIVE_KEY_ENV]?.trim() || "" : "";
 const SHOT = { width: 1440, height: 900 };
 const ICON = { size: 256, inset: 62, canvas: 1024 };
-const MODEL = LIVE_MODEL || "mock-model";
-const CONNECTION_NAME = process.env.GH_LIVE_NAME?.trim() || (LIVE_MODEL ? "Ollama" : "Loopback");
+const MODEL = LIVE_MODEL || "claude-sonnet-4-5";
+const CONNECTION_NAME = process.env.GH_LIVE_NAME?.trim() || (LIVE_MODEL ? "Ollama" : "Gateway");
 const PROJECT = "Ink & Paper";
 const USER_PROMPT = LIVE_MODEL
   ? "Use the write tool to create release-checklist.md with a 3-item checklist. Remember for this project: always rebuild the release binary before taking UI screenshots because it embeds the frontend. Reply in one short sentence."
-  : "Write the release checklist into capture-demo.md";
-const ASSISTANT_DONE = "Checklist saved to capture-demo.md.";
+  : "Create status.html and open it in Preview.";
+const ASSISTANT_DONE = "Saved `status.html` and opened it in Preview.";
+const STATUS_HTML = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Release Readiness</title>
+<style>
+  :root {
+    --bg: #faf9f6; --card: #ffffff; --fg: #1f1e1c; --muted: #72706a;
+    --border: #e5e3dc; --ok-bg: #eef7f1; --ok-fg: #1f6b45; --chip: #f3f1ec;
+  }
+  html[data-theme="dark"] {
+    --bg: #181817; --card: #21201e; --fg: #eceae4; --muted: #9b988f;
+    --border: rgba(255,255,255,0.09); --ok-bg: rgba(56,161,105,0.16); --ok-fg: #6ee7a8; --chip: #292825;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+  .eyebrow { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  h1 { margin: 6px 0 4px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+  .sub { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px; }
+  .metric { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .metric .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .metric .l { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid var(--border); gap: 10px; }
+  .row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .row:first-child { padding-top: 0; }
+  .name { font-weight: 500; font-size: 13px; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .pill { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: var(--ok-bg); color: var(--ok-fg); white-space: nowrap; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .tag { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--chip); color: var(--muted); border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+  <div class="eyebrow">Release Readiness</div>
+  <h1>G Harness</h1>
+  <p class="sub">Hermetic sandbox, reversible PII vault, 7 UI locales, and signed updates.</p>
+  <div class="grid">
+    <div class="metric"><div class="v">401 / 401</div><div class="l">Rust unit tests</div></div>
+    <div class="metric"><div class="v">340 / 340</div><div class="l">Frontend tests</div></div>
+    <div class="metric"><div class="v">23 / 23</div><div class="l">Live harness E2E</div></div>
+  </div>
+  <div class="card">
+    <div class="row"><div><div class="name">Sandboxed tools &amp; realpath guard</div><div class="meta">smart / readonly / manual / auto</div></div><span class="pill">Passed</span></div>
+    <div class="row"><div><div class="name">Reversible PII vault</div><div class="meta">Regex + optional local ONNX NER</div></div><span class="pill">Passed</span></div>
+    <div class="row"><div><div class="name">Signed desktop installers</div><div class="meta">macOS arm64 · x64 · Windows x64</div></div><span class="pill">Ready</span></div>
+  </div>
+  <div class="tags">
+    <span class="tag">English</span><span class="tag">Русский</span><span class="tag">简体中文</span>
+    <span class="tag">Français</span><span class="tag">Deutsch</span><span class="tag">Español (ES)</span><span class="tag">Español (LATAM)</span>
+  </div>
+</body>
+</html>`;
 
 // Expected paper colours, derived from the same oklch values declared in src/index.css.
 const LIGHT_PAPER_OKLCH = [0.985, 0.003, 85];
@@ -60,7 +115,8 @@ mkdirSync(OUT, { recursive: true });
 
 // ---------------- loopback model ----------------
 const requests = [];
-let toolSent = false;
+let writeSent = false;
+let previewSent = false;
 
 function sse(res, delta, finish = null) {
   res.write(
@@ -91,13 +147,13 @@ function lastUser(body) {
 function proposalReply() {
   const proposal = {
     version: 1,
-    summary: "Keep the release checklist in the repo",
+    summary: "Keep release checks in project rules",
     items: [
       {
         kind: "project_rule",
         operation: "append",
-        content: "Always run the release gates after the last edit.",
-        rationale: "the binary embeds the frontend, so a stale build ships old tokens",
+        content: "Always run the release gates before tagging a version.",
+        rationale: "ensures every release ships fresh frontend tokens",
         validation: "the next system prompt carries the rule",
       },
     ],
@@ -129,8 +185,8 @@ const mock = createServer((req, res) => {
     if (user.includes("G Harness learning reviewer")) {
       sse(res, { content: proposalReply() });
       sse(res, {}, "stop");
-    } else if (!toolSent && user.includes("release checklist")) {
-      toolSent = true;
+    } else if (!writeSent && user.includes("status.html")) {
+      writeSent = true;
       sse(res, {
         tool_calls: [
           {
@@ -140,8 +196,27 @@ const mock = createServer((req, res) => {
             function: {
               name: "write",
               arguments: JSON.stringify({
-                path: "capture-demo.md",
-                content: "# Release checklist\n\n- npm.cmd run verify:harness\n- npm.cmd run verify:gui\n",
+                path: "status.html",
+                content: STATUS_HTML,
+              }),
+            },
+          },
+        ],
+      });
+      sse(res, {}, "tool_calls");
+    } else if (writeSent && !previewSent && user.includes("status.html")) {
+      previewSent = true;
+      sse(res, {
+        tool_calls: [
+          {
+            index: 0,
+            id: "call_shots_preview",
+            type: "function",
+            function: {
+              name: "show_preview",
+              arguments: JSON.stringify({
+                target: "status.html",
+                title: "Release Readiness",
               }),
             },
           },
@@ -404,7 +479,7 @@ try {
   await page.locator("select").nth(0).selectOption(providerId);
   await page.locator("select").nth(1).selectOption("openai-completions");
   await page.getByPlaceholder("https://ollama.com/v1").fill(targetUrl);
-  await page.getByPlaceholder(/Optional/).fill("128000");
+  await page.getByPlaceholder(/Optional/).fill("200000");
   if (!LIVE_MODEL) {
     await page.getByPlaceholder("sk-...").fill("test-key");
   } else if (LIVE_KEY) {
@@ -428,7 +503,7 @@ try {
 
   // ---- conversation: a real tool call, then a /learn proposal ----
   await page.locator("#composer-input").fill(USER_PROMPT);
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   try {
     await page.getByText("requires approval").first().waitFor({ timeout: 45_000 });
   } catch (err) {
@@ -436,7 +511,7 @@ try {
     console.error("--- page text at timeout ---\n" + bodyText);
     throw err;
   }
-  await page.getByRole("button", { name: "Allow" }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
   if (LIVE_MODEL) {
     // Wait for the live model turn to settle (Send button re-enabled and no Stop button).
     await page.waitForFunction(
@@ -446,11 +521,14 @@ try {
     );
     await sleep(1000);
   } else {
-    await page.getByText(ASSISTANT_DONE).first().waitFor({ timeout: 60_000 });
+    await page.getByText("opened it in Preview").first().waitFor({ timeout: 60_000 });
+    await page.locator('[data-testid="preview-drawer"]').waitFor({ timeout: 20_000 });
+    await page.locator('[data-testid="preview-iframe"]').waitFor({ timeout: 20_000 });
+    await sleep(400);
   }
 
   await page.locator("#composer-input").fill("/learn");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   if (LIVE_MODEL) {
     await page.getByRole("button", { name: /Apply selected/ }).first().waitFor({ timeout: 120_000 });
     await page.waitForFunction(
@@ -506,8 +584,21 @@ try {
   }));
   if (clipped.horizontal) throw new Error("the page overflows horizontally");
 
+  async function syncPreviewTheme(theme) {
+    const previewFrame = page.frames().find((frame) => frame.url().includes("/p/"));
+    if (previewFrame) {
+      await previewFrame
+        .evaluate((nextTheme) => {
+          document.documentElement.dataset.theme = nextTheme;
+        }, theme)
+        .catch(() => {});
+      await sleep(150);
+    }
+  }
+
   // ---- light ----
   await setTheme(page, "light");
+  await syncPreviewTheme("light");
   const lightBackground = await expectBackground(page, oklchToSrgb(...LIGHT_PAPER_OKLCH), "light");
   const lightPath = join(OUT, "shot-light.png");
   await page.screenshot({ path: lightPath, animations: "disabled" });
@@ -515,6 +606,7 @@ try {
   if (EXTRA) lightExtras.push(...(await captureSidebarSurfaces(page, "light", PROJECT)));
   // ---- dark ----
   await setTheme(page, "dark");
+  await syncPreviewTheme("dark");
   const darkBackground = await expectBackground(page, oklchToSrgb(...DARK_PAPER_OKLCH), "dark");
   const darkPath = join(OUT, "shot-dark.png");
   await page.screenshot({ path: darkPath, animations: "disabled" });

@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown, Download, Search } from "lucide-react";
 import { useMemo, useState } from "react";
-import { formatPlural, useLocale, useT } from "@/lib/i18n";
+import { pluralKey, useLocale, useT } from "@/lib/i18n";
 import { cn, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,21 +91,19 @@ export function DataGrid({
   });
 
   const visibleRows = table.getRowModel().rows.length;
-  const rowsLabel = formatPlural(
-    visibleRows,
-    {
-      en: [t("grid.row.one"), t("grid.row.many")],
-      ru: [t("grid.row.one"), t("grid.row.few"), t("grid.row.many")],
-    },
-    locale,
+  const rowsLabel = t(
+    pluralKey(
+      visibleRows,
+      { one: "grid.row.one", few: "grid.row.few", many: "grid.row.many" },
+      locale,
+    ),
   );
-  const columnsLabel = formatPlural(
-    columns.length,
-    {
-      en: [t("grid.column.one"), t("grid.column.many")],
-      ru: [t("grid.column.one"), t("grid.column.few"), t("grid.column.many")],
-    },
-    locale,
+  const columnsLabel = t(
+    pluralKey(
+      columns.length,
+      { one: "grid.column.one", few: "grid.column.few", many: "grid.column.many" },
+      locale,
+    ),
   );
 
   return (

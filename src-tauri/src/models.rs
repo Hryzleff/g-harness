@@ -409,7 +409,7 @@ pub struct Bootstrap {
     pub warm_spare: bool,
     /// Global UI scale (`1.0` = 100 %); not part of the model-visible revision.
     pub ui_scale: f64,
-    /// Global UI language (`"en"` or `"ru"`); not part of the model-visible revision.
+    /// Global UI language (`en`, `ru`, `zh-CN`, `fr`, `de`, `es-ES`, `es-419`); not part of the model-visible revision.
     pub ui_locale: String,
     pub user_name: String,
     pub user_role: String,

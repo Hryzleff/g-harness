@@ -5,7 +5,7 @@ import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as api from "@/lib/api";
-import { useT } from "@/lib/i18n";
+import { intlLocale, useT } from "@/lib/i18n";
 import type { AuditEvent } from "@/lib/types";
 
 const LIMIT_OPTIONS = [100, 500, 1000] as const;
@@ -174,7 +174,7 @@ export function SettingsAuditSection() {
                   {event.kind}
                 </Badge>
                 <span className="text-xs text-muted-foreground/70">
-                  {new Date(event.createdAt).toLocaleString(locale === "ru" ? "ru-RU" : "en-US")}
+                  {new Date(event.createdAt).toLocaleString(intlLocale(locale))}
                 </span>
                 {event.sessionId ? (
                   <span className="rounded border border-border/50 px-1.5 py-0.5 font-mono text-xs text-muted-foreground/65">

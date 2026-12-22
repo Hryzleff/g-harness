@@ -2034,22 +2034,22 @@ describe("ui scale", () => {
 });
 
 describe("ui locale", () => {
-  it("persists a valid locale and switches the active i18n locale", async () => {
-    mocks.setUiLocale.mockResolvedValue("ru");
-
-    const saved = await useApp.getState().setUiLocale("ru");
-
-    expect(saved).toBe(true);
-    expect(mocks.setUiLocale).toHaveBeenCalledWith("ru");
-    expect(useApp.getState().uiLocale).toBe("ru");
-    expect(getLocale()).toBe("ru");
+  it("persists any supported locale and switches the active i18n locale", async () => {
+    for (const locale of ["ru", "zh-CN", "fr", "de", "es-ES", "es-419"] as const) {
+      mocks.setUiLocale.mockResolvedValue(locale);
+      const saved = await useApp.getState().setUiLocale(locale);
+      expect(saved).toBe(true);
+      expect(mocks.setUiLocale).toHaveBeenCalledWith(locale);
+      expect(useApp.getState().uiLocale).toBe(locale);
+      expect(getLocale()).toBe(locale);
+    }
   });
 
   it("rejects an unsupported locale without calling the backend", async () => {
     useApp.setState({ uiLocale: "en" });
     setLocale("en");
 
-    const saved = await useApp.getState().setUiLocale("de" as Locale);
+    const saved = await useApp.getState().setUiLocale("ja" as Locale);
 
     expect(saved).toBe(false);
     expect(mocks.setUiLocale).not.toHaveBeenCalled();

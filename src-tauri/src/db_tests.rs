@@ -1393,25 +1393,27 @@ fn ui_locale_defaults_round_trips_and_rejects_invalid_values() {
     let db = Db::open_in_memory().expect("db");
     assert_eq!(db.ui_locale().expect("default"), "en");
 
-    assert_eq!(db.set_ui_locale("ru").expect("set ru"), "ru");
-    assert_eq!(db.ui_locale().expect("stored ru"), "ru");
-    assert_eq!(
-        db.get_setting(UI_LOCALE_SETTING)
-            .expect("raw setting")
-            .as_deref(),
-        Some("ru")
-    );
+    for locale in ["ru", "zh-CN", "fr", "de", "es-ES", "es-419"] {
+        assert_eq!(db.set_ui_locale(locale).expect("set locale"), locale);
+        assert_eq!(db.ui_locale().expect("stored locale"), locale);
+        assert_eq!(
+            db.get_setting(UI_LOCALE_SETTING)
+                .expect("raw setting")
+                .as_deref(),
+            Some(locale)
+        );
+    }
 
-    for invalid in ["", "de", "EN", "ru-RU"] {
+    for invalid in ["", "ja", "EN", "ru-RU", "zh", "es"] {
         assert!(
             db.set_ui_locale(invalid).is_err(),
             "{invalid} must be rejected"
         );
     }
-    assert_eq!(db.ui_locale().expect("unchanged"), "ru");
+    assert_eq!(db.ui_locale().expect("unchanged"), "es-419");
 
     assert_eq!(db.set_ui_locale("en").expect("set en"), "en");
-    db.set_setting(UI_LOCALE_SETTING, "fr")
+    db.set_setting(UI_LOCALE_SETTING, "xx")
         .expect("seed corrupt value");
     assert!(db.ui_locale().is_err());
 }

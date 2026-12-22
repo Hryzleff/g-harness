@@ -4,7 +4,7 @@ import { Card, PathRow, SettingRow } from "@/components/panels/settings/shared";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useT } from "@/lib/i18n";
+import { intlLocale, useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import type { AuditEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -238,7 +238,7 @@ export function RuntimeSection({
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs text-foreground/75">{event.kind}</span>
                   <span className="text-xs text-muted-foreground/45">
-                    {new Date(event.createdAt).toLocaleString(locale === "ru" ? "ru-RU" : "en-US")}
+                    {new Date(event.createdAt).toLocaleString(intlLocale(locale))}
                   </span>
                 </div>
                 <div className="truncate font-mono text-[0.8125rem] text-muted-foreground/50">

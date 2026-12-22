@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { t } from "./i18n";
+import { t, type Locale } from "./i18n";
 import type {
   Attachment,
   AuditEvent,
@@ -323,12 +323,12 @@ export async function setUiScale(scale: number): Promise<number> {
   return call<number>("set_ui_scale", { scale });
 }
 
-export async function getUiLocale(): Promise<"en" | "ru"> {
-  return call<"en" | "ru">("get_ui_locale");
+export async function getUiLocale(): Promise<Locale> {
+  return call<Locale>("get_ui_locale");
 }
 
-export async function setUiLocale(locale: "en" | "ru"): Promise<"en" | "ru"> {
-  return call<"en" | "ru">("set_ui_locale", { locale });
+export async function setUiLocale(locale: Locale): Promise<Locale> {
+  return call<Locale>("set_ui_locale", { locale });
 }
 
 export async function setGlobalRules(markdown: string): Promise<void> {
