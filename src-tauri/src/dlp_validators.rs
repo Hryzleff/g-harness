@@ -40,6 +40,7 @@ pub enum PersonMatcherKind {
 pub enum PhoneNormalizerKind {
     #[default]
     DigitsOnly,
+    #[serde(rename = "ru_8_to_7")]
     Ru8To7,
 }
 

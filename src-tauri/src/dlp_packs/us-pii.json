@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "us-pii",
+  "name": "US · SSN, EIN & Corporate",
+  "description": "Validated US Social Security Numbers (SSN), Employer Identification Numbers (EIN), US corporate suffixes, and public-agency NER stop-list.",
+  "region": "us",
+  "rules": [
+    {
+      "id": "us-ssn-formatted",
+      "category": "SSN",
+      "pattern": "(?:^|[^\\d\\r\\n])(\\d{3}-\\d{2}-\\d{4})(?:$|[^\\d\\r\\n])",
+      "captureGroup": 1,
+      "validator": "us_ssn",
+      "priority": 84,
+      "oneWayMask": "•••-••-••••",
+      "streamPrefixes": ["ssn", "social"]
+    },
+    {
+      "id": "us-ein-labeled",
+      "category": "EIN",
+      "pattern": "(?i)(?:^|[^A-Za-z0-9\\r\\n])(?:ein|fein|tax[^\\S\\r\\n]+id)[^\\S\\r\\n]*[:#-]?[^\\S\\r\\n]*(\\d{2}-\\d{7})(?:$|[^\\d\\r\\n])",
+      "captureGroup": 1,
+      "validator": "none",
+      "priority": 76,
+      "oneWayMask": "••-•••••••",
+      "streamPrefixes": ["ein", "fein"]
+    }
+  ],
+  "proseRules": [],
+  "terms": [],
+  "nerStopWords": [
+    "irs",
+    "sec",
+    "fbi",
+    "doj",
+    "ftc",
+    "fda",
+    "ssa",
+    "plaintiff",
+    "defendant",
+    "lessor",
+    "lessee",
+    "usa",
+    "united states"
+  ],
+  "nerStopPrefixes": [],
+  "nerIgnoreDigitsInCategories": ["ORG", "LOC"],
+  "orgLegalPrefixes": ["LLC", "Inc", "Corp", "Ltd", "LLP", "LP", "PC", "PLLC"],
+  "clustering": {
+    "digitsOnlyCategories": ["SSN", "EIN"],
+    "phoneNormalizer": "digits_only",
+    "personMatchers": ["latin"]
+  }
+}

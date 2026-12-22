@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "eu-gdpr",
+  "name": "EU · GDPR & VAT",
+  "description": "European VAT identification numbers, EU corporate suffixes (GmbH/AG/SARL/SAS/SRL/BV), and DE/FR/ES contract-role NER stop-list.",
+  "region": "eu",
+  "rules": [
+    {
+      "id": "eu-vat-labeled",
+      "category": "VAT_ID",
+      "pattern": "(?i)(?:^|[^A-Za-z0-9\\r\\n])(?:vat|ust-?id(?:nr\\.?)?|tva|btw|nif|cif)[^\\S\\r\\n]*(?:id|no\\.?|number|#)?[^\\S\\r\\n]*[:#-]?[^\\S\\r\\n]*((?:DE\\d{9}|FR[A-Z0-9]{2}\\d{9}|NL\\d{9}B\\d{2}|ES[A-Z0-9]\\d{7}[A-Z0-9]|IT\\d{11}|PL\\d{10}|BE0?\\d{9,10}|ATU\\d{8}))(?:$|[^A-Za-z0-9\\r\\n])",
+      "captureGroup": 1,
+      "validator": "none",
+      "priority": 76,
+      "oneWayMask": "•••••••••••",
+      "streamPrefixes": ["vat", "ust-id", "tva", "btw", "nif", "cif"]
+    }
+  ],
+  "proseRules": [],
+  "terms": [],
+  "nerStopWords": [
+    "auftraggeber",
+    "auftragnehmer",
+    "lieferant",
+    "kunde",
+    "käufer",
+    "verkäufer",
+    "partei",
+    "fournisseur",
+    "acheteur",
+    "vendeur",
+    "prestataire",
+    "proveedor",
+    "comprador",
+    "vendedor",
+    "eu",
+    "gdpr",
+    "dsgvo",
+    "rgpd"
+  ],
+  "nerStopPrefixes": ["vertrag", "contrat", "contrato", "anlage", "annexe"],
+  "nerIgnoreDigitsInCategories": ["ORG", "LOC"],
+  "orgLegalPrefixes": [
+    "GmbH",
+    "AG",
+    "UG",
+    "KG",
+    "OHG",
+    "SARL",
+    "SAS",
+    "SA",
+    "SRL",
+    "SL",
+    "BV",
+    "NV",
+    "Sp. z o.o."
+  ],
+  "clustering": {
+    "digitsOnlyCategories": ["VAT_ID"],
+    "phoneNormalizer": "digits_only",
+    "personMatchers": ["latin"]
+  }
+}
