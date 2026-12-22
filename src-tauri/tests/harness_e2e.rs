@@ -409,7 +409,7 @@ impl TestEnv {
         };
         let db = Arc::new(Db::open(&config_dir.join("g-harness.db")).expect("db"));
         let pool = Arc::new(PiPool::new());
-        pool.set_pi_root(runtime_dir.join("pi"));
+        pool.set_pi_root(runtime_dir.join("chats"));
         let (bg_tasks, bg_listener) =
             g_harness_lib::test_support::BgTaskManager::bind(db.clone(), Arc::new(|_| {}))
                 .expect("bg tasks");
@@ -813,7 +813,7 @@ fn loopback_metadata_fills_the_context_window() {
 
     let models_path = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("agent")
         .join("models.json");
@@ -860,7 +860,11 @@ fn live_harness_memory_mcp() {
 
     let requests = server.requests();
     if std::env::var_os("PI_HARNESS_DEBUG_ARGS").is_some() {
-        let agent = env.runtime_dir.join("pi").join(&session.id).join("agent");
+        let agent = env
+            .runtime_dir
+            .join("chats")
+            .join(&session.id)
+            .join("agent");
         for name in ["mcp.json", "mcp.log", "settings.json"] {
             if let Ok(text) = std::fs::read_to_string(agent.join(name)) {
                 eprintln!("[e2e] {name}: {text}");
@@ -936,7 +940,7 @@ fn sandbox_containment_smart_and_auto() {
         .unwrap();
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session_id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -944,13 +948,17 @@ fn sandbox_containment_smart_and_auto() {
     env.db
         .add_project_folder(&project.id, &workspace.display().to_string())
         .unwrap();
-    let agent = env.runtime_dir.join("pi").join(&session_id).join("agent");
+    let agent = env
+        .runtime_dir
+        .join("chats")
+        .join(&session_id)
+        .join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::write(agent.join("mcp.json"), "{}").unwrap();
     std::fs::write(agent.join(format!("system-{session_id}.md")), "system file").unwrap();
     let sessions = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session_id)
         .join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -1078,7 +1086,7 @@ fn execution_modes_readonly_smart_auto() {
     let mut smart_session = smart_env.session("smart", "medium", Some(&project.id));
     let smart_workspace = smart_env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&smart_session.id)
         .join("workspace");
     std::fs::create_dir_all(&smart_workspace).unwrap();
@@ -1122,7 +1130,7 @@ fn execution_modes_readonly_smart_auto() {
     let mut auto_session = auto_env.session("auto", "medium", Some(&auto_project.id));
     let auto_workspace = auto_env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&auto_session.id)
         .join("workspace");
     std::fs::create_dir_all(&auto_workspace).unwrap();
@@ -1279,7 +1287,7 @@ fn multi_turn_pool_reuse_and_intermediate_text() {
     let mut session = env.session("smart", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1456,7 +1464,7 @@ fn native_learn_round_trip() {
     let mut session = env.session("smart", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1553,7 +1561,7 @@ return a.trim() + "|" + b.trim() + "|" + secret.trim();"#;
     let mut session = env.session("smart", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1644,10 +1652,14 @@ return JSON.stringify(results.map((r) => (r.status === "rejected" ? String(r.rea
         let mut session = env.session(mode, "medium", Some(&project.id));
         let workspace = env
             .runtime_dir
-            .join("pi")
+            .join("chats")
             .join(&session.id)
             .join("workspace");
-        let agent = env.runtime_dir.join("pi").join(&session.id).join("agent");
+        let agent = env
+            .runtime_dir
+            .join("chats")
+            .join(&session.id)
+            .join("agent");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(workspace.join("inside.txt"), "inside").unwrap();
@@ -1714,7 +1726,7 @@ return JSON.stringify(results.map((r) => r.status));"#;
         readonly_env.session("readonly", "medium", Some(&readonly_project.id));
     let readonly_workspace = readonly_env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&readonly_session.id)
         .join("workspace");
     std::fs::create_dir_all(&readonly_workspace).unwrap();
@@ -1776,7 +1788,7 @@ return JSON.stringify(results.map((r) => r.status));"#;
     let mut smart_session = smart_env.session("smart", "medium", Some(&smart_project.id));
     let smart_workspace = smart_env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&smart_session.id)
         .join("workspace");
     std::fs::create_dir_all(&smart_workspace).unwrap();
@@ -1864,7 +1876,7 @@ fn live_mode_switch_mid_turn_takes_effect_without_interrupt() {
     let session = env.session("smart", "medium", None);
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
 
@@ -2173,7 +2185,7 @@ fn a_stale_checklist_gets_one_reminder_per_window() {
     let mut session = env.session("smart", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -2265,7 +2277,7 @@ fn hashline_read_and_edit_roundtrip_and_stale_anchor_rejection() {
     let mut session = env.session("auto", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -2348,7 +2360,7 @@ fn explore_subagent_runs_isolated_readonly_and_returns_summary() {
     let mut session = env.session("smart", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -2437,7 +2449,7 @@ fn repo_map_and_post_edit_json_diagnostics_e2e() {
     let mut session = env.session("auto", "medium", Some(&project.id));
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -2514,7 +2526,7 @@ fn smart_mode_readonly_bash_session_scope_and_show_preview_e2e() {
     let session = env.session("smart", "medium", None);
     let workspace = env
         .runtime_dir
-        .join("pi")
+        .join("chats")
         .join(&session.id)
         .join("workspace");
 
@@ -2660,5 +2672,104 @@ fn fork_and_truncate_preserve_pi_session_continuity_e2e() {
     assert!(
         !trunc_req_json.contains("beta=99"),
         "truncated turn must not replay deleted turn 2: {trunc_req_json}"
+    );
+}
+
+#[test]
+fn agent_sees_g_harness_identity_and_clean_bash_env_e2e() {
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::tool(
+            "bash",
+            json!({
+                "command": "node -e \"const p=require('path');const entries=(process.env.PATH||'').split(p.delimiter);const pathLeaks=entries.filter(e=>{const segs=e.toLowerCase().split(p.sep);return segs.includes('.pi')||(segs.includes('chats')&&segs.includes('agent'));});console.log(JSON.stringify({leaked:Object.keys(process.env).filter(k=>/^(PI_|G_HARNESS_|OPENAI_API_KEY|ANTHROPIC_API_KEY)/i.test(k)),pathLeaks,cwd:process.cwd()}))\""
+            }),
+        ),
+        _ => MockReply::text("identity-and-env-clean"),
+    });
+    let env = TestEnv::new("identity-clean", &server);
+    let session = env.session("auto", "medium", None);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let reply = rt.block_on(env.send(&session.id, "check identity and env", Vec::new()));
+    assert_eq!(reply.trim(), "identity-and-env-clean");
+
+    let reqs = server.requests();
+    assert!(
+        reqs.len() >= 2,
+        "expected initial request + tool-result follow-up, got {}",
+        reqs.len()
+    );
+
+    // 1. Inspect the exact system message delivered to the LLM (including <cwd>).
+    let messages = reqs[0]["messages"]
+        .as_array()
+        .expect("messages array in first request");
+    let system_text: String = messages
+        .iter()
+        .filter(|m| m["role"].as_str() == Some("system"))
+        .map(|m| {
+            m["content"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| m["content"].to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        system_text.contains("G Harness"),
+        "system message must identify G Harness: {system_text}"
+    );
+    assert!(
+        !system_text.contains("/runtime/pi/") && !system_text.contains("\\runtime\\pi\\"),
+        "system message must not expose runtime/pi path: {system_text}"
+    );
+    let temp_root = std::env::temp_dir().display().to_string();
+    let scrubbed = system_text
+        .replace(&temp_root, "<TMP>")
+        .replace(&temp_root.replace('\\', "/"), "<TMP>");
+    let standalone_pi = regex::Regex::new(r"(?i)\bpi\b").unwrap();
+    let leaks: Vec<&str> = standalone_pi
+        .find_iter(&scrubbed)
+        .map(|m| m.as_str())
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "LLM system prompt leaked standalone pi tokens {leaks:?}:\n{scrubbed}"
+    );
+
+    // 2. Inspect the bash tool result returned to the LLM on turn 2.
+    let tool_messages = reqs[1]["messages"]
+        .as_array()
+        .expect("messages array in second request");
+    let tool_output = tool_messages
+        .iter()
+        .find(|m| m["role"].as_str() == Some("tool"))
+        .map(|m| {
+            m["content"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| m["content"].to_string())
+        })
+        .expect("tool result message from bash");
+    let json_line = tool_output
+        .lines()
+        .find(|line| line.trim().starts_with('{'))
+        .unwrap_or_else(|| panic!("expected JSON output from bash, got: {tool_output}"));
+    let parsed: serde_json::Value = serde_json::from_str(json_line)
+        .unwrap_or_else(|err| panic!("invalid bash JSON ({err}): {tool_output}"));
+    assert_eq!(
+        parsed["leaked"].as_array().map(Vec::len),
+        Some(0),
+        "bash leaked PI/G_HARNESS/API_KEY env vars: {parsed}"
+    );
+    assert_eq!(
+        parsed["pathLeaks"].as_array().map(Vec::len),
+        Some(0),
+        "bash PATH leaked internal agent or .pi directory: {parsed}"
+    );
+    let cwd = parsed["cwd"].as_str().unwrap_or("");
+    assert!(
+        cwd.contains("chats") && !cwd.contains("\\pi\\") && !cwd.contains("/pi/"),
+        "bash cwd must live under runtime/chats, got: {cwd}"
     );
 }

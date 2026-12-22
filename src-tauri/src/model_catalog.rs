@@ -111,14 +111,14 @@ pub async fn list_models(
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(45), command.output())
         .await
-        .map_err(|_| AppError::Other("pi --list-models timed out".into()))?
-        .map_err(|error| AppError::Other(format!("pi --list-models failed: {error}")))?;
+        .map_err(|_| AppError::Other("Model catalog probe timed out".into()))?
+        .map_err(|error| AppError::Other(format!("Model catalog probe failed: {error}")))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let _ = std::fs::remove_dir_all(run_root);
     if !output.status.success() {
         return Err(AppError::Other(format!(
-            "pi --list-models failed: {}",
+            "Model catalog probe failed: {}",
             if stderr.is_empty() {
                 output.status.to_string()
             } else {
@@ -133,7 +133,7 @@ pub async fn list_models(
     if models.is_empty() {
         let detail: String = stdout.trim().chars().take(500).collect();
         return Err(AppError::Other(format!(
-            "pi reported no models for {}: {detail}",
+            "Runtime reported no models for {}: {detail}",
             connection.provider
         )));
     }

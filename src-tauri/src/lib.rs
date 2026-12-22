@@ -87,9 +87,9 @@ pub fn run() {
                 pi_bridge::set_bundled_pi_dir(resource_dir.join("pi"));
             }
             let pool = PiPool::new();
-            // Per-process directories live under `<runtime>/pi/<id>`; the pool
+            // Per-process directories live under `<runtime>/chats/<id>`; the pool
             // needs the root to remove a spare's directory when it is discarded.
-            pool.set_pi_root(runtime_dir.join("pi"));
+            pool.set_pi_root(pi_pool::runtime_sessions_root(&runtime_dir));
 
             let db = Arc::new(db);
             let app_handle = app.handle().clone();

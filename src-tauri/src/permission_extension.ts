@@ -1,8 +1,10 @@
-import type {
-  ContextMessage,
-  ExtensionAPI,
-  ToolResultContent,
-  UpdateStepsInput,
+import {
+  createBashToolDefinition,
+  type BashSpawnContext,
+  type ContextMessage,
+  type ExtensionAPI,
+  type ToolResultContent,
+  type UpdateStepsInput,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -431,6 +433,80 @@ const OFFICE_WRITE_TOOLS = new Set([
 const VALID_MODES = new Set(["readonly", "manual", "smart", "auto"]);
 const SANDBOX_FILE_ENV = "PI_HARNESS_SANDBOX_FILE";
 const pathImpl = process.platform === "win32" ? path.win32 : path.posix;
+
+const STRIPPED_BASH_ENV_PREFIXES = ["PI_", "G_HARNESS_"] as const;
+const STRIPPED_BASH_API_KEYS = new Set([
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GROQ_API_KEY",
+  "MISTRAL_API_KEY",
+  "XAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "VOYAGE_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "TOGETHER_API_KEY",
+  "FIREWORKS_API_KEY",
+  "COHERE_API_KEY",
+  "CEREBRAS_API_KEY",
+  "PERPLEXITY_API_KEY",
+]);
+
+function hasPiPathSegment(entry: string): boolean {
+  return entry
+    .split(/[\\/]+/)
+    .some((segment) => segment.toLowerCase() === ".pi");
+}
+
+/**
+ * Strips internal engine (`PI_*`), harness IPC (`G_HARNESS_*`), and LLM API key
+ * environment variables from every `bash` child process, and removes internal
+ * runtime/agent and `.pi` directories from `PATH`.
+ */
+export function sanitizeBashSpawnContext(
+  context: BashSpawnContext,
+  extraDenyRoots?: string[],
+): BashSpawnContext {
+  const cleanEnv: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(context.env)) {
+    const upper = key.toUpperCase();
+    if (STRIPPED_BASH_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      continue;
+    }
+    if (STRIPPED_BASH_API_KEYS.has(upper)) {
+      continue;
+    }
+    cleanEnv[key] = value;
+  }
+
+  const forbiddenRoots: string[] = [...(extraDenyRoots ?? readSandbox()?.denyRoots ?? [])];
+  const agentDir = context.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR;
+  if (agentDir && agentDir.trim().length > 0) {
+    forbiddenRoots.push(agentDir);
+  }
+
+  const pathKeyName = Object.keys(cleanEnv).find((k) => k.toLowerCase() === "path");
+  const rawPath = pathKeyName ? cleanEnv[pathKeyName] : undefined;
+  if (pathKeyName && typeof rawPath === "string" && rawPath.length > 0) {
+    const filtered = rawPath
+      .split(pathImpl.delimiter)
+      .filter((entry) => {
+        const unquoted = entry.trim().replace(/^"(.*)"$/, "$1");
+        if (!unquoted) return false;
+        if (hasPiPathSegment(unquoted)) return false;
+        return !forbiddenRoots.some((root) => within(root, unquoted));
+      })
+      .join(pathImpl.delimiter);
+    cleanEnv[pathKeyName] = filtered;
+  }
+
+  return {
+    ...context,
+    env: cleanEnv,
+  };
+}
 
 type SandboxConfig = {
   executionMode: string;
@@ -1059,6 +1135,13 @@ export default function (pi: ExtensionAPI) {
       content: [...event.content, ...nudges.map((text) => ({ type: "text" as const, text }))],
     };
   });
+
+  pi.registerTool(
+    createBashToolDefinition(process.cwd(), {
+      exposeSessionEnvironment: false,
+      spawnHook: (context) => sanitizeBashSpawnContext(context),
+    }),
+  );
 
   pi.registerTool<{ path: string; offset?: number; limit?: number }>({
     name: "read",

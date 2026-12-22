@@ -97,14 +97,19 @@ fn is_ancestor_or_same(ancestor: &Path, path: &Path) -> bool {
 }
 
 /// The runtime paths no tool may read or write. The database is a file, the
-/// other two are directories; `deny_roots` is used as a path prefix list.
+/// others are directories; `deny_roots` is used as a path prefix list. Covers
+/// both current (`<runtime>/chats/<id>`) and legacy (`<runtime>/pi/<id>`) trees.
 pub fn forbidden_roots(config_dir: &Path, runtime_dir: &Path, session_id: &str) -> Vec<PathBuf> {
-    let session_root = runtime_dir.join("pi").join(session_id);
+    let session_root = crate::pi_pool::session_root(runtime_dir, session_id);
+    let legacy_root = crate::pi_pool::legacy_session_root(runtime_dir, session_id);
     let config_root = canonical(config_dir).unwrap_or_else(|| config_dir.to_path_buf());
     let session_root = canonical(&session_root).unwrap_or(session_root);
+    let legacy_root = canonical(&legacy_root).unwrap_or(legacy_root);
     vec![
         session_root.join("agent"),
         session_root.join("sessions"),
+        legacy_root.join("agent"),
+        legacy_root.join("sessions"),
         config_root.join("dlp"),
         config_root.join("g-harness.db"),
         config_root.join("g-harness.db-wal"),
@@ -128,8 +133,7 @@ pub fn build(
     active_skill_files: &[PathBuf],
     attachments: &[String],
 ) -> Result<SandboxPaths, AppError> {
-    let session_root = runtime_dir.join("pi").join(session_id);
-    let workspace = session_root.join("workspace");
+    let workspace = crate::pi_pool::session_workspace_dir(runtime_dir, session_id);
     std::fs::create_dir_all(&workspace)?;
     let workspace = canonical(&workspace)
         .ok_or_else(|| AppError::Other("Could not canonicalize the session workspace".into()))?;
@@ -228,7 +232,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let workspace = std::fs::canonicalize(runtime.join("pi/sess-1/workspace")).unwrap();
+        let workspace = std::fs::canonicalize(runtime.join("chats/sess-1/workspace")).unwrap();
         assert!(paths.write_roots.contains(&workspace));
         assert!(paths
             .write_roots

@@ -1,6 +1,23 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it, vi } from "vitest";
+import type { BashToolOptions, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const createBashToolDefinitionMock = vi.hoisted(() =>
+  vi.fn((cwd: string, options?: BashToolOptions) => ({
+    name: "bash",
+    label: "bash",
+    description: "mock bash",
+    parameters: {},
+    cwd,
+    options,
+    execute: async () => ({ content: [], details: {} }),
+  })),
+);
+
+vi.mock("@earendil-works/pi-coding-agent", () => ({
+  createBashToolDefinition: createBashToolDefinitionMock,
+}));
+
 import extension, {
   CHECKLIST_REMINDER,
   CHECKLIST_REMINDER_AFTER_CALLS,
@@ -24,6 +41,7 @@ import extension, {
   maskOldObservations,
   parseAnchor,
   preview,
+  sanitizeBashSpawnContext,
 } from "../../src-tauri/src/permission_extension.ts";
 
 describe("bash escape guard", () => {
@@ -521,5 +539,59 @@ describe("observation masking and subagent registration", () => {
       if (prev === undefined) delete process.env.G_HARNESS_SUBAGENT_DEPTH;
       else process.env.G_HARNESS_SUBAGENT_DEPTH = prev;
     }
+  });
+
+  it("overrides bash with exposeSessionEnvironment=false and sanitizes PI/harness/secret env and agent PATH", () => {
+    createBashToolDefinitionMock.mockClear();
+    const env = harness();
+    expect(env.tools.some((t) => t.name === "bash")).toBe(true);
+    expect(createBashToolDefinitionMock).toHaveBeenCalledTimes(1);
+    const [, options] = createBashToolDefinitionMock.mock.calls[0] ?? [];
+    expect(options?.exposeSessionEnvironment).toBe(false);
+    expect(typeof options?.spawnHook).toBe("function");
+
+    const sep = process.platform === "win32" ? ";" : ":";
+    const agentDir =
+      process.platform === "win32"
+        ? "C:\\runtime\\chats\\s1\\agent"
+        : "/tmp/runtime/chats/s1/agent";
+    const agentBin = path.join(agentDir, "bin");
+    const hostPiBin =
+      process.platform === "win32"
+        ? path.win32.join("C:\\Users\\demo", ".pi", "agent", "bin")
+        : path.posix.join("/home/user", ".pi", "agent", "bin");
+    const safeBin = process.platform === "win32" ? "C:\\Windows\\System32" : "/usr/bin";
+
+    const sanitized = sanitizeBashSpawnContext(
+      {
+        command: "env",
+        cwd: process.cwd(),
+        env: {
+          PATH: `${agentBin}${sep}${hostPiBin}${sep}${safeBin}`,
+          HOME: "/home/user",
+          LANG: "en_US.UTF-8",
+          PI_CODING_AGENT: "true",
+          PI_CODING_AGENT_DIR: agentDir,
+          PI_SESSION_ID: "ses-1",
+          PI_SESSION_FILE: "/tmp/ses.jsonl",
+          PI_PROVIDER: "openai",
+          PI_MODEL: "gpt-5",
+          PI_LLM_API_KEY: "sk-secret",
+          PI_HARNESS_SANDBOX_FILE: "/tmp/sandbox.json",
+          G_HARNESS_BG_PORT: "12345",
+          G_HARNESS_BG_TOKEN: "tok-secret",
+          G_HARNESS_SUBAGENT_DEPTH: "1",
+          OPENAI_API_KEY: "sk-openai",
+          anthropic_api_key: "sk-ant",
+        },
+      },
+      [agentDir],
+    );
+
+    expect(sanitized.env).toEqual({
+      PATH: safeBin,
+      HOME: "/home/user",
+      LANG: "en_US.UTF-8",
+    });
   });
 });

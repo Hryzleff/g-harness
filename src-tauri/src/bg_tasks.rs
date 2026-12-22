@@ -643,10 +643,7 @@ impl BgTaskManager {
                     .map(PathBuf::from)
                     .find(|p| p.is_dir())
                     .unwrap_or_else(|| {
-                        runtime_dir
-                            .join("pi")
-                            .join(crate::pi_pool::safe_session_key(session_id))
-                            .join("workspace")
+                        crate::pi_pool::session_workspace_dir(&runtime_dir, session_id)
                     });
                 Some((sandbox, default_dir))
             }

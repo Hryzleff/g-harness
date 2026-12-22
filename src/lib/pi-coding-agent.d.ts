@@ -87,6 +87,25 @@ declare module "@earendil-works/pi-coding-agent" {
   /** The user prompt's agent run starts here: once per prompt, not per step. */
   export type AgentStartEvent = { type: "agent_start" };
 
+  /** Execution context passed through `createBashToolDefinition`'s `spawnHook`. */
+  export type BashSpawnContext = {
+    command: string;
+    cwd: string;
+    env: Record<string, string | undefined>;
+  };
+
+  export type BashToolOptions = {
+    commandPrefix?: string;
+    shellPath?: string;
+    exposeSessionEnvironment?: boolean;
+    spawnHook?: (context: BashSpawnContext) => BashSpawnContext;
+  };
+
+  export function createBashToolDefinition(
+    cwd: string,
+    options?: BashToolOptions,
+  ): ToolDefinition<{ command: string; timeout?: number }>;
+
   export type ExtensionAPI = {
     on(
       event: "tool_call",

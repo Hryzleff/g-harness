@@ -71,7 +71,7 @@ fn parse_prompt(path: &Path) -> Option<PromptFile> {
                 .find(|line| !line.is_empty() && !line.starts_with('#'))
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| "Native pi prompt template".to_string());
+        .unwrap_or_else(|| "G Harness prompt template".to_string());
     let argument_hint = meta
         .iter()
         .find(|(key, _)| key == "argument-hint" || key == "argument_hint")

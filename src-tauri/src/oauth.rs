@@ -321,7 +321,7 @@ pub fn start(
     let mut child = pair
         .slave
         .spawn_command(command)
-        .map_err(|error| AppError::Other(format!("pi auth login failed to start: {error}")))?;
+        .map_err(|error| AppError::Other(format!("OAuth sign-in failed to start: {error}")))?;
     drop(pair.slave);
     let reader = pair
         .master
@@ -493,8 +493,8 @@ pub async fn check_provider_auth(
     let mut command = build_auth_check_command(&binary, dir.path(), provider, proxy);
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
         .await
-        .map_err(|_| AppError::Other("pi auth check timed out".into()))?
-        .map_err(|error| AppError::Other(format!("pi auth check failed: {error}")))?;
+        .map_err(|_| AppError::Other("OAuth status check timed out".into()))?
+        .map_err(|error| AppError::Other(format!("OAuth status check failed: {error}")))?;
     let _guard = crate::auth_store::AUTH_LOCK.lock().unwrap();
     let _ = crate::auth_store::merge_agent_auth_back(dir.path(), config_dir);
     drop(_guard);

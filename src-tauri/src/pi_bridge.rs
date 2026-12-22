@@ -617,11 +617,9 @@ fn apply_spawn_env_std(command: &mut std::process::Command) {
     command.envs(vars).env("PATH", path);
 }
 
-/// The agent dir every pi child owns: inside the runtime tree, never a user path.
+/// The agent dir every runtime probe owns: inside the runtime tree, never a user path.
 pub(crate) fn probe_agent_dir(config_dir: &Path) -> PathBuf {
-    config_dir
-        .join("runtime")
-        .join("pi")
+    pi_pool::runtime_sessions_root(&config_dir.join("runtime"))
         .join("probe")
         .join("agent")
 }
@@ -695,7 +693,7 @@ fn checked_pi_arg(value: &std::ffi::OsStr) -> Result<&std::ffi::OsStr, AppError>
     };
     if let Some(ch) = text.chars().find(|ch| dangerous(*ch)) {
         return Err(AppError::Other(format!(
-            "Unsafe pi argument {text:?}: character {ch:?} cannot be passed through cmd.exe"
+            "Unsafe runtime argument {text:?}: character {ch:?} cannot be passed through cmd.exe"
         )));
     }
     Ok(value)
@@ -1412,8 +1410,14 @@ fn tool_description(name: &str) -> &'static str {
         "show_preview" => {
             "open a local HTML/SVG file from the workspace/project or an http(s) URL in the built-in G Harness Preview panel"
         }
+        "run_background_task" => {
+            "start a long-running background process (dev server, watcher, daemon) and return its task id"
+        }
+        "manage_background_task" => {
+            "list, inspect output/status of, or stop background tasks in this chat"
+        }
         "update_steps" => "update the live progress checklist shown in the UI",
-        _ => "pi tool",
+        _ => "G Harness tool",
     }
 }
 
@@ -1500,7 +1504,7 @@ fn system_prompt(
 
     let execution_rule = match execution_mode {
         "readonly" => {
-            "Readonly: read/grep/find/ls may run automatically. edit, write and bash are blocked at the pi tool gate and by the permission extension."
+            "Readonly: read/grep/find/ls may run automatically. edit, write and bash are blocked at the tool gate and by the permission extension."
         }
         "manual" => "Manual: every tool call requires explicit user confirmation, including reads.",
         "auto" => {
@@ -1529,7 +1533,7 @@ fn system_prompt(
             }
         }
         sandbox_section.push_str(
-            "The pi agent directory, session files, the harness database and their parents are denied in every mode, including auto. A path outside these lists is an error, not a prompt to ask again.\n",
+            "The internal agent runtime directory, session files, the harness database and their parents are denied in every mode, including auto. A path outside these lists is an error, not a prompt to ask again.\n",
         );
     } else {
         sandbox_section.push_str(
@@ -1849,10 +1853,12 @@ fn models_json(
     })
 }
 
-/// Agent directory of one pi process: `<runtime>/pi/<key>/agent`. A warm spare
+/// Agent directory of one runtime process: `<runtime>/chats/<key>/agent`. A warm spare
 /// passes its own temporary key, never the id of the chat that warmed it.
 pub(crate) fn agent_dir_for(runtime_dir: &Path, key: &str) -> PathBuf {
-    runtime_dir.join("pi").join(key).join("agent")
+    pi_pool::runtime_sessions_root(runtime_dir)
+        .join(key)
+        .join("agent")
 }
 
 /// Identity of one warm spare process. The temporary id names its session dir
@@ -1956,7 +1962,7 @@ fn prepare_agent_in_runtime(
     project: Option<&Project>,
     system_text: &str,
 ) -> Result<PreparedAgent, AppError> {
-    let session_root = runtime_dir.join("pi").join(session_key);
+    let session_root = pi_pool::runtime_sessions_root(runtime_dir).join(session_key);
     let agent_dir = agent_dir_for(runtime_dir, session_key);
     let fallback_dir = session_root.join("workspace");
     std::fs::create_dir_all(&agent_dir)?;
@@ -2106,7 +2112,7 @@ fn restart_reason(reason: RestartReason) -> &'static str {
         RestartReason::RevisionChanged => {
             "the model, model connection, thinking level, execution mode, MCP servers, rules, goal, skills or project folders changed"
         }
-        RestartReason::ProcessExited => "the pi process exited",
+        RestartReason::ProcessExited => "the agent runtime process exited",
     }
 }
 
@@ -2320,11 +2326,11 @@ async fn spawn_pi(
     let stdin = child
         .stdin
         .take()
-        .ok_or_else(|| AppError::Other("Could not open pi stdin".into()))?;
+        .ok_or_else(|| AppError::Other("Could not open agent runtime stdin".into()))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| AppError::Other("Could not open pi stdout".into()))?;
+        .ok_or_else(|| AppError::Other("Could not open agent runtime stdout".into()))?;
 
     let runtime = pool.register(
         session_id,
@@ -2388,7 +2394,7 @@ async fn probe_session(runtime: &Arc<PiRuntime>) -> Result<(Value, String), AppE
         .map(str::to_string)
         .ok_or_else(|| {
             AppError::Other(format!(
-                "pi did not report a session file for {}",
+                "Agent runtime did not report a session file for {}",
                 runtime.chat_id()
             ))
         })?;
@@ -3464,7 +3470,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                         let message = value
                             .get("error")
                             .and_then(Value::as_str)
-                            .unwrap_or("pi rejected the request")
+                            .unwrap_or("Agent runtime rejected the request")
                             .to_string();
                         buffers.failed = true;
                         buffers.last_error = Some(message.clone());
@@ -3509,7 +3515,7 @@ fn spawn_reader(context: ReaderContext, stdout: ChildStdout) {
                     let message = value
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("pi extension error");
+                        .unwrap_or("Runtime extension error");
                     if turn.is_some() {
                         context.events.push(
                             &session_id,
@@ -3652,7 +3658,9 @@ async fn finalize_turn(context: ReaderContext, aborted: bool, mut buffers: TurnB
         if !detail.trim().is_empty() {
             buffers.failed = true;
             let message = masked_error_text(
-                &format!("pi finished the turn without producing text. stderr:\n{detail}"),
+                &format!(
+                    "Agent runtime finished the turn without producing text. stderr:\n{detail}"
+                ),
                 &turn.masking,
             );
             buffers.last_error = Some(message.clone());
@@ -3767,9 +3775,9 @@ fn handle_exit(context: ReaderContext, runtime: Arc<PiRuntime>, mut buffers: Tur
         30,
     );
     let message = if detail.trim().is_empty() {
-        "pi exited before finishing the turn.".to_string()
+        "Agent runtime exited before finishing the turn.".to_string()
     } else {
-        format!("pi exited before finishing the turn. stderr:\n{detail}")
+        format!("Agent runtime exited before finishing the turn. stderr:\n{detail}")
     };
     // The stderr tail is raw: mask it with the turn's categories before it is
     // emitted or written to the assistant row.
@@ -3837,7 +3845,7 @@ impl PiBridge {
         // cheap and does not touch the agent files of a busy chat.
         if let Some(reason) = pool.busy_reason(&ctx.session_id) {
             return Err(AppError::Other(format!(
-                "pi is busy in session {}: {reason}; wait for it to finish before sending another prompt",
+                "Agent runtime is busy in session {}: {reason}; wait for it to finish before sending another prompt",
                 ctx.session_id
             )));
         }
@@ -4007,10 +4015,7 @@ pub fn rebuild_pi_session_file(
         .map(PathBuf::from)
         .find(|p| p.is_dir())
         .unwrap_or_else(|| {
-            let ws = runtime_dir
-                .join("pi")
-                .join(crate::pi_pool::safe_session_key(session_id))
-                .join("workspace");
+            let ws = crate::pi_pool::session_workspace_dir(runtime_dir, session_id);
             let _ = std::fs::create_dir_all(&ws);
             ws
         });
@@ -4117,12 +4122,16 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
         COMPACT_TIMEOUT,
     )
     .await
-    .map_err(|err| AppError::Other(format!("pi did not complete the compaction: {err}")))?;
+    .map_err(|err| {
+        AppError::Other(format!(
+            "Agent runtime did not complete the compaction: {err}"
+        ))
+    })?;
     if !response_ok(&response) || response_cancelled(&response) {
         let detail = response
             .get("error")
             .and_then(Value::as_str)
-            .unwrap_or("pi refused to compact the session");
+            .unwrap_or("Agent runtime refused to compact the session");
         return Err(AppError::Other(format!(
             "context compaction failed: {detail}"
         )));
@@ -4136,12 +4145,12 @@ async fn compact_on(runtime: &Arc<PiRuntime>, session_id: &str, db: &Db) -> Resu
     .await
     .map_err(|err| {
         AppError::Other(format!(
-            "pi compacted the session but did not report the new leaf: {err}"
+            "Agent runtime compacted the session but did not report the new leaf: {err}"
         ))
     })?;
     let leaf = response_leaf(&entries).ok_or_else(|| {
         AppError::Other(
-            "pi compacted the session but reported no leaf id; the stored leaf cursor is unchanged"
+            "Agent runtime compacted the session but reported no leaf id; the stored leaf cursor is unchanged"
                 .into(),
         )
     })?;
@@ -4314,11 +4323,11 @@ pub async fn run_side_question(ctx: SideQuestionContext) -> Result<String, AppEr
     let mut stdin = child
         .stdin
         .take()
-        .ok_or_else(|| AppError::Other("Could not open pi stdin".into()))?;
+        .ok_or_else(|| AppError::Other("Could not open agent runtime stdin".into()))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| AppError::Other("Could not open pi stdout".into()))?;
+        .ok_or_else(|| AppError::Other("Could not open agent runtime stdout".into()))?;
 
     let prompt = if ctx.history.trim().is_empty() {
         format!(
@@ -4435,10 +4444,7 @@ pub async fn run_readonly_subagent(
         );
     }
 
-    let parent_workspace = runtime_dir
-        .join("pi")
-        .join(&ctx.session_id)
-        .join("workspace");
+    let parent_workspace = crate::pi_pool::session_workspace_dir(&runtime_dir, &ctx.session_id);
     let _ = std::fs::create_dir_all(&parent_workspace);
     let working_dir = ctx
         .project_folders
@@ -4453,7 +4459,7 @@ pub async fn run_readonly_subagent(
 
     let sub_suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let sub_key = format!("{}-sub-{}-{}", ctx.session_id, ctx.role, sub_suffix);
-    let sub_root = runtime_dir.join("pi").join(&sub_key);
+    let sub_root = pi_pool::runtime_sessions_root(&runtime_dir).join(&sub_key);
     let metadata = effective_metadata(&model, &ctx.model_id);
     let prepared = prepare_agent_in_runtime(
         &runtime_dir,
@@ -4717,7 +4723,7 @@ fn consume_pi_line(state: &mut PiText, line: &str) -> LineOutcome {
             let message = value
                 .get("error")
                 .and_then(Value::as_str)
-                .unwrap_or("pi rejected the request");
+                .unwrap_or("Agent runtime rejected the request");
             return LineOutcome::Failed(message.to_string());
         }
         _ => {}

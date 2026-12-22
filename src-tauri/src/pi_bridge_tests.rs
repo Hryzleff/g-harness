@@ -1164,7 +1164,7 @@ fn spare_uses_its_own_agent_dir() {
     assert!(spare_id.starts_with("spare-"), "{spare_id}");
     let text = spare_agent_dir.to_string_lossy().replace('\\', "/");
     assert!(
-        text.ends_with(&format!("pi/{spare_id}/agent")),
+        text.ends_with(&format!("chats/{spare_id}/agent")),
         "the spare writes under its own id: {text}"
     );
 }
@@ -1752,7 +1752,7 @@ fn compaction_reads_only_the_agent_dir_settings() {
 fn probe_agent_dir_is_owned_by_the_runtime() {
     assert_eq!(
         probe_agent_dir(Path::new("/config")),
-        Path::new("/config/runtime/pi/probe/agent")
+        Path::new("/config/runtime/chats/probe/agent")
     );
 }
 
@@ -2164,4 +2164,50 @@ fn the_read_only_tool_set_is_always_granted() {
             "{forbidden} must stay out of the read-only contour"
         );
     }
+}
+
+#[test]
+fn system_prompt_has_g_harness_identity_and_zero_pi_leaks() {
+    let root = std::env::temp_dir().join(format!("gh-id-{}", uuid::Uuid::new_v4()));
+    let config = root.join("config");
+    let runtime = config.join("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+
+    let all = BuiltinPolicy::all_enabled();
+    let standalone_pi = regex::Regex::new(r"(?i)\bpi\b").unwrap();
+
+    for mode in ["readonly", "manual", "smart", "auto"] {
+        let paths = sandbox::build(&config, &runtime, "sess-id", mode, &[], &[], &[]).unwrap();
+        let tools = tools_for_mode(mode, &all).unwrap();
+        let prompt = build_system_text(&[], "", None, &all, mode, &tools, Some(&paths));
+
+        assert!(
+            prompt.contains("G Harness"),
+            "mode={mode}: prompt must establish G Harness identity"
+        );
+        if mode != "readonly" {
+            assert!(
+                !prompt.contains("- run_background_task: pi tool"),
+                "mode={mode}: run_background_task must not use generic pi description"
+            );
+            assert!(
+                !prompt.contains("- manage_background_task: pi tool"),
+                "mode={mode}: manage_background_task must not use generic pi description"
+            );
+        }
+        // Assert zero standalone "pi" token in prompt or workspace path.
+        // Only check the portion outside any user-controlled temp prefix.
+        let normalized_root = std::fs::canonicalize(&root).unwrap().display().to_string();
+        let scrubbed = prompt.replace(&normalized_root, "<TMP>");
+        let matches: Vec<&str> = standalone_pi
+            .find_iter(&scrubbed)
+            .map(|m| m.as_str())
+            .collect();
+        assert!(
+            matches.is_empty(),
+            "mode={mode}: system prompt leaked standalone pi tokens {matches:?} in:\n{scrubbed}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
 }

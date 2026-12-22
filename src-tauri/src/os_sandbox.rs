@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::AppError;
 
+/// Environment variable prefixes stripped from child task environments so
+/// spawned processes never see internal runtime identity or harness IPC vars.
+pub const STRIPPED_TASK_ENV_PREFIXES: &[&str] = &["PI_", "G_HARNESS_"];
+
 /// Environment variables stripped from child task environments so spawned
 /// processes never inherit internal harness secrets, IPC tokens, or API keys.
 pub const STRIPPED_TASK_ENV_VARS: &[&str] = &[
@@ -22,11 +26,19 @@ pub const STRIPPED_TASK_ENV_VARS: &[&str] = &[
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
     "OPENROUTER_API_KEY",
     "GROQ_API_KEY",
     "MISTRAL_API_KEY",
     "XAI_API_KEY",
     "DEEPSEEK_API_KEY",
+    "VOYAGE_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "COHERE_API_KEY",
+    "CEREBRAS_API_KEY",
+    "PERPLEXITY_API_KEY",
 ];
 
 /// Returns a static label describing the active platform's OS confinement mechanism.
@@ -45,14 +57,43 @@ pub fn confinement_label() -> &'static str {
     }
 }
 
-/// Filters out any environment entry whose key matches `STRIPPED_TASK_ENV_VARS`
-/// case-insensitively.
+/// Filters out any environment entry whose key starts with a stripped internal
+/// prefix (`PI_`, `G_HARNESS_`) or matches `STRIPPED_TASK_ENV_VARS`
+/// case-insensitively, and removes `.pi` segments from `PATH`.
 pub fn sanitize_task_env(env: Vec<(String, String)>) -> Vec<(String, String)> {
+    #[cfg(windows)]
+    const PATH_SEP: char = ';';
+    #[cfg(not(windows))]
+    const PATH_SEP: char = ':';
+
     env.into_iter()
         .filter(|(key, _)| {
-            !STRIPPED_TASK_ENV_VARS
+            let upper = key.to_ascii_uppercase();
+            let has_stripped_prefix = STRIPPED_TASK_ENV_PREFIXES
                 .iter()
-                .any(|stripped| key.eq_ignore_ascii_case(stripped))
+                .any(|prefix| upper.starts_with(prefix));
+            !has_stripped_prefix
+                && !STRIPPED_TASK_ENV_VARS
+                    .iter()
+                    .any(|stripped| key.eq_ignore_ascii_case(stripped))
+        })
+        .map(|(key, value)| {
+            if key.eq_ignore_ascii_case("PATH") {
+                let cleaned = value
+                    .split(PATH_SEP)
+                    .filter(|entry| {
+                        let unquoted = entry.trim().trim_matches('"');
+                        !unquoted.is_empty()
+                            && !unquoted
+                                .split(['/', '\\'])
+                                .any(|segment| segment.eq_ignore_ascii_case(".pi"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&PATH_SEP.to_string());
+                (key, cleaned)
+            } else {
+                (key, value)
+            }
         })
         .collect()
 }
@@ -438,15 +479,26 @@ mod tests {
 
     #[test]
     fn sanitize_task_env_strips_harness_and_api_keys_case_insensitively() {
+        #[cfg(windows)]
+        let raw_path = "C:\\Users\\demo\\.pi\\agent\\bin;/usr/bin".to_string();
+        #[cfg(not(windows))]
+        let raw_path = "/home/demo/.pi/agent/bin:/usr/bin".to_string();
         let input = vec![
-            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("PATH".to_string(), raw_path),
             ("HOME".to_string(), "/home/user".to_string()),
             ("LANG".to_string(), "en_US.UTF-8".to_string()),
             ("g_harness_db".to_string(), "/secret/db".to_string()),
             ("G_HARNESS_BG_PORT".to_string(), "4321".to_string()),
             ("g_harness_bg_token".to_string(), "tok".to_string()),
             ("G_HARNESS_SANDBOX_FILE".to_string(), "sb.json".to_string()),
+            ("G_HARNESS_SUBAGENT_DEPTH".to_string(), "1".to_string()),
+            ("G_HARNESS_CONFIG_DIR".to_string(), "/cfg".to_string()),
             ("pi_harness_sandbox_file".to_string(), "pi.json".to_string()),
+            ("PI_CODING_AGENT".to_string(), "true".to_string()),
+            ("PI_CODING_AGENT_DIR".to_string(), "/rt/agent".to_string()),
+            ("PI_SESSION_ID".to_string(), "ses-1".to_string()),
+            ("PI_LLM_API_KEY".to_string(), "sk-live".to_string()),
+            ("pi_model_id".to_string(), "gpt-5".to_string()),
             ("OpenAI_Api_Key".to_string(), "sk-1".to_string()),
             ("ANTHROPIC_API_KEY".to_string(), "sk-ant".to_string()),
             ("gemini_api_key".to_string(), "gem".to_string()),

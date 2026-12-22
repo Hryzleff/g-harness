@@ -192,7 +192,7 @@ fn bootstrap_for_session(
 fn ensure_not_busy(pool: &pi_pool::PiPool, session_id: &str) -> Result<(), AppError> {
     match pool.busy_reason(session_id) {
         Some(reason) => Err(AppError::Other(format!(
-            "pi is busy in session {session_id}: {reason}; wait for it to finish before starting another request"
+            "Agent runtime is busy in session {session_id}: {reason}; wait for it to finish before starting another request"
         ))),
         None => Ok(()),
     }
@@ -565,18 +565,19 @@ pub fn delete_session(
     // underneath it. The spare is only an optimisation and restarts on demand.
     state.pool.drop_spare();
 
-    // pi session files live outside SQLite; remove this chat's runtime dir only
-    // after the row is gone, so a failed delete leaves the history recoverable.
-    let dir = state
-        .runtime_dir
-        .join("pi")
-        .join(pi_pool::safe_session_key(&session_id));
-    if dir.exists() {
-        if let Err(err) = std::fs::remove_dir_all(&dir) {
-            eprintln!(
-                "[g-harness] runtime dir {} was not removed: {err}",
-                dir.display()
-            );
+    // Session runtime files live outside SQLite; remove both current and legacy
+    // runtime dirs only after the row is gone, so a failed delete leaves history recoverable.
+    for dir in [
+        pi_pool::session_root(&state.runtime_dir, &session_id),
+        pi_pool::legacy_session_root(&state.runtime_dir, &session_id),
+    ] {
+        if dir.exists() {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                eprintln!(
+                    "[g-harness] runtime dir {} was not removed: {err}",
+                    dir.display()
+                );
+            }
         }
     }
     Ok(())
@@ -2066,7 +2067,7 @@ pub async fn get_pi_status(state: State<'_, AppState>) -> Result<PiStatus, AppEr
         ))
     })
     .await
-    .map_err(|err| AppError::Other(format!("pi status task failed: {err}")))?;
+    .map_err(|err| AppError::Other(format!("Runtime status task failed: {err}")))?;
     status
 }
 

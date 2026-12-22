@@ -111,12 +111,40 @@ pub fn safe_session_key(session_id: &str) -> String {
         .collect()
 }
 
-/// Directory holding pi session files for one chat: `<runtime>/pi/<id>/sessions`.
-pub fn session_dir(runtime_dir: &Path, session_id: &str) -> PathBuf {
+/// Subdirectory inside `runtime_dir` holding per-chat agent, session, and
+/// workspace trees (`<runtime>/chats/<id>`).
+pub const RUNTIME_SESSIONS_DIR: &str = "chats";
+
+/// Legacy subdirectory used by earlier builds (`<runtime>/pi/<id>`). Retained
+/// solely so sandbox deny rules and chat deletion also cover pre-upgrade trees.
+pub const LEGACY_RUNTIME_SESSIONS_DIR: &str = "pi";
+
+/// Root directory for all per-chat runtime trees: `<runtime>/chats`.
+pub fn runtime_sessions_root(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join(RUNTIME_SESSIONS_DIR)
+}
+
+/// Root directory for one chat's runtime files: `<runtime>/chats/<id>`.
+pub fn session_root(runtime_dir: &Path, session_id: &str) -> PathBuf {
+    runtime_sessions_root(runtime_dir).join(safe_session_key(session_id))
+}
+
+/// Legacy root directory for one chat's pre-upgrade runtime files: `<runtime>/pi/<id>`.
+pub fn legacy_session_root(runtime_dir: &Path, session_id: &str) -> PathBuf {
     runtime_dir
-        .join("pi")
+        .join(LEGACY_RUNTIME_SESSIONS_DIR)
         .join(safe_session_key(session_id))
-        .join("sessions")
+}
+
+/// Default workspace directory for a chat without attached project folders:
+/// `<runtime>/chats/<id>/workspace`.
+pub fn session_workspace_dir(runtime_dir: &Path, session_id: &str) -> PathBuf {
+    session_root(runtime_dir, session_id).join("workspace")
+}
+
+/// Directory holding runtime session files for one chat: `<runtime>/chats/<id>/sessions`.
+pub fn session_dir(runtime_dir: &Path, session_id: &str) -> PathBuf {
+    session_root(runtime_dir, session_id).join("sessions")
 }
 
 /// How the pi process should be started for a chat.
@@ -406,7 +434,7 @@ pub fn drift_verdict(
     };
     if !same {
         return DriftVerdict::Drifted(format!(
-            "pi session file mismatch: expected {}, got {:?}",
+            "Session file mismatch: expected {}, got {:?}",
             expected_session_file.display(),
             actual_session_file
         ));
@@ -419,12 +447,12 @@ pub fn drift_verdict(
         Some(leaf) => match current_leaf {
             Some(current) if leaf_is_on_branch(leaf, current, entries) => DriftVerdict::Consistent,
             Some(current) => DriftVerdict::Drifted(format!(
-                "pi session leaf {leaf} is not on the branch that ends at {current}"
+                "Session leaf {leaf} is not on the branch that ends at {current}"
             )),
             // Without a current leaf the ancestry cannot be proven; fail closed
             // instead of accepting a leaf that merely appears in the file.
             None => DriftVerdict::Drifted(format!(
-                "pi did not report a current leaf to confirm the stored leaf {leaf}"
+                "Agent runtime did not report a current leaf to confirm the stored leaf {leaf}"
             )),
         },
     }
@@ -651,7 +679,7 @@ impl PiRuntime {
     pub fn enqueue(&self, payload: &serde_json::Value) -> Result<(), AppError> {
         if self.is_dead() {
             return Err(AppError::Other(format!(
-                "pi stopped accepting input for session {}",
+                "Agent runtime stopped accepting input for session {}",
                 self.chat_id()
             )));
         }
@@ -735,7 +763,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn not_running(session_id: &str) -> AppError {
     AppError::Other(format!(
-        "pi is not running for session {session_id}; start a prompt first"
+        "Agent runtime is not running for session {session_id}; start a prompt first"
     ))
 }
 
@@ -818,14 +846,16 @@ pub async fn request_with_timeout(
             // The router was cleared (process stop). Drop the entry anyway, so
             // every error path leaves the router without a dead sender.
             runtime.responses.cancel(&id);
-            Err(AppError::Other(format!("pi stopped before answering {id}")))
+            Err(AppError::Other(format!(
+                "Agent runtime stopped before answering {id}"
+            )))
         }
         Err(_) => {
             // Nobody will ever resolve this id: drop the sender so the router
             // does not keep a dead entry for every timed-out request.
             runtime.responses.cancel(&id);
             Err(AppError::Other(format!(
-                "pi did not answer {id} within {} s",
+                "Agent runtime did not answer {id} within {} s",
                 deadline.as_secs()
             )))
         }
@@ -1409,13 +1439,13 @@ mod tests {
             plan,
             Bootstrap::Create {
                 session_id: "s1".into(),
-                session_dir: runtime.join("pi").join("s1").join("sessions"),
+                session_dir: runtime.join("chats").join("s1").join("sessions"),
             }
         );
-        // The chat id is sanitized so it cannot escape `<runtime>/pi`.
+        // The chat id is sanitized so it cannot escape `<runtime>/chats`.
         assert_eq!(
             session_dir(runtime, "../evil/id"),
-            runtime.join("pi").join("---evil-id").join("sessions")
+            runtime.join("chats").join("---evil-id").join("sessions")
         );
     }
 
@@ -1469,7 +1499,7 @@ mod tests {
             plan,
             Bootstrap::Create {
                 session_id: "s1".into(),
-                session_dir: Path::new("C:/rt").join("pi").join("s1").join("sessions"),
+                session_dir: Path::new("C:/rt").join("chats").join("s1").join("sessions"),
             }
         );
     }
@@ -1482,7 +1512,7 @@ mod tests {
             plan,
             Bootstrap::Create {
                 session_id: "s1".into(),
-                session_dir: runtime.join("pi").join("s1").join("sessions"),
+                session_dir: runtime.join("chats").join("s1").join("sessions"),
             }
         );
         let err = bootstrap_plan(runtime, "s1", Some(""), true).expect_err("legacy");
@@ -1670,7 +1700,7 @@ mod tests {
             .to_string();
         assert_eq!(
             message,
-            "pi is not running for session s1; start a prompt first"
+            "Agent runtime is not running for session s1; start a prompt first"
         );
     }
 
