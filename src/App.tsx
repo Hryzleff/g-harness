@@ -6,7 +6,7 @@ import { ChatWorkspace } from "@/components/chat/chat-workspace";
 import { ExportChatModal } from "@/components/chat/export-chat-modal";
 import { CommandPalette } from "@/components/layout/command-palette";
 import { ContextMenuHost } from "@/components/layout/context-menu-host";
-import { TitleBar } from "@/components/layout/titlebar";
+import { isMacPlatform, TitleBar } from "@/components/layout/titlebar";
 import { McpPanel } from "@/components/panels/mcp-panel";
 import { SettingsPanel } from "@/components/panels/settings-panel";
 import { TemplatesPanel } from "@/components/panels/templates-panel";
@@ -130,8 +130,11 @@ export default function App() {
         openPanel("settings");
         return;
       }
-      // Ctrl-only zoom: Alt/Meta combinations belong to the OS or the browser.
-      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      // Platform-native zoom: Cmd on macOS, Ctrl on Windows/Linux.
+      const zoomMod = isMacPlatform()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (zoomMod && !event.altKey) {
         if (event.key === "=" || event.key === "+") {
           event.preventDefault();
           const current = scaleTarget.current;

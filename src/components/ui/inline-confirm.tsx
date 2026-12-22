@@ -68,7 +68,7 @@ export function InlineConfirmButton({
           onConfirm();
           setArmed(false);
         }}
-        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
+        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-destructive-foreground hover:bg-destructive"
       >
         {t("confirm.yes")}
       </button>
@@ -107,7 +107,7 @@ export function ConfirmActions({
           event.stopPropagation();
           onConfirm();
         }}
-        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-white hover:bg-destructive"
+        className="rounded bg-destructive/90 px-1.5 py-0.5 text-xs font-medium text-destructive-foreground hover:bg-destructive"
       >
         {t("confirm.yes")}
       </button>

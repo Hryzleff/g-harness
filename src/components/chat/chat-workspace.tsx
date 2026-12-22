@@ -102,11 +102,21 @@ export function ChatWorkspace() {
       ? pendingApproval.scope
       : null;
 
-  // Quick Enter / Escape approval shortcuts when the user is not typing in a field.
+  // Quick Enter / Escape approval shortcuts when the user is not typing in a field
+  // and no modal, sheet, command palette, or popup menu is open above the chat.
   useEffect(() => {
     if (!activeSessionId || !pendingApproval) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const appState = useApp.getState();
+      if (
+        appState.commandPaletteOpen ||
+        appState.panel !== null ||
+        appState.exportChatSessionId !== null ||
+        document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+      ) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName ?? "";
       if (

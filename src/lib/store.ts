@@ -187,6 +187,35 @@ function upsertToolCall(toolCalls: ToolCall[], call: ToolCall): ToolCall[] {
     : [...toolCalls, call];
 }
 
+function pushPreviewState(
+  state: Pick<AppStore, "previewHistory" | "previewHistoryIndex">,
+  payload: PreviewPayload,
+): Partial<AppStore> {
+  const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
+  const last = head[head.length - 1];
+  const same =
+    last &&
+    last.kind === payload.kind &&
+    last.url === payload.url &&
+    last.filePath === payload.filePath &&
+    last.html === payload.html;
+  const nextHistory = same ? [...head.slice(0, -1), payload] : [...head, payload].slice(-30);
+  return {
+    previewItem: payload,
+    previewHistory: nextHistory,
+    previewHistoryIndex: nextHistory.length - 1,
+    previewDrawerOpen: true,
+    taskDrawerOpen: false,
+  };
+}
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 /** Keeps the live output and the start time of a command that is already known. */
 function upsertTask(tasks: SessionTask[], task: SessionTask): SessionTask[] {
   const index = tasks.findIndex((item) => item.id === task.id);
@@ -864,25 +893,14 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
       if (!unsubscribePreviewOpen && typeof api.onPreviewOpen === "function") {
         unsubscribePreviewOpen = await api.onPreviewOpen((payload) => {
-          set((state) => {
-            const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
-            const last = head[head.length - 1];
-            const same =
-              last &&
-              last.kind === payload.kind &&
-              last.url === payload.url &&
-              last.filePath === payload.filePath;
-            const nextHistory = same
-              ? [...head.slice(0, -1), payload]
-              : [...head, payload].slice(-30);
-            return {
-              previewItem: payload,
-              previewHistory: nextHistory,
-              previewHistoryIndex: nextHistory.length - 1,
-              previewDrawerOpen: true,
-              taskDrawerOpen: false,
-            };
-          });
+          // Only open/replace the Preview pane when the event belongs to the
+          // active chat (or has no session scope), so a background agent never
+          // hijacks the user's current workspace or closes its TaskOutputDrawer.
+          const activeId = get().activeSessionId;
+          if (payload.sessionId && activeId && payload.sessionId !== activeId) {
+            return;
+          }
+          set((state) => pushPreviewState(state, payload));
         });
       }
     } catch (error) {
@@ -1016,6 +1034,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       activeProjectId: session?.projectId ?? null,
       projectSettingsId: null,
       pendingScrollMessageId: null,
+      taskDrawerOpen: false,
+      openTaskId: null,
       // A transcript already in memory shows at once, so switching back never
       // blanks a chat whose text is still known. A live turn with nothing cached
       // has neither history to show nor anything reloadable yet (the turn owns
@@ -1315,12 +1335,18 @@ export const useApp = create<AppStore>()((set, get) => ({
   editAndResendMessage: async (sessionId, messageId, newContent) => {
     const trimmed = newContent.trim();
     if (!trimmed || get().isSessionBusy(sessionId)) return;
-    await api.truncateSessionFromMessage(sessionId, messageId);
-    await get().refreshSessionHistory(sessionId);
-    if (get().activeSessionId !== sessionId) {
-      await get().selectSession(sessionId);
+    try {
+      await api.truncateSessionFromMessage(sessionId, messageId);
+      await get().refreshSessionHistory(sessionId);
+      if (get().activeSessionId !== sessionId) {
+        await get().selectSession(sessionId);
+      }
+      await get().send(trimmed);
+    } catch (error) {
+      toast.error(t("store.sendPromptError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
     }
-    await get().send(trimmed);
   },
 
   regenerateAssistantMessage: async (sessionId, assistantMessageId) => {
@@ -1338,13 +1364,21 @@ export const useApp = create<AppStore>()((set, get) => ({
         break;
       }
     }
-    if (!targetUserMsg || !targetUserMsg.content.trim()) return;
-    await api.truncateSessionFromMessage(sessionId, targetUserMsg.id);
-    await get().refreshSessionHistory(sessionId);
-    if (get().activeSessionId !== sessionId) {
-      await get().selectSession(sessionId);
+    if (!targetUserMsg || (!targetUserMsg.content.trim() && targetUserMsg.attachments.length === 0)) {
+      return;
     }
-    await get().send(targetUserMsg.content);
+    try {
+      await api.truncateSessionFromMessage(sessionId, targetUserMsg.id);
+      await get().refreshSessionHistory(sessionId);
+      if (get().activeSessionId !== sessionId) {
+        await get().selectSession(sessionId);
+      }
+      await get().send(targetUserMsg.content);
+    } catch (error) {
+      toast.error(t("store.sendPromptError"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
   },
 
   setDesktopNotifications: async (enabled) => {
@@ -1421,17 +1455,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     const target = rawTarget.trim();
     if (!target) return;
     const pushItem = (payload: PreviewPayload) => {
-      set((state) => {
-        const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
-        const nextHistory = [...head, payload].slice(-30);
-        return {
-          previewItem: payload,
-          previewHistory: nextHistory,
-          previewHistoryIndex: nextHistory.length - 1,
-          previewDrawerOpen: true,
-          taskDrawerOpen: false,
-        };
-      });
+      set((state) => pushPreviewState(state, payload));
     };
     const isHttp = /^https?:\/\//i.test(target);
     const sessionId = explicitSessionId ?? get().activeSessionId;
@@ -1474,17 +1498,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       title: title?.trim() || t("preview.inlineHtmlTitle"),
       filePath: null,
     };
-    set((state) => {
-      const head = state.previewHistory.slice(0, state.previewHistoryIndex + 1);
-      const nextHistory = [...head, payload].slice(-30);
-      return {
-        previewItem: payload,
-        previewHistory: nextHistory,
-        previewHistoryIndex: nextHistory.length - 1,
-        previewDrawerOpen: true,
-        taskDrawerOpen: false,
-      };
-    });
+    set((state) => pushPreviewState(state, payload));
   },
   previewBack: () => {
     const { previewHistory, previewHistoryIndex } = get();
@@ -2560,9 +2574,11 @@ export const useApp = create<AppStore>()((set, get) => ({
   send: async (explicitText) => {
     const explicit = explicitText?.trim() ?? "";
     const baseText = explicit || get().draft.trim();
-    if (!baseText) return;
+    const quotes = explicit ? [] : get().composerQuotes;
+    const attachments = explicit ? [] : get().attachments;
+    if (!baseText && quotes.length === 0 && attachments.length === 0) return;
 
-    if (!explicit) {
+    if (!explicit && baseText) {
       // Harness-level commands are intercepted before any messages are created.
       const goalArg = slashArgument(baseText, "goal");
       if (goalArg !== null) {
@@ -2626,7 +2642,6 @@ export const useApp = create<AppStore>()((set, get) => ({
       }
     }
 
-    const quotes = explicit ? [] : get().composerQuotes;
     const text =
       quotes.length > 0
         ? composeWithQuotes(
@@ -2642,7 +2657,6 @@ export const useApp = create<AppStore>()((set, get) => ({
     // background must not stop the user from sending here.
     if (get().isSessionBusy(sessionId)) return;
 
-    const attachments = explicit ? [] : get().attachments;
     const now = new Date().toISOString();
     const localUser: ChatMessage = {
       id: `local-user-${Date.now()}`,
@@ -2743,18 +2757,21 @@ export const useApp = create<AppStore>()((set, get) => ({
     if (!sessionId || !get().isSessionBusy(sessionId)) return;
     try {
       await api.cancelGeneration(sessionId);
-      // The user ended the turn: liveness is cleared here as well as on `done`,
-      // so a lost closing event cannot leave the composer locked. An open
-      // approval is never dropped silently.
+      // `PiBridge::cancel` already cancelled every pending `ctx.ui.confirm`
+      // dialog before aborting the turn, so clear liveness and approvals here
+      // too — otherwise a dead approval banner stays on screen and blocks the
+      // composer until the closing event arrives.
       const run = get().runStates[sessionId];
-      if (run?.active) {
+      if (run && (run.active || run.approvals.length > 0)) {
         set({
           runStates: {
             ...get().runStates,
             [sessionId]: {
               ...run,
               active: false,
-              status: run.approvals.length > 0 ? "waiting-approval" : "idle",
+              status: "idle",
+              approvals: [],
+              turnStatus: undefined,
             },
           },
         });
@@ -2905,21 +2922,39 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const removed = get().sessions.find((item) => item.id === id);
       await api.deleteSession(id);
-      const runStates = { ...get().runStates };
-      delete runStates[id];
-      const messagesBySession = { ...get().messagesBySession };
-      delete messagesBySession[id];
+      const state = get();
+      const previewHistory = state.previewHistory.filter((item) => item.sessionId !== id);
+      const previewOwned = state.previewItem?.sessionId === id;
       set({
-        sessions: get().sessions.filter((item) => item.id !== id),
-        runStates,
-        messagesBySession,
+        sessions: state.sessions.filter((item) => item.id !== id),
+        runStates: omitKey(state.runStates, id),
+        messagesBySession: omitKey(state.messagesBySession, id),
+        tasksBySession: omitKey(state.tasksBySession, id),
+        bgTasksBySession: omitKey(state.bgTasksBySession, id),
+        sessionVaults: omitKey(state.sessionVaults, id),
+        checkpointsBySession: omitKey(state.checkpointsBySession, id),
+        contextStats: omitKey(state.contextStats, id),
+        sideQuestions: omitKey(state.sideQuestions, id),
+        ...(previewOwned
+          ? {
+              previewDrawerOpen: false,
+              previewItem: null,
+              previewHistory,
+              previewHistoryIndex: previewHistory.length - 1,
+            }
+          : previewHistory.length !== state.previewHistory.length
+            ? {
+                previewHistory,
+                previewHistoryIndex: Math.min(state.previewHistoryIndex, previewHistory.length - 1),
+              }
+            : {}),
         projects: removed?.projectId
-          ? get().projects.map((project) =>
+          ? state.projects.map((project) =>
               project.id === removed.projectId
                 ? { ...project, chatCount: Math.max(0, project.chatCount - 1) }
                 : project,
             )
-          : get().projects,
+          : state.projects,
       });
       if (get().activeSessionId === id) get().newChat();
       toast.success(t("store.deleteSessionSuccess"));

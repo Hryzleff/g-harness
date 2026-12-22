@@ -22,7 +22,12 @@ export function ExportChatModal() {
   const session = sessions.find((item) => item.id === sessionId);
   const defaultFilename = sanitizeExportFilename(session?.title ?? "chat");
 
-  const runSave = async (targetSessionId: string, filename: string, shouldUnmask: boolean) => {
+  const runSave = async (
+    targetSessionId: string,
+    filename: string,
+    shouldUnmask: boolean,
+    closeOnError = false,
+  ) => {
     setExporting(true);
     try {
       const path = await api.pickSaveFile(filename, "Markdown", ["md"]);
@@ -37,6 +42,7 @@ export function ExportChatModal() {
       toast.error(t("chat.export.errorToast"), {
         description: error instanceof Error ? error.message : String(error),
       });
+      if (closeOnError) closeExportChat();
     } finally {
       setExporting(false);
     }
@@ -59,7 +65,7 @@ export function ExportChatModal() {
       .then((entries) => {
         if (cancelled) return;
         if (entries.length === 0) {
-          void runSave(sessionId, defaultFilename, false);
+          void runSave(sessionId, defaultFilename, false, true);
         } else {
           setVaultCount(entries.length);
         }
@@ -67,7 +73,7 @@ export function ExportChatModal() {
       .catch(() => {
         if (cancelled) return;
         // If vault inspection fails, default safely to masked save flow.
-        void runSave(sessionId, defaultFilename, false);
+        void runSave(sessionId, defaultFilename, false, true);
       });
 
     return () => {

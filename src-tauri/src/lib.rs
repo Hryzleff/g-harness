@@ -294,7 +294,7 @@ pub mod test_support {
         Attachment, CreateProjectInput, McpServer, ModelConnectionInput, Project, Session,
     };
     pub use crate::oauth::OAuthManager;
-    pub use crate::pi_bridge::{GenerationContext, PiBridge};
+    pub use crate::pi_bridge::{rebuild_pi_session_file, GenerationContext, PiBridge};
     pub use crate::pi_pool::PiPool;
     pub use crate::preview_server::{PreviewPayload, PreviewServer, PREVIEW_OPEN_EVENT};
     pub use crate::sandbox::{

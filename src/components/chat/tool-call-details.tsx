@@ -99,13 +99,13 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
             {command}
           </pre>
         ) : (
-          <pre className="max-h-[220px] overflow-auto rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
+          <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/70 bg-code px-2.5 py-2 font-mono text-xs leading-relaxed text-muted-foreground">
             {JSON.stringify(rest, null, 2)}
           </pre>
         )}
 
         {(code || sqlText || command) && Object.keys(rest).length > 0 ? (
-          <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
+          <pre className="mt-1.5 max-h-[120px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 font-mono text-xs leading-relaxed text-muted-foreground">
             {JSON.stringify(rest, null, 2)}
           </pre>
         ) : null}
@@ -138,8 +138,7 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
         ) : call.result ? (
           <pre
             className={cn(
-              "max-h-[260px] overflow-auto rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-[0.875rem] leading-relaxed text-muted-foreground",
-              isCodemode && "whitespace-pre-wrap break-words",
+              "max-h-[260px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 font-mono text-xs leading-relaxed text-muted-foreground",
             )}
           >
             {call.result.text ?? JSON.stringify(call.result, null, 2)}

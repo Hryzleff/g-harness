@@ -40,11 +40,13 @@ export function ContextUsage({
   stats,
   loading,
   streaming,
+  hasSession = true,
   onCompact,
 }: {
   stats: ContextStats | null;
   loading: boolean;
   streaming: boolean;
+  hasSession?: boolean;
   onCompact: () => Promise<void>;
 }) {
   const { t } = useT();
@@ -195,6 +197,7 @@ export function ContextUsage({
         onOpenChange={setReportOpen}
         stats={stats}
         streaming={streaming}
+        hasSession={hasSession}
         onCompact={onCompact}
       />
     </div>
@@ -265,12 +268,14 @@ function ContextReport({
   onOpenChange,
   stats,
   streaming,
+  hasSession,
   onCompact,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   stats: ContextStats | null;
   streaming: boolean;
+  hasSession: boolean;
   onCompact: () => Promise<void>;
 }) {
   const { t } = useT();
@@ -280,7 +285,13 @@ function ContextReport({
   const window = stats?.contextWindow ?? null;
   const autoCompactAt =
     window != null ? window - (stats?.compactionReserveTokens ?? 0) : null;
-  const compactable = percent >= 80;
+  const recommendCompact = percent >= 80;
+  const compactDisabled = !stats || !hasSession || streaming || compacting;
+  const compactDisabledReason = !hasSession
+    ? t("context.compact.requiresActive")
+    : streaming
+      ? t("markdown.openuiSessionBusy")
+      : undefined;
 
   const runCompact = async () => {
     setCompacting(true);
@@ -305,8 +316,10 @@ function ContextReport({
         footer={
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 text-[0.8125rem] leading-relaxed text-muted-foreground">
-              {compactable && !streaming ? (
+              {!hasSession ? (
                 t("context.compact.requiresActive")
+              ) : streaming ? (
+                t("markdown.openuiSessionBusy")
               ) : autoCompactAt != null ? (
                 <>
                   {t("context.autoCompactPrefix")}
@@ -321,11 +334,11 @@ function ContextReport({
             </div>
             <Button
               size="sm"
-              variant={compactable ? "default" : "outline"}
+              variant={recommendCompact ? "default" : "outline"}
               className="h-8 shrink-0 px-2.5 text-xs"
               onClick={() => void runCompact()}
-              disabled={!stats || !compactable || !streaming || compacting}
-              title={!streaming ? t("context.compact.requiresActive") : undefined}
+              disabled={compactDisabled}
+              title={compactDisabledReason}
             >
               {compacting ? (
                 <Loader2 className="size-3.5 animate-spin" />

@@ -18,7 +18,7 @@ import rehypeSanitize from "rehype-sanitize";
 import type { Options as SanitizeSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { openProjectPath } from "@/lib/api";
+import { isTauri, openExternalUrl, openProjectPath } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import {
   HTML_PREVIEW_SANDBOX,
@@ -401,8 +401,23 @@ const componentsFor = (sessionId: string, t: ReturnType<typeof useT>["t"]): Comp
     }
     const safe = sanitizeLink(href);
     if (!safe) return <>{children}</>;
+    const isHttp = /^https?:\/\//i.test(safe);
     return (
-      <a href={safe} target="_blank" rel="noreferrer noopener">
+      <a
+        href={safe}
+        target="_blank"
+        rel="noreferrer noopener"
+        onClick={
+          isTauri && isHttp
+            ? (event) => {
+                event.preventDefault();
+                void openExternalUrl(safe).catch((cause) => {
+                  toast.error(cause instanceof Error ? cause.message : String(cause));
+                });
+              }
+            : undefined
+        }
+      >
         {children}
       </a>
     );

@@ -11,7 +11,7 @@ import { useApp } from "@/lib/store";
 import type { ScheduledJob } from "@/lib/types";
 
 export function SettingsAutomationsSection() {
-  const { t } = useT();
+  const { t, locale } = useT();
   const projects = useApp((s) => s.projects);
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
   const [loading, setLoading] = useState(true);
@@ -229,7 +229,9 @@ export function SettingsAutomationsSection() {
                   <div className="text-xs text-muted-foreground/75">
                     {job.lastRunAt
                       ? t("settings.automations.lastRun", {
-                          time: new Date(job.lastRunAt).toLocaleString(),
+                          time: new Date(job.lastRunAt).toLocaleString(
+                            locale === "ru" ? "ru-RU" : "en-US",
+                          ),
                         })
                       : t("settings.automations.neverRun")}
                   </div>

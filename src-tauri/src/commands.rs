@@ -1615,6 +1615,7 @@ pub fn fork_session(
     message_id: String,
 ) -> Result<Session, AppError> {
     let forked = state.db.fork_session(&session_id, &message_id)?;
+    crate::pi_bridge::rebuild_pi_session_file(&state.db, &state.runtime_dir, &forked.id)?;
     let _ = state.db.log_audit(
         Some(&forked.id),
         forked.project_id.as_deref(),
@@ -1630,10 +1631,12 @@ pub fn truncate_session_from_message(
     session_id: String,
     message_id: String,
 ) -> Result<usize, AppError> {
+    ensure_not_busy(&state.pool, &session_id)?;
     state.pool.drop_session(&session_id);
     let deleted = state
         .db
         .truncate_session_from_message(&session_id, &message_id)?;
+    crate::pi_bridge::rebuild_pi_session_file(&state.db, &state.runtime_dir, &session_id)?;
     let _ = state.db.log_audit(
         Some(&session_id),
         None,
@@ -3115,7 +3118,7 @@ pub async fn send_prompt(
     )
     .await?;
     let text = masked.text.trim().to_string();
-    if text.is_empty() {
+    if text.is_empty() && input.attachments.is_empty() {
         return Err(AppError::Other("Empty request".into()));
     }
     let connection = state.db.model_connection(&session.connection_id)?;
@@ -3264,12 +3267,21 @@ pub async fn send_prompt(
         );
     }
 
+    let title_source = if text.is_empty() {
+        input
+            .attachments
+            .first()
+            .map(|a| a.name.as_str())
+            .unwrap_or("Attachment")
+    } else {
+        text.as_str()
+    };
     let title = if session.message_count <= 1 {
-        Some(derive_title(&text))
+        Some(derive_title(title_source))
     } else {
         None
     };
-    let preview: String = text.chars().take(160).collect();
+    let preview: String = title_source.chars().take(160).collect();
     db.touch_session(&session.id, Some(&preview), title.as_deref())?;
     let session = db.get_session(&session.id)?;
 
@@ -3616,25 +3628,24 @@ pub fn open_project_path(
 }
 
 /// Resolves a local project/workspace file or validated `http(s)` URL for the
-/// built-in Preview pane and emits `preview-open` so the drawer opens cleanly.
+/// built-in Preview pane. Returns the payload directly to the UI caller without
+/// re-emitting `preview-open` (which is reserved for agent-initiated `show_preview`
+/// IPC), avoiding duplicate entries in browser history.
 #[tauri::command]
 pub fn open_preview(
-    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     target: String,
     title: Option<String>,
 ) -> Result<crate::preview_server::PreviewPayload, AppError> {
-    let payload = state.preview.resolve_target(
+    state.preview.resolve_target(
         &state.db,
         &state.runtime_dir,
         &session_id,
         &target,
         title.as_deref(),
         None,
-    )?;
-    let _ = tauri::Emitter::emit(&app, crate::preview_server::PREVIEW_OPEN_EVENT, &payload);
-    Ok(payload)
+    )
 }
 
 /// Opens a validated `http://` or `https://` URL in the OS default browser.

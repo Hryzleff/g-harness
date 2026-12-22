@@ -291,8 +291,10 @@ export function Composer() {
     refreshContextPreview,
   ]);
 
+  const canSend =
+    !busy && (Boolean(draft.trim()) || attachments.length > 0 || composerQuotes.length > 0);
   const submit = () => {
-    if (!draft.trim() || busy) return;
+    if (!canSend) return;
     void send();
   };
 
@@ -615,7 +617,13 @@ export function Composer() {
                         value={modelSearch}
                         onChange={(event) => setModelSearch(event.target.value)}
                         onKeyDown={(event) => {
-                          if (event.key !== "Escape") event.stopPropagation();
+                          if (
+                            event.key !== "Escape" &&
+                            event.key !== "ArrowDown" &&
+                            event.key !== "ArrowUp"
+                          ) {
+                            event.stopPropagation();
+                          }
                         }}
                         placeholder={t("composer.model.search")}
                         className="h-8 w-full rounded-md border border-border bg-background/40 pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring/60"
@@ -917,6 +925,7 @@ export function Composer() {
                 stats={activeSessionId ? contextStats : draftContextStats}
                 loading={activeSessionId ? loadingMessages : draftContextLoading}
                 streaming={streamingHere}
+                hasSession={Boolean(activeSessionId)}
                 onCompact={compactContext}
               />
               <Tooltip content={t("composer.attach.tooltip")}>
@@ -947,7 +956,7 @@ export function Composer() {
                   size="icon-sm"
                   className="size-7 rounded-lg"
                   onClick={submit}
-                  disabled={!draft.trim() || busy}
+                  disabled={!canSend}
                   aria-label={t("composer.send")}
                 >
                   <ArrowUp className="size-4" />

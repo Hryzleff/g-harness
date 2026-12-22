@@ -23,7 +23,8 @@ use crate::models::ProxyConfig;
 use crate::pi_pool::PiPool;
 
 pub const APP_UPDATE_EVENT: &str = "app-update-progress";
-const UPDATER_TIMEOUT: Duration = Duration::from_secs(20);
+const UPDATER_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+const UPDATER_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const PROGRESS_EMIT_STEP_BYTES: u64 = 128 * 1024;
 const ENDPOINT_OVERRIDE_ENV: &str = "G_HARNESS_UPDATER_ENDPOINT";
 
@@ -147,7 +148,7 @@ fn build_updater(
 
     let mut builder = app
         .updater_builder()
-        .timeout(UPDATER_TIMEOUT)
+        .timeout(UPDATER_DOWNLOAD_TIMEOUT)
         .on_before_exit(move || {
             bg_tasks.kill_all();
             pool.drop_all();
@@ -178,9 +179,14 @@ pub async fn check(
     bg_tasks: Arc<BgTaskManager>,
 ) -> Result<AppUpdateInfo, AppError> {
     let updater = build_updater(app, proxy, pool, bg_tasks)?;
-    let found = updater
-        .check()
+    let found = tokio::time::timeout(UPDATER_CHECK_TIMEOUT, updater.check())
         .await
+        .map_err(|_| {
+            AppError::Other(format!(
+                "Update check timed out after {}s",
+                UPDATER_CHECK_TIMEOUT.as_secs()
+            ))
+        })?
         .map_err(|err| AppError::Other(format!("Update check failed: {err}")))?;
     let info = info_from_update(found.as_ref());
     pending.store(found);

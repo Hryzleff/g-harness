@@ -11,7 +11,7 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { LogoMark } from "@/components/brand/logo";
 import { Badge } from "@/components/reui/badge";
@@ -648,6 +648,7 @@ function AssistantMessage({
         {parsedPlan ? (
           <PlanProposalCard
             planMarkdown={parsedPlan}
+            sessionId={message.sessionId}
             approved={Boolean(approvedPlans[message.id])}
             busy={busy}
             onApprove={(edited) => void approvePlan(message.sessionId, message.id, edited)}
@@ -703,12 +704,14 @@ function AssistantMessage({
 
 function PlanProposalCard({
   planMarkdown,
+  sessionId,
   approved,
   busy,
   onApprove,
   onRevise,
 }: {
   planMarkdown: string;
+  sessionId: string;
   approved: boolean;
   busy: boolean;
   onApprove: (editedPlan: string) => void;
@@ -718,6 +721,10 @@ function PlanProposalCard({
   const [editing, setEditing] = useState(false);
   const [planDraft, setPlanDraft] = useState(planMarkdown);
   const [revision, setRevision] = useState("");
+
+  useEffect(() => {
+    if (!editing) setPlanDraft(planMarkdown);
+  }, [planMarkdown, editing]);
 
   return (
     <div className="mt-2.5 overflow-hidden rounded-lg border border-border/80 bg-card/60">
@@ -753,7 +760,7 @@ function PlanProposalCard({
             className="w-full resize-y rounded-md border border-border/70 bg-background/70 px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring"
           />
         ) : (
-          <Markdown content={planDraft} />
+          <Markdown content={planDraft} sessionId={sessionId} />
         )}
       </div>
 

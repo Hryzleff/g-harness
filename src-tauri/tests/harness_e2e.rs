@@ -2595,3 +2595,70 @@ fn smart_mode_readonly_bash_session_scope_and_show_preview_e2e() {
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
     assert!(response.contains("<h1>Hello Preview</h1>"), "{response}");
 }
+
+#[test]
+fn fork_and_truncate_preserve_pi_session_continuity_e2e() {
+    let server = MockServer::start(|index, _| match index {
+        0 => MockReply::text("Got alpha=42"),
+        1 => MockReply::text("Got beta=99"),
+        2 => MockReply::text("Fork sees alpha=42"),
+        _ => MockReply::text("Truncated sees alpha=42 and gamma=7"),
+    });
+    let env = TestEnv::new("fork-truncate", &server);
+    let session = env.session("smart", "medium", None);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let r1 = rt.block_on(env.send(&session.id, "remember alpha=42", Vec::new()));
+    assert_eq!(r1.trim(), "Got alpha=42");
+    let r2 = rt.block_on(env.send(&session.id, "now beta=99", Vec::new()));
+    assert_eq!(r2.trim(), "Got beta=99");
+
+    let msgs = env.db.messages(&session.id).unwrap();
+    assert_eq!(msgs.len(), 4);
+    let turn1_assistant_id = msgs[1].id.clone();
+    let turn2_user_id = msgs[2].id.clone();
+
+    // 1. Fork after turn 1 and rebuild pi's session file: next prompt must
+    // attach cleanly and carry turn 1 (not turn 2) to the model.
+    let forked = env
+        .db
+        .fork_session(&session.id, &turn1_assistant_id)
+        .expect("fork session");
+    g_harness_lib::test_support::rebuild_pi_session_file(&env.db, &env.runtime_dir, &forked.id)
+        .expect("rebuild forked pi session");
+    let r_fork = rt.block_on(env.send(&forked.id, "what is alpha?", Vec::new()));
+    assert_eq!(r_fork.trim(), "Fork sees alpha=42");
+
+    let reqs = server.requests();
+    let fork_req_json = serde_json::to_string(&reqs[2]).unwrap();
+    assert!(
+        fork_req_json.contains("remember alpha=42") && fork_req_json.contains("Got alpha=42"),
+        "forked turn must include turn 1 history: {fork_req_json}"
+    );
+    assert!(
+        !fork_req_json.contains("beta=99"),
+        "forked turn must not leak turn 2 after fork point: {fork_req_json}"
+    );
+
+    // 2. Truncate turn 2 (Edit & Resend / Regenerate), drop pooled process,
+    // rebuild pi's session file, and send replacement turn 2.
+    env.app.state::<AppState>().pool.drop_session(&session.id);
+    env.db
+        .truncate_session_from_message(&session.id, &turn2_user_id)
+        .expect("truncate turn 2");
+    g_harness_lib::test_support::rebuild_pi_session_file(&env.db, &env.runtime_dir, &session.id)
+        .expect("rebuild truncated pi session");
+    let r_trunc = rt.block_on(env.send(&session.id, "instead gamma=7", Vec::new()));
+    assert_eq!(r_trunc.trim(), "Truncated sees alpha=42 and gamma=7");
+
+    let reqs = server.requests();
+    let trunc_req_json = serde_json::to_string(&reqs[3]).unwrap();
+    assert!(
+        trunc_req_json.contains("remember alpha=42") && trunc_req_json.contains("instead gamma=7"),
+        "truncated turn must keep turn 1 and include replacement prompt: {trunc_req_json}"
+    );
+    assert!(
+        !trunc_req_json.contains("beta=99"),
+        "truncated turn must not replay deleted turn 2: {trunc_req_json}"
+    );
+}

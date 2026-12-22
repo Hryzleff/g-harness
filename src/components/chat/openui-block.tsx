@@ -2,6 +2,7 @@ import { BuiltinActionType, Renderer, type ActionEvent, type OpenUIError } from 
 import { Check, Code2, Copy, Eye, LayoutGrid, TriangleAlert } from "lucide-react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
+import { isTauri, openExternalUrl } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { formatOpenUiActionMessage, resolveOpenUiUrl } from "@/lib/openui/actions";
 import { openuiLibrary } from "@/lib/openui/catalog";
@@ -55,7 +56,13 @@ export function OpenUiBlock({
           toast.error(t("markdown.openuiBlockedUrl"));
           return;
         }
-        window.open(safeUrl, "_blank", "noopener,noreferrer");
+        if (isTauri && /^https?:\/\//i.test(safeUrl)) {
+          void openExternalUrl(safeUrl).catch((cause) => {
+            toast.error(cause instanceof Error ? cause.message : String(cause));
+          });
+        } else {
+          window.open(safeUrl, "_blank", "noopener,noreferrer");
+        }
         return;
       }
 

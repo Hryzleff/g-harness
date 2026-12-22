@@ -30,6 +30,8 @@ pub const BG_TOKEN_ENV: &str = "G_HARNESS_BG_TOKEN";
 pub const TASK_OUTPUT_LIMIT: usize = 200_000;
 const DEFAULT_TAIL_LINES: usize = 80;
 const MAX_TITLE_CHARS: usize = 120;
+const MAX_IPC_REQUEST_BYTES: u64 = 256 * 1024;
+const IPC_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,6 +180,26 @@ impl BgTaskManager {
         let _ = self.preview.set((server, emit));
     }
 
+    /// Returns true if a running background task with the given `title` and
+    /// `command` is already active for `session_id` (used to avoid overlapping
+    /// scheduled job runs).
+    pub fn has_running_task(&self, session_id: &str, title: &str, command: &str) -> bool {
+        let policy = self.session_masking_policy(session_id);
+        let expected_title =
+            masking::mask_with(&first_line(title.trim(), MAX_TITLE_CHARS), &policy).text;
+        let expected_cmd = masking::mask_with(command.trim(), &policy).text;
+        let tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.values().any(|record| {
+            record.task.session_id == session_id
+                && record.task.status == BgTaskStatus::Running
+                && record.task.title == expected_title
+                && record.task.command == expected_cmd
+        })
+    }
+
     pub fn ipc_port(&self) -> u16 {
         self.ipc_port
     }
@@ -216,8 +238,12 @@ impl BgTaskManager {
     async fn handle_ipc_connection(self: Arc<Self>, stream: tokio::net::TcpStream) {
         let (reader, mut writer) = stream.into_split();
         let mut line = String::new();
-        let mut buf_reader = BufReader::new(reader);
-        if buf_reader.read_line(&mut line).await.is_err() || line.trim().is_empty() {
+        let mut buf_reader = BufReader::new(reader.take(MAX_IPC_REQUEST_BYTES));
+        let read_ok = matches!(
+            tokio::time::timeout(IPC_READ_TIMEOUT, buf_reader.read_line(&mut line)).await,
+            Ok(Ok(n)) if n > 0
+        );
+        if !read_ok || line.trim().is_empty() {
             return;
         }
         let response = match serde_json::from_str::<IpcRequest>(line.trim()) {
@@ -616,7 +642,12 @@ impl BgTaskManager {
                     .iter()
                     .map(PathBuf::from)
                     .find(|p| p.is_dir())
-                    .unwrap_or_else(|| runtime_dir.join("pi").join(session_id).join("workspace"));
+                    .unwrap_or_else(|| {
+                        runtime_dir
+                            .join("pi")
+                            .join(crate::pi_pool::safe_session_key(session_id))
+                            .join("workspace")
+                    });
                 Some((sandbox, default_dir))
             }
             Err(AppError::Other(msg)) if msg == "Session not found" => None,

@@ -3,6 +3,7 @@ import {
   ClipboardList,
   Download,
   Folder,
+  Globe,
   MessageSquare,
   Plus,
   Search,
@@ -10,6 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isMacPlatform } from "@/components/layout/titlebar";
 import * as api from "@/lib/api";
 import {
   filterNamedItems,
@@ -46,6 +48,7 @@ export function CommandPalette() {
   const openPanel = useApp((state) => state.openPanel);
   const openSettingsSection = useApp((state) => state.openSettingsSection);
   const openExportChat = useApp((state) => state.openExportChat);
+  const openPreviewDrawer = useApp((state) => state.openPreviewDrawer);
   const setDraft = useApp((state) => state.setDraft);
 
   const [query, setQuery] = useState("");
@@ -54,6 +57,8 @@ export function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const reqCounter = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const isMac = isMacPlatform();
 
   useEffect(() => {
     if (!open) {
@@ -121,6 +126,15 @@ export function CommandPalette() {
         },
       },
       {
+        key: "act-preview",
+        group: "actions",
+        title: t("preview.toggleTooltip"),
+        onSelect: () => {
+          closePalette();
+          openPreviewDrawer();
+        },
+      },
+      {
         key: "act-audit",
         group: "actions",
         title: t("palette.actionAudit"),
@@ -180,6 +194,9 @@ export function CommandPalette() {
       onSelect: () => {
         closePalette();
         setDraft(`/${skill.slug} `);
+        requestAnimationFrame(() => {
+          document.getElementById("composer-input")?.focus();
+        });
       },
     }));
     const matchedMessages = hits.map<Entry>((hit) => ({
@@ -209,6 +226,7 @@ export function CommandPalette() {
     newChat,
     openExportChat,
     openPanel,
+    openPreviewDrawer,
     openSettingsSection,
     projects,
     query,
@@ -226,6 +244,14 @@ export function CommandPalette() {
       return Math.min(current, entries.length - 1);
     });
   }, [entries.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const item = listRef.current?.querySelector<HTMLElement>(
+      `[data-palette-index="${selectedIndex}"]`,
+    );
+    item?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIndex]);
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown") {
@@ -265,6 +291,7 @@ export function CommandPalette() {
   const entryIcon = (entry: Entry) => {
     if (entry.key === "act-new-chat") return <Plus className="size-3.5" />;
     if (entry.key === "act-settings") return <Settings className="size-3.5" />;
+    if (entry.key === "act-preview") return <Globe className="size-3.5" />;
     if (entry.key === "act-audit") return <ClipboardList className="size-3.5" />;
     if (entry.key === "act-export-chat") return <Download className="size-3.5" />;
     if (entry.group === "projects") return <Folder className="size-3.5" />;
@@ -301,7 +328,7 @@ export function CommandPalette() {
             ) : null}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
             {entries.length === 0 ? (
               <div className="py-10 text-center text-[0.8125rem] text-muted-foreground/70">
                 {t("palette.empty")}
@@ -319,6 +346,7 @@ export function CommandPalette() {
                     ) : null}
                     <button
                       type="button"
+                      data-palette-index={idx}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={entry.onSelect}
                       className={cn(
@@ -374,7 +402,7 @@ export function CommandPalette() {
               <span>↵ {t("palette.hintSelect")}</span>
               <span>Esc {t("palette.hintClose")}</span>
             </div>
-            <span className="font-mono">Ctrl+K</span>
+            <span className="font-mono">{isMac ? "⌘K" : "Ctrl+K"}</span>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

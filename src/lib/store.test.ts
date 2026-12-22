@@ -18,6 +18,7 @@ import { handlePiEvent, handlePiEvents, useApp } from "./store";
 
 const mocks = vi.hoisted(() => ({
   sendPrompt: vi.fn(),
+  cancelGeneration: vi.fn(),
   createSession: vi.fn(),
   respondToolApproval: vi.fn(),
   getMessages: vi.fn(),
@@ -2439,5 +2440,108 @@ describe("session-scoped approvals, turn status, and preview drawer store", () =
     useApp.getState().previewForward();
     expect(useApp.getState().previewItem?.title).toBe("Demo");
     expect(useApp.getState().previewHistoryIndex).toBe(1);
+  });
+
+  it("clears pending approvals on cancel, deduplicates preview history, supports attachment-only send, and cleans session state on remove/select", async () => {
+    mocks.cancelGeneration.mockResolvedValue(undefined);
+    useApp.setState({
+      sessions: [sessionA, sessionB],
+      activeSessionId: "a",
+      taskDrawerOpen: true,
+      openTaskId: "t-1",
+      tasksBySession: { a: [] },
+      bgTasksBySession: { a: [] },
+      sessionVaults: { a: [] },
+      checkpointsBySession: { a: [] },
+      contextStats: {
+        a: {
+          sessionId: "a",
+          usedTokens: 100,
+          contextWindow: 128_000,
+          percent: 1,
+          compactionReserveTokens: 16_000,
+          estimated: false,
+          segments: [],
+          topItems: [],
+          usage: {
+            inputTokens: 50,
+            outputTokens: 50,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            totalTokens: 100,
+            compactionReserveTokens: 16_000,
+            systemPromptTokens: 0,
+            skillsTokens: 0,
+            toolsTokens: 0,
+            turns: 1,
+            toolCalls: 0,
+            updatedAt: "2026-12-22T00:00:00Z",
+          },
+        },
+      },
+      sideQuestions: { a: [] },
+      runStates: {
+        a: {
+          ...emptyRun(),
+          status: "waiting-approval",
+          active: true,
+          approvals: [approvalA],
+          turnStatus: "Retrying (1/3)…",
+        },
+      },
+    });
+
+    await useApp.getState().cancel();
+    expect(mocks.cancelGeneration).toHaveBeenCalledWith("a");
+    expect(useApp.getState().runStates.a.approvals).toEqual([]);
+    expect(useApp.getState().runStates.a.status).toBe("idle");
+    expect(useApp.getState().runStates.a.turnStatus).toBeUndefined();
+
+    // Consecutive identical preview opens deduplicate so Back moves to previous page.
+    mocks.openPreview.mockResolvedValue({
+      sessionId: "a",
+      kind: "file",
+      url: "http://127.0.0.1:43210/p/tok/m/index.html",
+      title: "index.html",
+      filePath: "C:\\work\\index.html",
+    });
+    await useApp.getState().openPreviewTarget("index.html");
+    await useApp.getState().openPreviewTarget("index.html");
+    expect(useApp.getState().previewHistory).toHaveLength(1);
+
+    // Attachment-only send with empty draft invokes sendPrompt cleanly.
+    const img: Attachment = {
+      name: "shot.png",
+      path: "C:\\work\\shot.png",
+      size: 1024,
+      kind: "image/png",
+    };
+    mocks.sendPrompt.mockResolvedValueOnce({
+      session: sessionA,
+      userMessage: message("u-img", "a", { role: "user", content: "", attachments: [img] }),
+      assistantMessageId: "a-img",
+    });
+    useApp.setState({ draft: "", attachments: [img] });
+    await useApp.getState().send();
+    expect(mocks.sendPrompt).toHaveBeenCalledWith("a", "", [img]);
+
+    // Switching sessions closes stale TaskOutputDrawer.
+    useApp.setState({ taskDrawerOpen: true, openTaskId: "t-1" });
+    await useApp.getState().selectSession("b");
+    expect(useApp.getState().taskDrawerOpen).toBe(false);
+    expect(useApp.getState().openTaskId).toBeNull();
+
+    // Deleting a session cleans up its maps and preview if owned by it.
+    mocks.deleteSession.mockResolvedValueOnce(undefined);
+    await useApp.getState().removeSession("a");
+    const after = useApp.getState();
+    expect("a" in after.tasksBySession).toBe(false);
+    expect("a" in after.bgTasksBySession).toBe(false);
+    expect("a" in after.sessionVaults).toBe(false);
+    expect("a" in after.checkpointsBySession).toBe(false);
+    expect("a" in after.contextStats).toBe(false);
+    expect("a" in after.sideQuestions).toBe(false);
+    expect(after.previewDrawerOpen).toBe(false);
+    expect(after.previewItem).toBeNull();
   });
 });

@@ -92,6 +92,9 @@ pub async fn run_due_jobs_once(db: &Db, bg_tasks: &Arc<BgTaskManager>) -> usize 
         if !is_job_due(&job, now) {
             continue;
         }
+        if bg_tasks.has_running_task(SCHEDULER_SESSION_ID, &job.name, &job.command) {
+            continue;
+        }
 
         let now_rfc3339 = now.to_rfc3339_opts(SecondsFormat::Secs, true);
         match bg_tasks.start_task(

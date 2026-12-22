@@ -3963,6 +3963,147 @@ impl Drop for CompactingSlot<'_> {
     }
 }
 
+/// Rebuilds a valid pi v3 `.jsonl` session file from the remaining SQLite
+/// messages of `session_id` and pins `pi_session_path` + `pi_leaf_id`.
+///
+/// Used after `fork_session` and `truncate_session_from_message` (Edit & Resend
+/// / Regenerate) so the next `pi` turn attaches cleanly with the exact
+/// remaining conversation context instead of failing with `LEGACY_SESSION_MESSAGE`
+/// or replaying deleted turns.
+pub fn rebuild_pi_session_file(
+    db: &Db,
+    runtime_dir: &Path,
+    session_id: &str,
+) -> Result<Option<PathBuf>, AppError> {
+    let session = db.get_session(session_id)?;
+    let messages = db.messages(session_id)?;
+    let replayable: Vec<_> = messages
+        .into_iter()
+        .filter(|msg| match msg.role.as_str() {
+            "user" => !msg.content.trim().is_empty(),
+            "assistant" => {
+                (msg.status == "done" || msg.status == "stopped") && !msg.content.trim().is_empty()
+            }
+            _ => false,
+        })
+        .collect();
+
+    if replayable.is_empty() {
+        db.set_pi_session(session_id, None)?;
+        db.set_pi_leaf(session_id, None)?;
+        return Ok(None);
+    }
+
+    let project = match session.project_id.as_deref() {
+        Some(project_id) => db.project(project_id).ok(),
+        None => None,
+    };
+    let folders = crate::commands::effective_project_folders(&session, project.as_ref());
+    let cwd = folders
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| {
+            let ws = runtime_dir
+                .join("pi")
+                .join(crate::pi_pool::safe_session_key(session_id))
+                .join("workspace");
+            let _ = std::fs::create_dir_all(&ws);
+            ws
+        });
+
+    let (provider, api) = db
+        .model_connection(&session.connection_id)
+        .map(|model| {
+            let (provider, api, _, _) = spawn_identity(&model);
+            (provider, api.to_string())
+        })
+        .unwrap_or_else(|_| ("custom".to_string(), "openai-completions".to_string()));
+
+    let sessions_dir = crate::pi_pool::session_dir(runtime_dir, session_id);
+    std::fs::create_dir_all(&sessions_dir)?;
+
+    let now = chrono::Utc::now();
+    let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let file_stamp = now_iso.replace([':', '.'], "-");
+    let file_path = sessions_dir.join(format!(
+        "{file_stamp}_{}.jsonl",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let mut lines = Vec::with_capacity(replayable.len() + 1);
+    lines.push(
+        json!({
+            "type": "session",
+            "version": 3,
+            "id": session_id,
+            "timestamp": now_iso,
+            "cwd": cwd.display().to_string(),
+        })
+        .to_string(),
+    );
+
+    let base_ms = now.timestamp_millis();
+    let mut parent_id: Option<String> = None;
+    for (idx, msg) in replayable.iter().enumerate() {
+        let entry_id = format!("m{:07x}", idx + 1);
+        let ts_ms = chrono::DateTime::parse_from_rfc3339(&msg.created_at)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(base_ms + idx as i64);
+        let message_value = if msg.role == "user" {
+            json!({
+                "role": "user",
+                "content": [{ "type": "text", "text": msg.content }],
+                "timestamp": ts_ms,
+            })
+        } else {
+            json!({
+                "role": "assistant",
+                "content": [{ "type": "text", "text": msg.content }],
+                "api": api,
+                "provider": provider,
+                "model": session.model_id,
+                "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                    }
+                },
+                "stopReason": "stop",
+                "timestamp": ts_ms,
+            })
+        };
+        lines.push(
+            json!({
+                "type": "message",
+                "id": entry_id,
+                "parentId": parent_id,
+                "timestamp": msg.created_at,
+                "message": message_value,
+            })
+            .to_string(),
+        );
+        parent_id = Some(entry_id);
+    }
+
+    let mut payload = lines.join("\n");
+    payload.push('\n');
+    std::fs::write(&file_path, payload)?;
+
+    let path_str = file_path.display().to_string();
+    db.set_pi_session(session_id, Some(&path_str))?;
+    db.set_pi_leaf(session_id, parent_id.as_deref())?;
+    Ok(Some(file_path))
+}
+
 /// Send the native `compact` command and persist what the answer proves.
 /// The response and the follow-up `get_entries` both have to arrive before any
 /// cursor is written: a leaf pi no longer ends at must never be stored.
@@ -4700,7 +4841,11 @@ fn prompt_with_attachments(prompt: &str, attachments: &[Attachment]) -> String {
         .map(|file| format!("- {} ({})", file.name, file.path))
         .collect::<Vec<_>>()
         .join("\n");
-    format!("{prompt}\n\nLocal attachments (metadata only):\n{files}")
+    if prompt.trim().is_empty() {
+        format!("Local attachments (metadata only):\n{files}")
+    } else {
+        format!("{prompt}\n\nLocal attachments (metadata only):\n{files}")
+    }
 }
 
 fn normalize_id(id: &str) -> String {

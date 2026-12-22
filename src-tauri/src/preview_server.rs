@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,6 +25,7 @@ use crate::os_sandbox::{canonicalize_best_effort, strip_verbatim_prefix};
 pub const PREVIEW_OPEN_EVENT: &str = "preview-open";
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_ASSET_BYTES: u64 = 25 * 1024 * 1024;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -169,12 +171,18 @@ impl PreviewServer {
             .collect();
 
         let candidate = resolve_local_candidate(trimmed, cwd, &folders, &allowed_roots)?;
-        let canonical = std::fs::canonicalize(&candidate).map_err(|err| {
+        let mut canonical = std::fs::canonicalize(&candidate).map_err(|err| {
             AppError::Other(format!(
                 "Preview file not found ({}): {err}",
                 strip_verbatim_prefix(&candidate).display()
             ))
         })?;
+        if canonical.is_dir() {
+            let index = canonical.join("index.html");
+            if let Ok(canon_index) = std::fs::canonicalize(&index) {
+                canonical = canon_index;
+            }
+        }
         if !canonical.is_file() {
             return Err(AppError::Other(format!(
                 "Preview target is not a file: {}",
@@ -250,18 +258,25 @@ impl PreviewServer {
 
     async fn handle_connection(self: Arc<Self>, mut stream: tokio::net::TcpStream) {
         let mut buf = Vec::with_capacity(2048);
-        let mut tmp = [0u8; 2048];
-        while buf.len() < MAX_REQUEST_BYTES {
-            match stream.read(&mut tmp).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    buf.extend_from_slice(&tmp[..n]);
-                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
+        let read_result = tokio::time::timeout(HEADER_READ_TIMEOUT, async {
+            let mut tmp = [0u8; 2048];
+            while buf.len() < MAX_REQUEST_BYTES {
+                match stream.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
                     }
+                    Err(_) => return false,
                 }
-                Err(_) => return,
             }
+            true
+        })
+        .await;
+        if !matches!(read_result, Ok(true)) {
+            return;
         }
 
         let head = String::from_utf8_lossy(&buf);
@@ -320,10 +335,17 @@ impl PreviewServer {
             return;
         };
         let joined = mount.root.join(&rel_path);
-        let Ok(canonical) = std::fs::canonicalize(&joined) else {
+        let Ok(mut canonical) = std::fs::canonicalize(&joined) else {
             let _ = write_status(&mut stream, 404, "Not Found", b"Not Found").await;
             return;
         };
+        if canonical.is_dir() {
+            let Ok(index) = std::fs::canonicalize(canonical.join("index.html")) else {
+                let _ = write_status(&mut stream, 404, "Not Found", b"Not Found").await;
+                return;
+            };
+            canonical = index;
+        }
         if !canonical.starts_with(&mount.root)
             || mount
                 .deny_roots
@@ -400,19 +422,19 @@ fn resolve_local_candidate(
     }
     if let Some(base) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
         let joined = Path::new(base).join(path);
-        if joined.is_file() {
+        if joined.is_file() || joined.join("index.html").is_file() {
             return Ok(joined);
         }
     }
     for folder in folders {
         let joined = Path::new(folder).join(path);
-        if joined.is_file() {
+        if joined.is_file() || joined.join("index.html").is_file() {
             return Ok(joined);
         }
     }
     for root in allowed_roots {
         let joined = root.join(path);
-        if joined.is_file() {
+        if joined.is_file() || joined.join("index.html").is_file() {
             return Ok(joined);
         }
     }
@@ -666,7 +688,16 @@ mod tests {
         );
         assert!(outside_err.is_err());
 
-        // 6. Localhost URL resolves as kind="url".
+        // 6. Subdirectory resolves to index.html inside mount.
+        let sub_dir = project_dir.join("docs");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(sub_dir.join("index.html"), "<h2>Docs Index</h2>").unwrap();
+        let docs_path = parsed.path().replace("dashboard.html", "docs/");
+        let (docs_status, _, docs_body) = http_get(port, &docs_path).await;
+        assert_eq!(docs_status, 200);
+        assert_eq!(docs_body, "<h2>Docs Index</h2>");
+
+        // 7. Localhost URL resolves as kind="url".
         let url_payload = server
             .resolve_target(
                 &db,
