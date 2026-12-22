@@ -23,6 +23,7 @@ import extension, {
   looksLikeShellEscape,
   maskOldObservations,
   parseAnchor,
+  preview,
 } from "../../src-tauri/src/permission_extension.ts";
 
 describe("bash escape guard", () => {
@@ -95,6 +96,25 @@ describe("smart mode read-only bash allowlist and approval scopes", () => {
     expect(approvalScopeFor("bash")).toBe("bash");
     expect(approvalScopeFor("mcp__jira__create_issue")).toBe("mcp:jira");
     expect(approvalScopeFor("custom_tool")).toBe("tool:custom_tool");
+  });
+
+  it("formats write and edit approval previews as readable multiline text instead of escaped JSON", () => {
+    const writeText = preview("write", {
+      path: "game.html",
+      content: "<!doctype html>\n<style>\n  .hud { gap: 12px; }\n</style>",
+    });
+    expect(writeText).toContain("Path: game.html (4 lines)");
+    expect(writeText).toContain(".hud { gap: 12px; }");
+    expect(writeText).not.toContain("\\n");
+
+    const editText = preview("edit", {
+      path: "src/app.ts",
+      edits: [{ op: "replace", start: "10:ab", content: "const x = 1;\nconst y = 2;" }],
+    });
+    expect(editText).toContain("Path: src/app.ts");
+    expect(editText).toContain("replace 10:ab");
+    expect(editText).toContain("const y = 2;");
+    expect(editText).not.toContain("\\n");
   });
 });
 

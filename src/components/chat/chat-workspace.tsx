@@ -338,39 +338,36 @@ export function ChatWorkspace() {
               <div className="mx-auto w-full max-w-[58rem] px-8 pt-2">
                 <div
                   data-testid="approval-banner"
-                  className="rounded-xl border border-warning/35 bg-warning/10 px-3 py-2.5"
+                  className="rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3"
                 >
-                  <div className="flex flex-wrap items-start gap-2">
-                    <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-[0.8125rem] font-medium text-foreground">
-                        <span>{approvalHeading(pendingApproval.title, t)}</span>
-                        {pendingApprovalCount > 1 ? (
-                          <span
-                            data-testid="approval-queue-count"
-                            className="rounded bg-warning/20 px-1.5 py-0.5 font-mono text-xs text-warning"
-                          >
-                            {t("chat.approval.queueCount", { count: pendingApprovalCount - 1 })}
-                          </span>
-                        ) : null}
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[0.8125rem] font-medium text-foreground">
+                          <span>{approvalHeading(pendingApproval.title, t)}</span>
+                          {pendingApprovalCount > 1 ? (
+                            <span
+                              data-testid="approval-queue-count"
+                              className="rounded bg-warning/20 px-1.5 py-0.5 font-mono text-xs text-warning"
+                            >
+                              {t("chat.approval.queueCount", { count: pendingApprovalCount - 1 })}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
+                          {t("chat.approval.description")}
+                        </p>
                       </div>
-                      <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-muted-foreground">
-                        {t("chat.approval.description")}
-                      </p>
-                      {pendingApproval.message ? (
-                        <pre className="mt-1.5 max-h-[120px] overflow-auto rounded-md border border-border/60 bg-background/40 px-2 py-1.5 font-mono text-[0.875rem] leading-relaxed text-muted-foreground">
-                          {pendingApproval.message}
-                        </pre>
-                      ) : null}
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         data-testid="approval-allow"
                         onClick={() => decideApproval(true, false)}
-                        className="flex h-8 items-center gap-1.5 rounded-md bg-success/90 px-2.5 text-xs font-medium text-white hover:bg-success"
+                        className="flex h-8 items-center gap-1.5 rounded-md bg-success px-2.5 text-xs font-medium text-success-foreground transition-colors hover:bg-success/90"
                       >
-                        <Check className="size-4" />
+                        <Check className="size-3.5" />
                         {t("chat.approval.allow")}
                       </button>
                       {allowSessionScope ? (
@@ -378,9 +375,9 @@ export function ChatWorkspace() {
                           type="button"
                           data-testid="approval-allow-session"
                           onClick={() => decideApproval(true, true)}
-                          className="flex h-8 items-center gap-1.5 rounded-md border border-success/40 bg-success/15 px-2.5 text-xs font-medium text-foreground hover:bg-success/25"
+                          className="flex h-8 items-center gap-1.5 rounded-md border border-success/40 bg-success/15 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-success/25"
                         >
-                          <CheckCheck className="size-4 text-success" />
+                          <CheckCheck className="size-3.5 text-success" />
                           {approvalScopeLabel(allowSessionScope, t)}
                         </button>
                       ) : null}
@@ -388,13 +385,18 @@ export function ChatWorkspace() {
                         type="button"
                         data-testid="approval-deny"
                         onClick={() => decideApproval(false, false)}
-                        className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                        className="flex h-8 items-center gap-1.5 rounded-md border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       >
-                        <X className="size-4" />
+                        <X className="size-3.5" />
                         {t("chat.approval.deny")}
                       </button>
                     </div>
                   </div>
+                  {pendingApproval.message ? (
+                    <pre className="mt-2.5 max-h-[140px] w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-lg border border-border/60 bg-background/55 px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground">
+                      {pendingApproval.message}
+                    </pre>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -423,7 +425,8 @@ export function ChatWorkspace() {
 }
 
 function approvalHeading(title: string, t: ReturnType<typeof useT>["t"]): string {
-  const tool = /^Allow tool:\s*(.+)$/.exec(title)?.[1]?.trim();
+  const raw = /^Allow tool:\s*(.+)$/.exec(title)?.[1]?.trim();
+  const tool = raw?.replace(/\s+\((?:smart|manual|readonly|auto)\)$/i, "").trim();
   return tool
     ? t("chat.approval.toolTitle", { tool })
     : t("chat.approval.genericTitle", { title });

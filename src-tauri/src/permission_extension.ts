@@ -660,14 +660,70 @@ function callBgIpc(payload: Record<string, unknown>, timeoutMs = 10_000): Promis
   });
 }
 
-function preview(toolName: string, input: Record<string, unknown>): string {
+function truncatePreviewLines(text: string, maxLines = 12, maxChars = 900): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let chars = 0;
+  for (const line of lines) {
+    if (kept.length >= maxLines || chars + line.length > maxChars) {
+      const remaining = lines.length - kept.length;
+      if (remaining > 0) kept.push(`… (+${remaining} more lines)`);
+      break;
+    }
+    kept.push(line);
+    chars += line.length + 1;
+  }
+  return kept.join("\n");
+}
+
+export function preview(toolName: string, input: Record<string, unknown>): string {
   if (BASH_TOOLS.has(toolName)) {
     return `Command:\n${String(input.command ?? "")}`;
   }
-  const target = input.path ?? input.file_path ?? input.filePath ?? ".";
-  const payload = JSON.stringify(input ?? {});
-  const bounded = payload.length > 1600 ? `${payload.slice(0, 1600)}...` : payload;
-  return `Path: ${String(target)}\nArguments: ${bounded}`;
+  const rawTarget = input.path ?? input.file_path ?? input.filePath ?? input.outputPath;
+  const target = typeof rawTarget === "string" && rawTarget.trim() ? rawTarget.trim() : null;
+
+  if (toolName === "write" && typeof input.content === "string") {
+    const content = input.content;
+    const totalLines = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+    const header = `Path: ${target ?? "."} (${totalLines} lines)`;
+    const body = truncatePreviewLines(content);
+    return body ? `${header}\n${body}` : header;
+  }
+
+  if (toolName === "edit") {
+    const header = `Path: ${target ?? "."}`;
+    if (Array.isArray(input.edits) && input.edits.length > 0) {
+      const parts = input.edits.slice(0, 6).map((item) => {
+        const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        const op = String(rec.op ?? "edit");
+        const range = rec.end
+          ? `${String(rec.start ?? "")}..${String(rec.end)}`
+          : String(rec.start ?? "");
+        const body =
+          typeof rec.content === "string" && rec.content.length > 0
+            ? `\n${truncatePreviewLines(rec.content, 5, 300)}`
+            : "";
+        return `${op} ${range}${body}`.trim();
+      });
+      if (input.edits.length > 6) parts.push(`… (+${input.edits.length - 6} more edits)`);
+      return `${header}\n${parts.join("\n")}`;
+    }
+    if (typeof input.newText === "string" || typeof input.oldText === "string") {
+      const chunks = [header];
+      if (typeof input.oldText === "string" && input.oldText) {
+        chunks.push(`- ${truncatePreviewLines(input.oldText, 4, 280)}`);
+      }
+      if (typeof input.newText === "string" && input.newText) {
+        chunks.push(`+ ${truncatePreviewLines(input.newText, 6, 400)}`);
+      }
+      return chunks.join("\n");
+    }
+  }
+
+  const pretty = JSON.stringify(input ?? {}, null, 2);
+  const bounded = pretty.length > 1200 ? `${pretty.slice(0, 1200)}\n… [truncated]` : pretty;
+  return target ? `Path: ${target}\n${bounded}` : bounded;
 }
 
 /**
