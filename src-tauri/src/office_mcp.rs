@@ -8,29 +8,15 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db::Db;
 use crate::error::AppError;
 use crate::masking::SessionVault;
 use crate::office_engine::{self, TableQuery, WriteDocxSection, WriteSheetSpec};
+use crate::sandbox::SandboxPaths;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveSandbox {
-    execution_mode: String,
-    write_roots: Vec<String>,
-    read_roots: Vec<String>,
-    allowed_files: Vec<String>,
-    deny_roots: Vec<String>,
-    #[serde(default)]
-    session_id: String,
-    #[serde(default)]
-    project_id: Option<String>,
-}
 
 pub fn run() {
     let db_path = match std::env::var("G_HARNESS_DB") {
@@ -136,7 +122,7 @@ fn write_response(stdout: &mut std::io::Stdout, value: Value) -> std::io::Result
     stdout.flush()
 }
 
-fn tool_schemas() -> Vec<Value> {
+pub(crate) fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "inspect_document",
@@ -274,126 +260,6 @@ fn tool_schemas() -> Vec<Value> {
     ]
 }
 
-fn read_sandbox(sandbox_file: &Path) -> Result<LiveSandbox, AppError> {
-    let raw = std::fs::read_to_string(sandbox_file).map_err(|e| {
-        AppError::Other(format!(
-            "Sandbox unavailable ({}): {e}",
-            sandbox_file.display()
-        ))
-    })?;
-    serde_json::from_str(&raw).map_err(|e| AppError::Other(format!("Malformed sandbox.json: {e}")))
-}
-
-fn strip_long_prefix(path: PathBuf) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path
-    }
-}
-
-fn canonical_target(raw: &str) -> Result<PathBuf, AppError> {
-    let input = PathBuf::from(raw);
-    let abs = if input.is_absolute() {
-        input
-    } else {
-        std::env::current_dir()?.join(input)
-    };
-    if abs.exists() {
-        return Ok(strip_long_prefix(std::fs::canonicalize(&abs)?));
-    }
-    // For new output files, canonicalize the nearest existing ancestor.
-    let mut tail = Vec::new();
-    let mut cur = abs.clone();
-    while !cur.exists() {
-        let Some(name) = cur.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cur.parent() else {
-            break;
-        };
-        cur = parent.to_path_buf();
-    }
-    let mut base = if cur.exists() {
-        strip_long_prefix(std::fs::canonicalize(&cur)?)
-    } else {
-        strip_long_prefix(cur)
-    };
-    for part in tail.into_iter().rev() {
-        base.push(part);
-    }
-    Ok(base)
-}
-
-fn path_key(path: &Path) -> String {
-    let s = strip_long_prefix(path.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s
-    }
-}
-
-fn within(root: &str, target: &Path) -> bool {
-    let root_path = canonical_target(root).unwrap_or_else(|_| PathBuf::from(root));
-    let rk = path_key(&root_path);
-    let tk = path_key(target);
-    if tk == rk {
-        return true;
-    }
-    let sep = std::path::MAIN_SEPARATOR;
-    let prefix = if rk.ends_with(sep) {
-        rk
-    } else {
-        format!("{rk}{sep}")
-    };
-    tk.starts_with(&prefix)
-}
-
-fn check_sandbox_path(
-    raw: &str,
-    sandbox: &LiveSandbox,
-    writable: bool,
-) -> Result<PathBuf, AppError> {
-    let target = canonical_target(raw)?;
-    if sandbox.deny_roots.iter().any(|root| within(root, &target)) {
-        return Err(AppError::Other(format!(
-            "Sandbox denies runtime path: {raw}"
-        )));
-    }
-    if writable {
-        if sandbox.execution_mode == "readonly" {
-            return Err(AppError::Other(
-                "Readonly mode blocks writing office deliverables".into(),
-            ));
-        }
-        if !sandbox.write_roots.iter().any(|root| within(root, &target)) {
-            return Err(AppError::Other(format!(
-                "Sandbox denies write outside project/workspace: {raw}"
-            )));
-        }
-    } else {
-        let tk = path_key(&target);
-        let allowed = sandbox.allowed_files.iter().any(|f| {
-            canonical_target(f)
-                .map(|p| path_key(&p) == tk)
-                .unwrap_or(false)
-        });
-        if !allowed && !sandbox.read_roots.iter().any(|root| within(root, &target)) {
-            return Err(AppError::Other(format!(
-                "Sandbox denies read outside project/workspace: {raw}"
-            )));
-        }
-    }
-    Ok(target)
-}
-
 fn tool_ok(id: &Value, payload: Value) -> Value {
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
     json!({
@@ -453,14 +319,38 @@ fn dispatch(
     name: &str,
     args: &Value,
 ) -> Result<Value, AppError> {
-    let sandbox = read_sandbox(sandbox_file)?;
+    let sandbox = SandboxPaths::read_file(sandbox_file)?;
+    dispatch_with_sandbox(db, &sandbox, config_dir, name, args)
+}
+
+pub(crate) fn dispatch_with_sandbox(
+    db: &Db,
+    sandbox: &SandboxPaths,
+    config_dir: Option<&Path>,
+    name: &str,
+    args: &Value,
+) -> Result<Value, AppError> {
+    sandbox.check_tool_allowed(name)?;
     let policy = db.project_masking(sandbox.project_id.as_deref())?;
+    let project_folders = sandbox
+        .project_id
+        .as_deref()
+        .and_then(|pid| db.project(pid).ok())
+        .map(|p| p.folders)
+        .unwrap_or_default();
+    let profile = match config_dir {
+        Some(cfg) => {
+            crate::dlp_packs::compile_for_context(cfg, &policy.enabled_packs, &project_folders)
+        }
+        None => crate::dlp_packs::compile_for_enabled_ids(&policy.enabled_packs),
+    };
     let existing = if sandbox.session_id.is_empty() {
         Vec::new()
     } else {
         db.list_session_vault(&sandbox.session_id)?
     };
-    let mut vault = SessionVault::from_entries(&sandbox.session_id, &existing);
+    let mut vault =
+        SessionVault::with_clustering(&sandbox.session_id, &existing, profile.clustering.clone());
 
     let payload = match name {
         "inspect_document" => {
@@ -468,7 +358,7 @@ fn dispatch(
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| AppError::Other("Missing required argument: path".into()))?;
-            let path = check_sandbox_path(raw_path, &sandbox, false)?;
+            let path = sandbox.check_path(raw_path, false)?;
             let sheet = args.get("sheet").and_then(Value::as_str);
             let sample_rows = args
                 .get("sampleRows")
@@ -488,7 +378,7 @@ fn dispatch(
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| AppError::Other("Missing required argument: path".into()))?;
-            let path = check_sandbox_path(raw_path, &sandbox, false)?;
+            let path = sandbox.check_path(raw_path, false)?;
             let query: TableQuery = serde_json::from_value(args.clone())
                 .map_err(|e| AppError::Other(format!("Invalid query_table arguments: {e}")))?;
             office_engine::query_table(&path, &query, &policy, &mut vault)?
@@ -498,7 +388,7 @@ fn dispatch(
                 .get("outputPath")
                 .and_then(Value::as_str)
                 .ok_or_else(|| AppError::Other("Missing required argument: outputPath".into()))?;
-            let out_path = check_sandbox_path(raw_out, &sandbox, true)?;
+            let out_path = sandbox.check_path(raw_out, true)?;
             let sheets: Vec<WriteSheetSpec> =
                 serde_json::from_value(args.get("sheets").cloned().unwrap_or_else(|| json!([])))
                     .map_err(|e| AppError::Other(format!("Invalid sheets specification: {e}")))?;
@@ -509,7 +399,7 @@ fn dispatch(
                 .get("outputPath")
                 .and_then(Value::as_str)
                 .ok_or_else(|| AppError::Other("Missing required argument: outputPath".into()))?;
-            let out_path = check_sandbox_path(raw_out, &sandbox, true)?;
+            let out_path = sandbox.check_path(raw_out, true)?;
             let title = args
                 .get("title")
                 .and_then(Value::as_str)
@@ -528,8 +418,8 @@ fn dispatch(
                 .get("outputPath")
                 .and_then(Value::as_str)
                 .unwrap_or(raw_in);
-            let in_path = check_sandbox_path(raw_in, &sandbox, false)?;
-            let out_path = check_sandbox_path(raw_out, &sandbox, true)?;
+            let in_path = sandbox.check_path(raw_in, false)?;
+            let out_path = sandbox.check_path(raw_out, true)?;
             office_engine::unmask_file(&in_path, &out_path, &vault)?
         }
         other => {
@@ -541,6 +431,10 @@ fn dispatch(
         let created = vault.take_new_entries();
         if !created.is_empty() {
             db.insert_vault_entries(&created)?;
+        }
+        let updated = vault.take_updated_entries();
+        if !updated.is_empty() {
+            db.upsert_vault_entries(&updated)?;
         }
     }
 

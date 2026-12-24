@@ -1325,6 +1325,7 @@ fn prepare_turn_for(
         &plan.servers,
         &db_path,
         builtin_policy.enabled(builtin::SEARCH_SESSIONS),
+        Some(&sandbox_file),
         office_env,
         codemode_enabled,
     )?;

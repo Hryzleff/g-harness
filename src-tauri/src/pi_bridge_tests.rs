@@ -1673,13 +1673,8 @@ fn probe_pooled_and_side_question_commands_pin_agent_dir_and_isolate_mcp() {
         sandbox_env: vec![],
         sandbox_paths: sandbox::SandboxPaths {
             execution_mode: "smart".into(),
-            write_roots: vec![],
-            read_roots: vec![],
-            allowed_files: vec![],
-            deny_roots: vec![],
             session_id: "sess-1".into(),
-            project_id: None,
-            approved_scopes: vec![],
+            ..sandbox::SandboxPaths::default()
         },
         masking: masking::MaskingPolicy::default(),
     };

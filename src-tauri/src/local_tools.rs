@@ -198,8 +198,10 @@ pub fn analyze_path_with_vault(
         }
         "pdf" | "docx" => analyze_rich_document(path, &extension, policy, vault, config_dir)
             .map_err(|e| e.to_string())?,
-        "json" => analyze_json(path, policy).map_err(|error| error.to_string())?,
-        _ => analyze_text(path, policy).map_err(|error| error.to_string())?,
+        "json" => {
+            analyze_json(path, policy, vault, config_dir).map_err(|error| error.to_string())?
+        }
+        _ => analyze_text(path, policy, vault, config_dir).map_err(|error| error.to_string())?,
     };
 
     Ok(Some(LocalFileAnalysis {
@@ -303,14 +305,35 @@ fn analyze_rich_document(
     ))
 }
 
+fn mask_text_local(
+    input: &str,
+    policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
+) -> masking::MaskOutcome {
+    if policy.reversible {
+        let profile = match config_dir {
+            Some(cfg) => crate::dlp_packs::compile_for_context(cfg, &policy.enabled_packs, &[]),
+            None => crate::dlp_packs::compile_for_enabled_ids(&policy.enabled_packs),
+        };
+        masking::mask_with_vault_profile::<fn(&str) -> Vec<DetectedSpan>>(
+            input, policy, vault, &profile, None,
+        )
+    } else {
+        masking::mask_with(input, policy)
+    }
+}
+
 fn analyze_json(
     path: &Path,
     policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
 ) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
     let value: Value = serde_json::from_str(&text)?;
     if let Some(table) = table_from_json(&value) {
-        let (table, masked) = mask_table(table, policy);
+        let (table, masked) = mask_table(table, policy, vault, config_dir);
         let summary = format!(
             "JSON · {} rows · {} columns",
             table.row_count,
@@ -318,7 +341,7 @@ fn analyze_json(
         );
         return Ok((table, summary, masked));
     }
-    let masked = masking::mask_with(&text, policy);
+    let masked = mask_text_local(&text, policy, vault, config_dir);
     let preview = masked.text.chars().take(3000).collect::<String>();
     Ok((
         ToolResult {
@@ -336,9 +359,11 @@ fn analyze_json(
 fn analyze_text(
     path: &Path,
     policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
 ) -> Result<(ToolResult, String, usize), Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
-    let masked = masking::mask_with(&text, policy);
+    let masked = mask_text_local(&text, policy, vault, config_dir);
     let lines = text.lines().count();
     let statements = text.matches(';').count();
     let summary = if path.extension().and_then(|ext| ext.to_str()) == Some("sql") {
@@ -435,12 +460,17 @@ fn table_from_json(value: &Value) -> Option<ToolResult> {
     None
 }
 
-fn mask_table(mut table: ToolResult, policy: &masking::MaskingPolicy) -> (ToolResult, usize) {
+fn mask_table(
+    mut table: ToolResult,
+    policy: &masking::MaskingPolicy,
+    vault: &mut SessionVault,
+    config_dir: Option<&Path>,
+) -> (ToolResult, usize) {
     let mut masked = 0;
     for row in &mut table.rows {
         for cell in row {
             if let Value::String(text) = cell {
-                let outcome = masking::mask_with(text, policy);
+                let outcome = mask_text_local(text, policy, vault, config_dir);
                 masked += outcome.count;
                 *text = outcome.text;
             }
@@ -509,5 +539,40 @@ mod tests {
         assert_eq!(analysis.result.columns, vec!["store", "revenue"]);
         assert_eq!(analysis.result.row_count, 2);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_and_text_analysis_use_reversible_session_vault_when_enabled() {
+        let dir = std::env::temp_dir().join(format!("g-harness-lt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let json_path = dir.join("contacts.json");
+        std::fs::write(&json_path, r#"{"owner":"alice@corp.example"}"#).unwrap();
+        let txt_path = dir.join("notes.txt");
+        std::fs::write(&txt_path, "Contact alice@corp.example for details\n").unwrap();
+
+        let policy = masking::MaskingPolicy {
+            reversible: true,
+            ..masking::MaskingPolicy::default()
+        };
+        let mut vault = SessionVault::from_entries("sess-lt", &[]);
+        let json_res = analyze_path_with_vault(&json_path, &policy, &mut vault, None)
+            .unwrap()
+            .unwrap();
+        let txt_res = analyze_path_with_vault(&txt_path, &policy, &mut vault, None)
+            .unwrap()
+            .unwrap();
+
+        assert!(json_res
+            .result
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("{{EMAIL_1}}"));
+        assert_eq!(
+            txt_res.result.rows[2][1].as_str().unwrap(),
+            "Contact {{EMAIL_1}} for details\n"
+        );
+        assert_eq!(vault.take_new_entries().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

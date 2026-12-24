@@ -170,28 +170,31 @@ pub async fn healthcheck(db: &Db, server_id: &str) -> Result<McpServer, AppError
     db.mcp_server(server_id)
 }
 
-async fn check_http(endpoint: &str) -> HealthReport {
-    let trimmed = endpoint
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let mut parts = trimmed.split('/');
-    let host_port = parts.next().unwrap_or_default();
-    let host = host_port.split(':').next().unwrap_or_default();
+pub(crate) fn parse_http_host_port(endpoint: &str) -> Option<(String, u16)> {
+    let trimmed = endpoint.trim();
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.trim_matches(['[', ']']).to_string();
     if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port_or_known_default()?;
+    Some((host, port))
+}
+
+async fn check_http(endpoint: &str) -> HealthReport {
+    let Some((host, port)) = parse_http_host_port(endpoint) else {
         return HealthReport {
             status: "offline".into(),
             detail: "Invalid endpoint URL".into(),
             latency_ms: None,
         };
-    }
-    let port = if endpoint.starts_with("https://") {
-        443
-    } else {
-        80
     };
     match timeout(
         Duration::from_millis(1800),
-        TcpStream::connect((host, port)),
+        TcpStream::connect((host.as_str(), port)),
     )
     .await
     {
@@ -272,6 +275,7 @@ pub fn build_pi_mcp_config(
     servers: &[McpServer],
     db_path: &Path,
     include_memory: bool,
+    sandbox_file: Option<&Path>,
     office_env: Option<OfficeMcpEnv<'_>>,
     codemode_enabled: bool,
 ) -> Result<Value, AppError> {
@@ -279,12 +283,17 @@ pub fn build_pi_mcp_config(
 
     if include_memory {
         let exe = resolve_self_mcp_binary()?;
+        let mut env = Map::new();
+        env.insert("G_HARNESS_DB".into(), json!(db_path));
+        if let Some(sb) = sandbox_file {
+            env.insert("G_HARNESS_SANDBOX_FILE".into(), json!(sb));
+        }
         map.insert(
             "harness-memory".into(),
             json!({
                 "command": exe,
                 "args": ["--mcp-memory"],
-                "env": { "G_HARNESS_DB": db_path },
+                "env": env,
                 "exposure": "direct",
                 "description": "G Harness session memory"
             }),
@@ -593,15 +602,43 @@ mod tests {
     }
 
     #[test]
+    fn parse_http_host_port_respects_custom_ports_and_ipv6() {
+        assert_eq!(
+            parse_http_host_port("http://127.0.0.1:4780/mcp"),
+            Some(("127.0.0.1".into(), 4780))
+        );
+        assert_eq!(
+            parse_http_host_port("https://mcp.example.com:8443/sse"),
+            Some(("mcp.example.com".into(), 8443))
+        );
+        assert_eq!(
+            parse_http_host_port("http://localhost/mcp"),
+            Some(("localhost".into(), 80))
+        );
+        assert_eq!(
+            parse_http_host_port("https://mcp.example.com"),
+            Some(("mcp.example.com".into(), 443))
+        );
+        assert_eq!(
+            parse_http_host_port("http://[::1]:4780/mcp"),
+            Some(("::1".into(), 4780))
+        );
+        assert_eq!(parse_http_host_port("ftp://example.com:21"), None);
+        assert_eq!(parse_http_host_port("not-a-url"), None);
+    }
+
+    #[test]
     fn memory_tool_is_exposed_only_when_policy_allows_it() {
         let path = Path::new("/data/g-harness.db");
-        let disabled = build_pi_mcp_config(&[], path, false, None, false).unwrap();
+        let sb = Path::new("/data/sandbox.json");
+        let disabled = build_pi_mcp_config(&[], path, false, Some(sb), None, false).unwrap();
         assert!(disabled["mcpServers"].get("harness-memory").is_none());
-        let enabled = build_pi_mcp_config(&[], path, true, None, false).unwrap();
+        let enabled = build_pi_mcp_config(&[], path, true, Some(sb), None, false).unwrap();
         let entry = &enabled["mcpServers"]["harness-memory"];
         assert_eq!(entry["exposure"], "direct");
         assert_eq!(entry["args"][0], "--mcp-memory");
         assert_eq!(entry["env"]["G_HARNESS_DB"], "/data/g-harness.db");
+        assert_eq!(entry["env"]["G_HARNESS_SANDBOX_FILE"], "/data/sandbox.json");
     }
 
     #[test]
@@ -629,10 +666,17 @@ mod tests {
             badge: None,
             category: Some("managed".into()),
         };
-        let off = build_pi_mcp_config(std::slice::from_ref(&server), path, false, None, false)
-            .expect("codemode off");
+        let off = build_pi_mcp_config(
+            std::slice::from_ref(&server),
+            path,
+            false,
+            None,
+            None,
+            false,
+        )
+        .expect("codemode off");
         assert_eq!(off["mcpServers"]["mcp-heavy"]["exposure"], "direct");
-        let on = build_pi_mcp_config(std::slice::from_ref(&server), path, false, None, true)
+        let on = build_pi_mcp_config(std::slice::from_ref(&server), path, false, None, None, true)
             .expect("codemode on");
         assert_eq!(on["mcpServers"]["mcp-heavy"]["exposure"], "codemode");
     }

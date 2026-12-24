@@ -3503,7 +3503,7 @@ fn repo_id_from_legacy_skill_file(raw: &str) -> Option<String> {
     Some(format!("repo:{normalized}"))
 }
 
-fn build_fts_query(raw: &str) -> Option<String> {
+pub(crate) fn build_fts_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|part| !part.is_empty())

@@ -519,6 +519,32 @@ pub fn rollback_changes(
                 raw_target.display()
             )));
         }
+        // Pre-flight conflict check: fail closed before mutating any file if a
+        // target was modified or recreated after the checkpoint was captured.
+        match &change.after_content {
+            Some(expected_after) => {
+                let on_disk = std::fs::read_to_string(&resolved).map_err(|_| {
+                    AppError::Denied(format!(
+                        "Rollback conflict: {} was removed or became unreadable after checkpoint",
+                        raw_target.display()
+                    ))
+                })?;
+                if &on_disk != expected_after {
+                    return Err(AppError::Denied(format!(
+                        "Rollback conflict: {} was modified after this checkpoint",
+                        raw_target.display()
+                    )));
+                }
+            }
+            None => {
+                if resolved.exists() {
+                    return Err(AppError::Denied(format!(
+                        "Rollback conflict: {} was recreated after this checkpoint",
+                        raw_target.display()
+                    )));
+                }
+            }
+        }
         targets.push((resolved, change));
     }
 
@@ -813,5 +839,36 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&allowed);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn rollback_changes_fails_closed_on_post_checkpoint_conflict_atomically() {
+        let root = temp_dir("gh-ckpt-conflict");
+        let clean = root.join("clean.txt");
+        let dirty = root.join("dirty.txt");
+        std::fs::write(&clean, "before clean\n").unwrap();
+        std::fs::write(&dirty, "before dirty\n").unwrap();
+
+        let before = capture_pre_turn_snapshots(std::slice::from_ref(&root), &[]);
+        std::fs::write(&clean, "after clean\n").unwrap();
+        std::fs::write(&dirty, "after dirty\n").unwrap();
+        let changes = compute_turn_changes(&before, std::slice::from_ref(&root), &[]);
+
+        // User edits `dirty.txt` manually after the checkpoint.
+        std::fs::write(&dirty, "manual user edit\n").unwrap();
+
+        let err = rollback_changes(&changes, std::slice::from_ref(&root), &[]).unwrap_err();
+        assert!(
+            matches!(err, AppError::Denied(ref msg) if msg.contains("Rollback conflict")),
+            "expected rollback conflict denial, got {err:?}"
+        );
+        // Atomic pre-flight: neither `clean.txt` nor `dirty.txt` was touched.
+        assert_eq!(std::fs::read_to_string(&clean).unwrap(), "after clean\n");
+        assert_eq!(
+            std::fs::read_to_string(&dirty).unwrap(),
+            "manual user edit\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
