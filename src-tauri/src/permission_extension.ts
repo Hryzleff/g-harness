@@ -516,7 +516,52 @@ type SandboxConfig = {
   denyRoots: string[];
   sessionId: string;
   approvedScopes: string[];
+  toolAllowlist?: string[];
+  allowBash?: boolean;
+  expiresAt?: string;
 };
+
+function toolMatchesPattern(toolName: string, pattern: string): boolean {
+  const trimmed = pattern.trim();
+  if (!trimmed) return false;
+  if (trimmed === "*") return true;
+  if (trimmed.endsWith("*")) {
+    return toolName.startsWith(trimmed.slice(0, -1));
+  }
+  return toolName === trimmed;
+}
+
+/**
+ * Enforces capability-envelope v2 gates (`expiresAt`, `allowBash`, and
+ * `toolAllowlist`) fail-closed across every execution mode, including `auto`.
+ */
+export function checkEnvelopeToolGate(
+  toolName: string,
+  sandbox: SandboxConfig,
+  nowMs: number = Date.now(),
+): { block: boolean; reason: string } | null {
+  if (typeof sandbox.expiresAt === "string" && sandbox.expiresAt.trim().length > 0) {
+    const expiryMs = Date.parse(sandbox.expiresAt.trim());
+    if (Number.isNaN(expiryMs)) {
+      return blocked(`Sandbox envelope has malformed expiresAt timestamp: ${sandbox.expiresAt}`);
+    }
+    if (nowMs >= expiryMs) {
+      return blocked(`Sandbox capability envelope expired at ${sandbox.expiresAt}`);
+    }
+  }
+  if (sandbox.allowBash === false && BASH_TOOLS.has(toolName)) {
+    return blocked("Sandbox capability envelope forbids bash execution");
+  }
+  if (sandbox.toolAllowlist !== undefined) {
+    const allowed = sandbox.toolAllowlist.some((pattern) =>
+      toolMatchesPattern(toolName, pattern),
+    );
+    if (!allowed) {
+      return blocked(`Sandbox capability envelope denies tool: ${toolName}`);
+    }
+  }
+  return null;
+}
 
 type ChecklistStep = { title: string; status: string };
 
@@ -564,6 +609,26 @@ function readSandbox(): SandboxConfig | null {
     const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : "";
     const approvedScopes = stringList(parsed.approvedScopes) ?? [];
     if (!executionMode || !writeRoots || !readRoots || !allowedFiles || !denyRoots) return null;
+
+    let toolAllowlist: string[] | undefined;
+    if (parsed.toolAllowlist !== undefined && parsed.toolAllowlist !== null) {
+      const parsedAllowlist = stringList(parsed.toolAllowlist);
+      if (!parsedAllowlist) return null;
+      toolAllowlist = parsedAllowlist;
+    }
+
+    let allowBash: boolean | undefined;
+    if (parsed.allowBash !== undefined && parsed.allowBash !== null) {
+      if (typeof parsed.allowBash !== "boolean") return null;
+      allowBash = parsed.allowBash;
+    }
+
+    let expiresAt: string | undefined;
+    if (parsed.expiresAt !== undefined && parsed.expiresAt !== null) {
+      if (typeof parsed.expiresAt !== "string") return null;
+      expiresAt = parsed.expiresAt;
+    }
+
     return {
       executionMode,
       writeRoots,
@@ -572,6 +637,9 @@ function readSandbox(): SandboxConfig | null {
       denyRoots,
       sessionId,
       approvedScopes,
+      toolAllowlist,
+      allowBash,
+      expiresAt,
     };
   } catch {
     return null;
@@ -1574,6 +1642,11 @@ export default function (pi: ExtensionAPI) {
     if (!VALID_MODES.has(mode)) {
       return blocked(`Unknown executionMode in sandbox.json: ${mode}`);
     }
+
+    // Capability envelope v2 gates (TTL, bash kill-switch, per-tool ACL) run
+    // fail-closed before every mode check, including auto.
+    const envelopeBlock = checkEnvelopeToolGate(toolName, sandbox);
+    if (envelopeBlock) return envelopeBlock;
 
     if (BASH_TOOLS.has(toolName)) {
       const command = String(input.command ?? "");

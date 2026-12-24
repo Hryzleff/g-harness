@@ -13,5 +13,9 @@ fn main() {
         g_harness_lib::run_office_mcp();
         return;
     }
+    if std::env::args().any(|arg| arg == "--mcp-gateway") {
+        g_harness_lib::run_gateway_mcp();
+        return;
+    }
     g_harness_lib::run()
 }

@@ -34,6 +34,7 @@ import extension, {
   SHOW_PREVIEW_TOOL,
   applyHashlineEdits,
   approvalScopeFor,
+  checkEnvelopeToolGate,
   formatHashlines,
   isSafeReadOnlyBash,
   lineHash,
@@ -593,5 +594,50 @@ describe("observation masking and subagent registration", () => {
       HOME: "/home/user",
       LANG: "en_US.UTF-8",
     });
+  });
+
+  it("enforces sandbox v2 TTL, bash kill-switch, and per-tool allowlist even in auto mode", () => {
+    const baseSandbox = {
+      executionMode: "auto",
+      writeRoots: [process.cwd()],
+      readRoots: [process.cwd()],
+      allowedFiles: [],
+      denyRoots: [],
+      sessionId: "ses-v2",
+      approvedScopes: ["bash", "writes"],
+    };
+
+    expect(checkEnvelopeToolGate("bash", baseSandbox)).toBeNull();
+
+    // Hard bash kill-switch overrides auto mode and approvedScopes.
+    const noBash = { ...baseSandbox, allowBash: false };
+    expect(checkEnvelopeToolGate("bash", noBash)).toEqual({
+      block: true,
+      reason: "Sandbox capability envelope forbids bash execution",
+    });
+    expect(checkEnvelopeToolGate("read", noBash)).toBeNull();
+
+    // Per-tool & wildcard MCP allowlist.
+    const scoped = {
+      ...baseSandbox,
+      toolAllowlist: ["read", "mcp__harness_office__*"],
+    };
+    expect(checkEnvelopeToolGate("read", scoped)).toBeNull();
+    expect(checkEnvelopeToolGate("mcp__harness_office__inspect_document", scoped)).toBeNull();
+    expect(checkEnvelopeToolGate("write", scoped)?.block).toBe(true);
+    expect(checkEnvelopeToolGate("mcp__external__drop_table", scoped)?.block).toBe(true);
+
+    // Expired or malformed TTL fails closed.
+    const now = Date.parse("2026-12-25T00:00:00Z");
+    expect(
+      checkEnvelopeToolGate("read", { ...baseSandbox, expiresAt: "2026-12-25T01:00:00Z" }, now),
+    ).toBeNull();
+    expect(
+      checkEnvelopeToolGate("read", { ...baseSandbox, expiresAt: "2026-12-24T23:59:59Z" }, now)
+        ?.reason,
+    ).toContain("expired");
+    expect(
+      checkEnvelopeToolGate("read", { ...baseSandbox, expiresAt: "invalid-date" }, now)?.reason,
+    ).toContain("malformed expiresAt");
   });
 });

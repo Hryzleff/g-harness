@@ -13,6 +13,7 @@ mod dlp_validators;
 mod error;
 mod event_batcher;
 mod export;
+mod gateway_mcp;
 mod learn;
 mod limits;
 mod local_tools;
@@ -292,6 +293,10 @@ pub fn run_office_mcp() {
     office_mcp::run();
 }
 
+pub fn run_gateway_mcp() {
+    gateway_mcp::run();
+}
+
 /// Stable entry points for the live integration suite. Not part of the app API;
 /// the suite exercises the real bridge, SQLite and sandbox code through these.
 #[doc(hidden)]
@@ -311,7 +316,8 @@ pub mod test_support {
     pub use crate::pi_pool::PiPool;
     pub use crate::preview_server::{PreviewPayload, PreviewServer, PREVIEW_OPEN_EVENT};
     pub use crate::sandbox::{
-        add_approved_scope, build as build_sandbox, update_execution_mode, SandboxPaths,
+        add_approved_scope, build as build_sandbox, update_execution_mode, CapabilityPreset,
+        SandboxPaths,
     };
     pub use crate::slash::list as list_slash_commands;
     pub use crate::updater::PendingUpdate;
